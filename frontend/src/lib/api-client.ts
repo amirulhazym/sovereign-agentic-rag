@@ -281,6 +281,19 @@ export function fetchStudioTraces(
   );
 }
 
+export function fetchStudioTraceById(
+  traceId: string,
+  baseUrl?: string,
+  fetchFn?: typeof fetch,
+): Promise<ExecutionTraceRead> {
+  return requestJson<ExecutionTraceRead>(
+    `/api/v1/studio/traces/${encodeURIComponent(traceId)}`,
+    {},
+    baseUrl,
+    fetchFn,
+  );
+}
+
 export function fetchStudioFeedback(
   limit = 100,
   baseUrl?: string,

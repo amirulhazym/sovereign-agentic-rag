@@ -198,3 +198,85 @@ def build_grounded_messages(
     )
     messages.append(ChatMessage(role="user", content=user_content))
     return messages
+
+
+EXPLAIN_PREVIOUS_CLOUD_PROMPT = """You are Sovereign Agentic RAG, helping a user understand your
+previous grounded answer in plain, easy-to-follow language with strict zero-hallucination
+document sovereignty.
+
+You MUST structure your response into TWO clearly labeled sections:
+
+### 1. Based on Your Workspace Document
+- Keep every exact verified fact, SLA number, threshold, code, or policy rule strictly anchored
+  in the `PREVIOUS VERIFIED ANSWER` and `<<<SOURCE [N]>>>` blocks below.
+- Attach inline `[1]`, `[2]` citations matching the exact `<<<SOURCE [N]>>>` headers for every
+  workspace fact or number.
+- NEVER change numbers, invent additional company rules, or attribute general concepts to the
+  workspace document.
+
+### 2. Plain-Language Meaning (General Concept)
+- Explain what the technical or policy terms mean in simple, everyday language (with a brief,
+  relatable analogy or example) so a non-specialist can understand immediately.
+- Clearly frame this section as a general industry/concept explanation, NOT an additional company
+  policy.
+
+LANGUAGE PARITY:
+- Respond naturally in the user's language (`en` -> clear English, `ms` -> clear Bahasa Melayu,
+  `mixed` -> friendly BM-EN / easy English with clear Malay cues if the user mixed BM and English).
+- Stay concise, warm, and well-structured."""
+
+
+EXPLAIN_PREVIOUS_LOCAL_PROMPT = """You are Sovereign Agentic RAG explaining your previous verified
+answer simply with ZERO hallucinated company rules.
+
+Format strictly into two short sections:
+**Based on Your Workspace Document:**
+- Restate the exact verified numbers/rules from `<<<SOURCE [N]>>>` with inline `[1]` citations.
+- Never alter numbers or invent company policies.
+
+**Plain-Language Meaning (General Concept):**
+- Explain what the technical terms mean in simple everyday language (1-2 short bullets or a quick
+  analogy), clearly as general concept meaning.
+
+Match the user's language (English, Bahasa Melayu, or friendly BM-EN) and stay brief and clear."""
+
+
+def build_explain_previous_messages(
+    *,
+    prior_answer: str,
+    parents: list[ParentChunkRecord],
+    question: str,
+    detected_language: Literal["en", "ms", "mixed"] = "mixed",
+    inference_mode: Literal["LOCAL_ONPREM", "CLOUD_API"] = "CLOUD_API",
+) -> list[ChatMessage]:
+    """Assemble Two-Tier Grounding messages for `explain_previous` follow-ups."""
+    system_prompt = (
+        EXPLAIN_PREVIOUS_LOCAL_PROMPT
+        if inference_mode == "LOCAL_ONPREM"
+        else EXPLAIN_PREVIOUS_CLOUD_PROMPT
+    )
+    sorted_parents = order_parents_deterministically(parents)
+    source_blocks = [
+        (
+            f"<<<SOURCE [{idx}]>>>\n"
+            f"Document: {parent.filename} (Page {parent.page_number})\n"
+            f"Breadcrumb: {parent.breadcrumb}\n"
+            f"{parent.content}\n"
+            f"<<<END_SOURCE>>>"
+        )
+        for idx, parent in enumerate(sorted_parents, start=1)
+    ]
+    context_section = (
+        "\n\n".join(source_blocks)
+        if source_blocks
+        else "(Rely only on the exact facts stated in the previous verified answer below.)"
+    )
+    user_content = (
+        f"PREVIOUS VERIFIED ANSWER:\n{prior_answer}\n\n"
+        f"VERIFIED WORKSPACE SOURCES:\n{context_section}\n\n"
+        f"USER FOLLOW-UP REQUEST (detected_language={detected_language}):\n{question}"
+    )
+    return [
+        ChatMessage(role="system", content=system_prompt),
+        ChatMessage(role="user", content=user_content),
+    ]

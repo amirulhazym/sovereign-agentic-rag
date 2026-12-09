@@ -3,11 +3,16 @@
 import {
   AlertCircle,
   AlertTriangle,
+  ArrowUpRight,
   Check,
+  ChevronDown,
+  ChevronUp,
   CloudLightning,
   Copy,
   FileText,
   FolderOpen,
+  HelpCircle,
+  Layers,
   Loader2,
   Menu,
   MessageSquare,
@@ -45,7 +50,14 @@ import {
   submitMessageFeedback,
 } from "@/lib/api-client";
 import { streamChatEvents } from "@/lib/sse-client";
+import {
+  broadcastSyncEvent,
+  readPersistedInferenceMode,
+  subscribeSyncEvents,
+  writePersistedInferenceMode,
+} from "@/lib/sync-channel";
 import type {
+  AttemptTraceRecord,
   ChatSessionRead,
   CitationItem,
   CitationMode,
@@ -53,20 +65,34 @@ import type {
   DocumentRead,
   ErrorEventPayload,
   InferenceMode,
+  IntentRoute,
+  LanguageCode,
   NodeStatusEventPayload,
+  StreamTurnStatus,
 } from "@/types/api";
 
 const LAST_SESSION_STORAGE_KEY = "sovereign_rag_last_session_id";
-const LAST_MODE_STORAGE_KEY = "sovereign_rag_inference_mode";
 
 interface ChatTurn {
   id: string;
   persistedMessageId?: string;
+  traceId?: string;
   role: "user" | "assistant";
   content: string;
   citations: CitationItem[];
   citationMode?: CitationMode;
+  requestedScope?: string;
   routedCollectionName?: string;
+  searchedCollections?: string[];
+  searchedCollectionNames?: string[];
+  fallbackApplied?: boolean;
+  intentRoute?: IntentRoute;
+  detectedLanguage?: LanguageCode;
+  attempts?: AttemptTraceRecord[];
+  agentTrace?: NodeStatusEventPayload[];
+  totalLatencyMs?: number;
+  retriesUsed?: number;
+  streamStatus?: StreamTurnStatus;
   refusalTriggered?: boolean;
   stoppedByUser?: boolean;
   errorBanner?: ErrorEventPayload | null;
@@ -156,6 +182,17 @@ function friendlyCollectionName(col: CollectionRead): string {
   return col.name;
 }
 
+function mapNodeToStreamStatus(nodeName: string): StreamTurnStatus {
+  const key = nodeName.toLowerCase();
+  if (key.includes("router")) return "routing";
+  if (key.includes("rewriter") || key.includes("retriever") || key.includes("reranker")) {
+    return "retrieving";
+  }
+  if (key.includes("grader")) return "grading";
+  if (key.includes("generator") || key.includes("refusal")) return "generating";
+  return "retrieving";
+}
+
 function translateNodeToFriendlyStatus(
   nodes: NodeStatusEventPayload[],
   activeScopeLabel: string,
@@ -166,25 +203,31 @@ function translateNodeToFriendlyStatus(
   const latest = nodes[nodes.length - 1];
   const key = latest.node.toLowerCase();
   const routedName =
-    typeof latest.metadata?.routed_collection_name === "string"
+    typeof latest.metadata?.routed_collection_name === "string" &&
+    latest.metadata.routed_collection_name.trim()
       ? latest.metadata.routed_collection_name
       : activeScopeLabel;
 
   if (key.includes("router")) {
+    if (latest.metadata?.route === "explain_previous") {
+      return "Reviewing your previous verified answer...";
+    }
     return `Routing to ${routedName}...`;
   }
   if (key.includes("rewriter")) {
     return "Refining search terms for better coverage...";
   }
   if (key.includes("retriever")) {
-    return `Searching ${routedName} documents...`;
+    return latest.metadata?.fallback_applied
+      ? "Checking additional collections..."
+      : `Searching ${routedName} documents...`;
   }
   if (key.includes("reranker")) {
     return "Reading the most relevant sections...";
   }
   if (key.includes("grader")) {
     return latest.status === "retrying"
-      ? "Checking additional documents..."
+      ? "Checking additional collections..."
       : "Verifying supporting evidence...";
   }
   if (key.includes("generator")) {
@@ -194,6 +237,126 @@ function translateNodeToFriendlyStatus(
     return "Confirming document coverage...";
   }
   return "Searching workspace documents...";
+}
+
+function joinNames(names: string[], conjunction: string): string {
+  const clean = names.map((n) => n.trim()).filter(Boolean);
+  if (clean.length === 0) return "";
+  if (clean.length === 1) return clean[0];
+  if (clean.length === 2) return `${clean[0]} ${conjunction} ${clean[1]}`;
+  return `${clean.slice(0, -1).join(", ")}, ${conjunction} ${clean[clean.length - 1]}`;
+}
+
+function buildLocalizedRefusalWarning(turn: ChatTurn): string {
+  const checkedNames =
+    turn.searchedCollectionNames && turn.searchedCollectionNames.length > 0
+      ? turn.searchedCollectionNames
+      : turn.routedCollectionName
+        ? [turn.routedCollectionName]
+        : [];
+  const lang: LanguageCode = turn.detectedLanguage ?? "en";
+
+  if (lang === "ms") {
+    const scopeMs =
+      checkedNames.length > 0 ? joinNames(checkedNames, "dan") : "dokumen ruang kerja anda";
+    return `Telah menyemak ${scopeMs} — 0 padanan disahkan ditemui. Tiada andaian luar ditambah.`;
+  }
+  if (lang === "mixed") {
+    const scopeMs =
+      checkedNames.length > 0 ? joinNames(checkedNames, "dan") : "dokumen ruang kerja anda";
+    return `Telah menyemak ${scopeMs} — 0 padanan disahkan ditemui (0 verified matches; no external assumptions added).`;
+  }
+  const scopeEn =
+    checkedNames.length > 0 ? joinNames(checkedNames, "and") : "your workspace documents";
+  return `Checked ${scopeEn} — 0 verified matches found. No external assumptions were added.`;
+}
+
+function computeTopRerankerScore(turn: ChatTurn): number | null {
+  let maxScore: number | null = null;
+  if (turn.attempts) {
+    for (const att of turn.attempts) {
+      for (const cand of att.reranker_candidates) {
+        if (maxScore === null || cand.score > maxScore) {
+          maxScore = cand.score;
+        }
+      }
+    }
+  }
+  if (maxScore === null && turn.agentTrace) {
+    for (const step of turn.agentTrace) {
+      const score = step.metadata?.top_score;
+      if (typeof score === "number" && (maxScore === null || score > maxScore)) {
+        maxScore = score;
+      }
+    }
+  }
+  if (maxScore === null && turn.citations.length > 0) {
+    maxScore = turn.citations[0].score;
+  }
+  return maxScore;
+}
+
+function extractRewrittenQueries(turn: ChatTurn): string[] {
+  const seen = new Set<string>();
+  const results: string[] = [];
+  if (turn.attempts) {
+    for (const att of turn.attempts) {
+      for (const q of att.rewritten_queries) {
+        const trimmed = q.trim();
+        if (trimmed && !seen.has(trimmed)) {
+          seen.add(trimmed);
+          results.push(trimmed);
+        }
+      }
+    }
+  }
+  if (turn.agentTrace) {
+    for (const step of turn.agentTrace) {
+      const raw = step.metadata?.rewritten_queries;
+      if (Array.isArray(raw)) {
+        for (const q of raw) {
+          if (typeof q === "string" && q.trim() && !seen.has(q.trim())) {
+            seen.add(q.trim());
+            results.push(q.trim());
+          }
+        }
+      }
+    }
+  }
+  return results;
+}
+
+function buildCollapsedTraceLabel(turn: ChatTurn): string {
+  const sourceCount = turn.citations.length;
+  const sourceWord = sourceCount === 1 ? "source" : "sources";
+  const checkedNames =
+    turn.searchedCollectionNames && turn.searchedCollectionNames.length > 0
+      ? turn.searchedCollectionNames
+      : turn.routedCollectionName
+        ? [turn.routedCollectionName]
+        : [];
+
+  if (turn.intentRoute === "explain_previous") {
+    return sourceCount > 0
+      ? `Explained previous answer · Verified (${sourceCount} ${sourceWord})`
+      : "Explained previous answer";
+  }
+  if (turn.intentRoute === "direct") {
+    return "Direct response";
+  }
+  if (turn.fallbackApplied || checkedNames.length > 1) {
+    const count = Math.max(checkedNames.length, turn.searchedCollections?.length ?? 2);
+    return turn.refusalTriggered
+      ? `Checked ${count} collections · 0 verified matches`
+      : `Checked ${count} collections · Fallback applied`;
+  }
+  const scopeLabel = checkedNames[0] || "Workspace";
+  if (turn.refusalTriggered) {
+    return `Searched ${scopeLabel} · 0 verified matches`;
+  }
+  return sourceCount > 0
+    ? `Searched ${scopeLabel} · Verified (${sourceCount} ${sourceWord})`
+    : `Searched ${scopeLabel}`;
 }
 
 function groupSessionsByDate(sessions: ChatSessionRead[]): Array<{
@@ -241,6 +404,7 @@ export function ChatApp() {
   const [draft, setDraft] = useState("");
   const [isStreaming, setIsStreaming] = useState(false);
   const [streamingNodes, setStreamingNodes] = useState<NodeStatusEventPayload[]>([]);
+  const [expandedTraces, setExpandedTraces] = useState<Record<string, boolean>>({});
   const [selectedCitation, setSelectedCitation] = useState<CitationItem | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
@@ -264,27 +428,103 @@ export function ChatApp() {
       if (typeof window !== "undefined") {
         window.localStorage.setItem(LAST_SESSION_STORAGE_KEY, sessionId);
       }
-      setMessages(
-        history.map((m) => ({
+      const turns: ChatTurn[] = [];
+      for (let i = 0; i < history.length; i += 1) {
+        const m = history[i];
+        if (m.role === "user") {
+          turns.push({
+            id: m.message_id,
+            persistedMessageId: m.message_id,
+            role: "user",
+            content: m.content,
+            citations: [],
+            streamStatus: "completed",
+          });
+          const next = history[i + 1];
+          if (!next || next.role === "user") {
+            // Never leave an orphaned user turn without a visible recoverable error card
+            turns.push({
+              id: `orphan_${m.message_id}`,
+              role: "assistant",
+              content: "",
+              citations: [],
+              streamStatus: "failed",
+              errorBanner: {
+                code: "STREAM_INTERRUPTED",
+                message:
+                  "The previous response stream did not finish. Retry this turn or switch to Fast Cloud Mode.",
+                recoverable: true,
+              },
+            });
+          }
+          continue;
+        }
+
+        const routerEvent = m.agent_trace.find((n) => n.node.toLowerCase().includes("router"));
+        const refusalEvent = m.agent_trace.find((n) => n.node.toLowerCase().includes("refusal"));
+        const retrieverEvents = m.agent_trace.filter((n) =>
+          n.node.toLowerCase().includes("retriever"),
+        );
+        const lastRetriever = retrieverEvents[retrieverEvents.length - 1];
+        const langMeta =
+          refusalEvent?.metadata?.detected_language ?? routerEvent?.metadata?.detected_language;
+        const detectedLanguage: LanguageCode | undefined =
+          langMeta === "en" || langMeta === "ms" || langMeta === "mixed" ? langMeta : undefined;
+        const routeMeta = routerEvent?.metadata?.route;
+        const intentRoute: IntentRoute | undefined =
+          typeof routeMeta === "string" ? (routeMeta as IntentRoute) : undefined;
+        const searchedNamesRaw =
+          refusalEvent?.metadata?.searched_collection_names ??
+          lastRetriever?.metadata?.searched_collection_names;
+        const searchedCollectionNames = Array.isArray(searchedNamesRaw)
+          ? searchedNamesRaw.filter((s): s is string => typeof s === "string")
+          : undefined;
+        const routedCollectionName =
+          typeof routerEvent?.metadata?.routed_collection_name === "string"
+            ? routerEvent.metadata.routed_collection_name
+            : searchedCollectionNames?.[0];
+        const fallbackApplied = Boolean(lastRetriever?.metadata?.fallback_applied);
+
+        turns.push({
           id: m.message_id,
           persistedMessageId: m.message_id,
-          role: m.role,
+          role: "assistant",
           content: m.content,
           citations: m.citations ?? [],
           citationMode:
             m.citations && m.citations.length > 0
               ? m.citations[0].citation_mode ?? "inline"
               : "none",
-          refusalTriggered:
-            m.role === "assistant" &&
-            m.citations.length === 0 &&
-            m.agent_trace.some((n) => n.node.toLowerCase().includes("refusal")),
-        })),
-      );
+          routedCollectionName,
+          searchedCollectionNames,
+          fallbackApplied,
+          intentRoute,
+          detectedLanguage,
+          agentTrace: m.agent_trace ?? [],
+          totalLatencyMs: m.latency_ms,
+          streamStatus: "completed",
+          refusalTriggered: m.citations.length === 0 && Boolean(refusalEvent),
+        });
+      }
+      setMessages(turns);
     } catch {
       if (typeof window !== "undefined") {
         window.localStorage.removeItem(LAST_SESSION_STORAGE_KEY);
       }
+    }
+  }, []);
+
+  const refreshCollectionsOnly = useCallback(async () => {
+    try {
+      const list = await fetchCollections();
+      setCollections(list);
+      if (list.length > 0) {
+        setUploadTargetCollection((prev) =>
+          prev && list.some((c) => c.id === prev) ? prev : list[0].id,
+        );
+      }
+    } catch {
+      // Non-fatal background refresh
     }
   }, []);
 
@@ -316,14 +556,24 @@ export function ChatApp() {
   }, [loadSessionMessages]);
 
   useEffect(() => {
-    if (typeof window !== "undefined") {
-      const savedMode = window.localStorage.getItem(LAST_MODE_STORAGE_KEY);
-      if (savedMode === "LOCAL_ONPREM" || savedMode === "CLOUD_API") {
-        setInferenceMode(savedMode);
-      }
+    const savedMode = readPersistedInferenceMode();
+    if (savedMode) {
+      setInferenceMode(savedMode);
     }
     void refreshBootstrap();
   }, [refreshBootstrap]);
+
+  // Live cross-tab sync from `/studio` -> `/chat` (mode & KB updates)
+  useEffect(() => {
+    return subscribeSyncEvents((ev) => {
+      if (ev.source === "chat") return;
+      if (ev.type === "MODE_CHANGED") {
+        setInferenceMode(ev.mode);
+      } else if (ev.type === "KB_UPDATED") {
+        void refreshCollectionsOnly();
+      }
+    });
+  }, [refreshCollectionsOnly]);
 
   useEffect(() => {
     if (showUploadModal && uploadTargetCollection) {
@@ -341,9 +591,8 @@ export function ChatApp() {
 
   const setModePersisted = (mode: InferenceMode) => {
     setInferenceMode(mode);
-    if (typeof window !== "undefined") {
-      window.localStorage.setItem(LAST_MODE_STORAGE_KEY, mode);
-    }
+    writePersistedInferenceMode(mode);
+    broadcastSyncEvent({ type: "MODE_CHANGED", mode, source: "chat" });
   };
 
   const flashNotice = (text: string) => {
@@ -358,6 +607,7 @@ export function ChatApp() {
     try {
       await seedCollections();
       await refreshBootstrap();
+      broadcastSyncEvent({ type: "KB_UPDATED", source: "chat" });
       flashNotice("Demo HR & IT collections are ready.");
     } finally {
       setIsSeeding(false);
@@ -370,6 +620,7 @@ export function ChatApp() {
     setStreamingNodes([]);
     setActiveSessionId(null);
     setMessages([]);
+    setExpandedTraces({});
     setSelectedCitation(null);
     setMobileMenuOpen(false);
     if (typeof window !== "undefined") {
@@ -382,6 +633,7 @@ export function ChatApp() {
     abortControllerRef.current?.abort();
     setIsStreaming(false);
     setStreamingNodes([]);
+    setExpandedTraces({});
     setSelectedCitation(null);
     setMobileMenuOpen(false);
     await loadSessionMessages(session.session_id);
@@ -515,18 +767,23 @@ export function ChatApp() {
 
     setDraft("");
 
+    const nowTs = Date.now();
     const userMsg: ChatTurn = {
-      id: `user_${Date.now()}`,
+      id: `user_${nowTs}_${Math.random().toString(36).slice(2, 6)}`,
       role: "user",
       content: question,
       citations: [],
+      streamStatus: "completed",
     };
-    const assistantTempId = `asst_${Date.now()}`;
+    const assistantTempId = `asst_${nowTs}_${Math.random().toString(36).slice(2, 6)}`;
     const assistantPlaceholder: ChatTurn = {
       id: assistantTempId,
       role: "assistant",
       content: "",
       citations: [],
+      requestedScope: scopeToUse,
+      streamStatus: "routing",
+      agentTrace: [],
     };
 
     setMessages((prev) => [...prev, userMsg, assistantPlaceholder]);
@@ -538,6 +795,9 @@ export function ChatApp() {
 
     let liveNodes: NodeStatusEventPayload[] = [];
     let liveCitations: CitationItem[] = [];
+    let accumulatedContent = "";
+    let receivedDone = false;
+    let receivedError = false;
 
     try {
       await streamChatEvents({
@@ -552,11 +812,24 @@ export function ChatApp() {
           if (event.type === "node_status") {
             liveNodes = [...liveNodes, event.payload];
             setStreamingNodes(liveNodes);
-          } else if (event.type === "token") {
+            const nextStatus = mapNodeToStreamStatus(event.payload.node);
             setMessages((prev) =>
               prev.map((m) =>
                 m.id === assistantTempId
-                  ? { ...m, content: m.content + event.payload.delta }
+                  ? { ...m, streamStatus: nextStatus, agentTrace: liveNodes }
+                  : m,
+              ),
+            );
+          } else if (event.type === "token") {
+            accumulatedContent += event.payload.delta;
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === assistantTempId
+                  ? {
+                      ...m,
+                      streamStatus: "generating",
+                      content: m.content + event.payload.delta,
+                    }
                   : m,
               ),
             );
@@ -574,6 +847,7 @@ export function ChatApp() {
               ),
             );
           } else if (event.type === "done") {
+            receivedDone = true;
             setActiveSessionId(event.payload.session_id);
             if (typeof window !== "undefined") {
               window.localStorage.setItem(LAST_SESSION_STORAGE_KEY, event.payload.session_id);
@@ -583,31 +857,76 @@ export function ChatApp() {
                 m.id === assistantTempId
                   ? {
                       ...m,
+                      streamStatus: "completed",
                       persistedMessageId: event.payload.message_id,
+                      traceId: event.payload.trace_id,
                       refusalTriggered: event.payload.refusal_triggered,
                       routedCollectionName: event.payload.routed_collection_name,
+                      searchedCollections: event.payload.searched_collections,
+                      searchedCollectionNames: event.payload.searched_collection_names,
+                      fallbackApplied: event.payload.fallback_applied,
+                      intentRoute: event.payload.intent_route,
+                      detectedLanguage: event.payload.detected_language,
+                      attempts: event.payload.attempts,
+                      agentTrace: liveNodes,
+                      totalLatencyMs: event.payload.total_latency_ms,
+                      retriesUsed: event.payload.retries_used,
                       citationMode: event.payload.citation_mode ?? m.citationMode,
                     }
                   : m,
               ),
             );
+            broadcastSyncEvent({
+              type: "TRACE_CREATED",
+              traceId: event.payload.trace_id || "",
+              sessionId: event.payload.session_id,
+              mode: event.payload.mode,
+              source: "chat",
+            });
             void fetchAllSessions(100).then(setSessions).catch(() => {});
           } else if (event.type === "error") {
+            receivedError = true;
             setMessages((prev) =>
               prev.map((m) =>
-                m.id === assistantTempId ? { ...m, errorBanner: event.payload } : m,
+                m.id === assistantTempId
+                  ? { ...m, streamStatus: "failed", errorBanner: event.payload }
+                  : m,
               ),
             );
           }
         },
       });
-    } catch (err) {
-      if (!(err instanceof DOMException && err.name === "AbortError")) {
+
+      // Stream harness: NEVER allow an orphaned silent drop when SSE ends without `done`
+      if (!controller.signal.aborted && !receivedDone && !receivedError) {
+        const message =
+          accumulatedContent.trim() === ""
+            ? "The response stream ended before an answer was received. Retry this turn or switch to Fast Cloud Mode."
+            : "The response stream was interrupted before completion. Retry to get a full verified answer.";
         setMessages((prev) =>
           prev.map((m) =>
             m.id === assistantTempId
               ? {
                   ...m,
+                  streamStatus: "failed",
+                  errorBanner: {
+                    code: "STREAM_INTERRUPTED",
+                    message,
+                    recoverable: true,
+                  },
+                }
+              : m,
+          ),
+        );
+      }
+    } catch (err) {
+      if (!(err instanceof DOMException && err.name === "AbortError") && !controller.signal.aborted) {
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === assistantTempId
+              ? {
+                  ...m,
+                  streamStatus: "failed",
                   errorBanner: {
                     code: "CONNECTION_ERROR",
                     message:
@@ -633,7 +952,11 @@ export function ChatApp() {
       const next = [...prev];
       const last = next[next.length - 1];
       if (last && last.role === "assistant") {
-        next[next.length - 1] = { ...last, stoppedByUser: true };
+        next[next.length - 1] = {
+          ...last,
+          streamStatus: "cancelled",
+          stoppedByUser: true,
+        };
       }
       return next;
     });
@@ -649,13 +972,46 @@ export function ChatApp() {
     }
   };
 
-  const handleRegenerate = (assistantIdx: number) => {
-    if (isStreaming) return;
+  const findPrecedingUserQuestion = (assistantIdx: number): string | null => {
     for (let i = assistantIdx - 1; i >= 0; i -= 1) {
       if (messages[i].role === "user") {
-        void handleSendQuestion(messages[i].content);
-        break;
+        return messages[i].content;
       }
+    }
+    return null;
+  };
+
+  const hasPriorGroundedTurnBefore = (assistantIdx: number): boolean => {
+    for (let i = assistantIdx - 1; i >= 0; i -= 1) {
+      const candidate = messages[i];
+      if (
+        candidate.role === "assistant" &&
+        !candidate.refusalTriggered &&
+        !candidate.errorBanner &&
+        candidate.content.trim().length > 0 &&
+        (candidate.citations.length > 0 || candidate.intentRoute !== "direct")
+      ) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const handleRegenerate = (
+    assistantIdx: number,
+    overrideScope?: string,
+    overrideMode?: InferenceMode,
+  ) => {
+    if (isStreaming) return;
+    const prevQ = findPrecedingUserQuestion(assistantIdx);
+    if (prevQ) {
+      if (overrideScope) {
+        setActiveScope(overrideScope);
+      }
+      if (overrideMode) {
+        setModePersisted(overrideMode);
+      }
+      void handleSendQuestion(prevQ, overrideScope, overrideMode);
     }
   };
 
@@ -666,6 +1022,12 @@ export function ChatApp() {
     );
     try {
       await submitMessageFeedback(targetId, rating);
+      broadcastSyncEvent({
+        type: "FEEDBACK_UPDATED",
+        messageId: targetId,
+        rating,
+        source: "chat",
+      });
       flashNotice(rating === "up" ? "Feedback saved — thank you!" : "Feedback noted for review.");
     } catch {
       // Ignore if message wasn't persisted yet
@@ -1065,6 +1427,7 @@ export function ChatApp() {
               {messages.map((turn, idx) => {
                 const isLastAssistant =
                   turn.role === "assistant" && idx === messages.length - 1;
+                const isActivelyStreamingTurn = isLastAssistant && isStreaming;
 
                 if (turn.role === "user") {
                   return (
@@ -1076,10 +1439,29 @@ export function ChatApp() {
                   );
                 }
 
+                const showTracePill =
+                  !isActivelyStreamingTurn &&
+                  turn.streamStatus === "completed" &&
+                  !turn.errorBanner &&
+                  Boolean(
+                    turn.routedCollectionName ||
+                      turn.intentRoute ||
+                      (turn.searchedCollectionNames && turn.searchedCollectionNames.length > 0),
+                  );
+                const isTraceExpanded = Boolean(expandedTraces[turn.id]);
+                const topScore = showTracePill ? computeTopRerankerScore(turn) : null;
+                const rewrittenQueries = showTracePill ? extractRewrittenQueries(turn) : [];
+                const isRefusalCard = Boolean(turn.refusalTriggered && turn.citations.length === 0);
+                const isErrorCard = Boolean(turn.errorBanner);
+                const canSearchAll =
+                  (turn.requestedScope && turn.requestedScope !== "auto") ||
+                  activeScope !== "auto";
+                const canExplainPrevious = hasPriorGroundedTurnBefore(idx);
+
                 return (
-                  <div key={turn.id} className="space-y-2.5">
-                    {/* Calm Human-Friendly Streaming Status */}
-                    {isLastAssistant && isStreaming && (
+                  <div key={turn.id} className="space-y-2">
+                    {/* Calm Human-Friendly Live Streaming Status */}
+                    {isActivelyStreamingTurn && (
                       <div className="inline-flex items-center gap-2 rounded-full border border-borderSubtle bg-surface px-3 py-1 text-xs text-textSecondary">
                         <Loader2
                           className="h-3.5 w-3.5 animate-spin text-sovereign"
@@ -1091,11 +1473,94 @@ export function ChatApp() {
                       </div>
                     )}
 
-                    {/* Auto-routed Subtle Collection Pill */}
-                    {turn.routedCollectionName && activeScope === "auto" && !isStreaming && (
-                      <div className="inline-flex items-center gap-1.5 text-[11px] text-textSecondary">
-                        <FolderOpen className="h-3 w-3 text-sovereign" aria-hidden="true" />
-                        <span>Searched {turn.routedCollectionName}</span>
+                    {/* Sleek 1-Line Collapsible Agentic Trace Pill (Collapsed by Default) */}
+                    {showTracePill && (
+                      <div className="space-y-1.5">
+                        <div className="inline-flex flex-wrap items-center gap-2 rounded-full border border-borderSubtle/80 bg-surface/90 px-3 py-1 text-[11px] text-textSecondary">
+                          <FolderOpen
+                            className={`h-3 w-3 shrink-0 ${
+                              isRefusalCard ? "text-warning" : "text-sovereign"
+                            }`}
+                            aria-hidden="true"
+                          />
+                          <span className="text-textPrimary/90">
+                            {buildCollapsedTraceLabel(turn)}
+                          </span>
+                          <button
+                            type="button"
+                            aria-expanded={isTraceExpanded}
+                            onClick={() =>
+                              setExpandedTraces((prev) => ({
+                                ...prev,
+                                [turn.id]: !prev[turn.id],
+                              }))
+                            }
+                            className="inline-flex items-center gap-0.5 rounded-full border border-borderSubtle bg-canvas px-2 py-0.5 text-[10px] font-medium text-textSecondary transition hover:border-sovereign/50 hover:text-textPrimary"
+                          >
+                            <span>Steps</span>
+                            {isTraceExpanded ? (
+                              <ChevronUp className="h-3 w-3" aria-hidden="true" />
+                            ) : (
+                              <ChevronDown className="h-3 w-3" aria-hidden="true" />
+                            )}
+                          </button>
+                          <Link
+                            href={
+                              turn.traceId
+                                ? `/studio?trace=${encodeURIComponent(turn.traceId)}`
+                                : "/studio"
+                            }
+                            className="inline-flex items-center gap-0.5 rounded-full px-1.5 py-0.5 text-[10px] font-medium text-sovereign transition hover:bg-sovereign/10 hover:text-emerald-300"
+                          >
+                            <span>Inspect in Studio</span>
+                            <ArrowUpRight className="h-3 w-3" aria-hidden="true" />
+                          </Link>
+                        </div>
+
+                        {isTraceExpanded && (
+                          <div className="rounded-xl border border-borderSubtle bg-surface/90 px-3.5 py-2.5 text-[11px] text-textSecondary">
+                            <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 font-mono">
+                              <span>
+                                <strong className="text-textPrimary">Intent:</strong>{" "}
+                                <span className="text-sovereign">
+                                  {turn.intentRoute ?? "single_collection"}
+                                </span>
+                              </span>
+                              <span>
+                                <strong className="text-textPrimary">Collections:</strong>{" "}
+                                {(turn.searchedCollectionNames &&
+                                turn.searchedCollectionNames.length > 0
+                                  ? turn.searchedCollectionNames
+                                  : [turn.routedCollectionName || activeScopeLabel]
+                                ).join(" -> ")}
+                                {turn.fallbackApplied ? " (Fallback)" : ""}
+                              </span>
+                              {topScore !== null && (
+                                <span>
+                                  <strong className="text-textPrimary">Top Reranker:</strong>{" "}
+                                  <span className="text-emerald-300">{topScore.toFixed(2)}</span>
+                                </span>
+                              )}
+                              <span>
+                                <strong className="text-textPrimary">Result:</strong>{" "}
+                                <span className={isRefusalCard ? "text-warning" : "text-sovereign"}>
+                                  {isRefusalCard
+                                    ? "Graceful Refusal"
+                                    : `Grounded (${turn.citations.length} source${turn.citations.length === 1 ? "" : "s"})`}
+                                </span>
+                              </span>
+                              {typeof turn.totalLatencyMs === "number" && turn.totalLatencyMs > 0 && (
+                                <span>{(turn.totalLatencyMs / 1000).toFixed(2)}s</span>
+                              )}
+                            </div>
+                            {rewrittenQueries.length > 0 && (
+                              <p className="mt-1.5 font-mono text-[10px] text-textSecondary">
+                                <span className="text-textPrimary">Queries: </span>
+                                {rewrittenQueries.join(" | ")}
+                              </p>
+                            )}
+                          </div>
+                        )}
                       </div>
                     )}
 
@@ -1108,43 +1573,114 @@ export function ChatApp() {
                           onSelectCitation={setSelectedCitation}
                           friendlyCitations={true}
                         />
-                      ) : isLastAssistant && isStreaming ? (
+                      ) : isActivelyStreamingTurn ? (
                         <p className="text-sm text-textSecondary">Preparing response...</p>
-                      ) : null}
-
-                      {turn.stoppedByUser && (
-                        <p className="mt-2 text-xs text-warning">Generation stopped.</p>
-                      )}
-
-                      {turn.refusalTriggered && turn.citations.length === 0 && (
-                        <div className="mt-3 flex items-start gap-2 rounded-xl border border-warning/35 bg-warning/10 px-3.5 py-2.5 text-xs text-amber-200">
-                          <AlertTriangle
-                            className="mt-0.5 h-4 w-4 shrink-0 text-warning"
-                            aria-hidden="true"
-                          />
-                          <span>
-                            No verified information was found in your workspace documents for this
-                            question, so no external assumptions were added.
-                          </span>
-                        </div>
-                      )}
-
-                      {turn.errorBanner && (
-                        <div
-                          role="alert"
-                          className="mt-3 flex items-center justify-between gap-2 rounded-xl border border-danger/40 bg-danger/10 px-3.5 py-2.5 text-xs text-rose-200"
-                        >
-                          <div className="flex items-center gap-2">
-                            <AlertCircle className="h-4 w-4 shrink-0 text-danger" aria-hidden="true" />
-                            <span>{turn.errorBanner.message}</span>
-                          </div>
+                      ) : turn.stoppedByUser && !turn.errorBanner ? (
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-warning">
+                          <span>Generation stopped before any text was received.</span>
                           <button
                             type="button"
                             onClick={() => handleRegenerate(idx)}
-                            className="rounded-md border border-danger/40 bg-surface px-2.5 py-1 text-[11px] font-medium text-textPrimary hover:bg-elevated"
+                            className="rounded-md border border-borderSubtle bg-canvas px-2.5 py-1 text-[11px] font-medium text-textPrimary hover:bg-elevated"
                           >
                             Retry
                           </button>
+                        </div>
+                      ) : null}
+
+                      {turn.stoppedByUser && turn.content && (
+                        <p className="mt-2 text-xs text-warning">Generation stopped.</p>
+                      )}
+
+                      {/* Localized Honest Refusal Callout + Actionable Recovery Buttons */}
+                      {isRefusalCard && (
+                        <div className="mt-3 space-y-2.5 rounded-xl border border-warning/35 bg-warning/10 px-3.5 py-3 text-xs text-amber-200">
+                          <div className="flex items-start gap-2">
+                            <AlertTriangle
+                              className="mt-0.5 h-4 w-4 shrink-0 text-warning"
+                              aria-hidden="true"
+                            />
+                            <span>{buildLocalizedRefusalWarning(turn)}</span>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2 pl-6">
+                            {canSearchAll && (
+                              <button
+                                type="button"
+                                disabled={isStreaming}
+                                onClick={() => handleRegenerate(idx, "auto")}
+                                className="inline-flex items-center gap-1 rounded-lg border border-warning/40 bg-canvas px-2.5 py-1 text-[11px] font-medium text-textPrimary transition hover:border-sovereign hover:text-sovereign disabled:opacity-50"
+                              >
+                                <Layers className="h-3 w-3" aria-hidden="true" />
+                                <span>Search All Collections</span>
+                              </button>
+                            )}
+                            {canExplainPrevious && (
+                              <button
+                                type="button"
+                                disabled={isStreaming}
+                                onClick={() =>
+                                  void handleSendQuestion(
+                                    "Can you simply explain the previous answer?",
+                                  )
+                                }
+                                className="inline-flex items-center gap-1 rounded-lg border border-sovereign/40 bg-sovereign/10 px-2.5 py-1 text-[11px] font-medium text-emerald-200 transition hover:bg-sovereign/20 disabled:opacity-50"
+                              >
+                                <HelpCircle className="h-3 w-3" aria-hidden="true" />
+                                <span>Explain Previous Answer</span>
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              disabled={isStreaming}
+                              onClick={() => handleRegenerate(idx)}
+                              className="inline-flex items-center gap-1 rounded-lg border border-borderSubtle bg-canvas px-2.5 py-1 text-[11px] font-medium text-textPrimary transition hover:bg-elevated disabled:opacity-50"
+                            >
+                              <RefreshCw className="h-3 w-3" aria-hidden="true" />
+                              <span>Retry</span>
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Recoverable Stream / Connection Error Card */}
+                      {turn.errorBanner && (
+                        <div
+                          role="alert"
+                          className="mt-3 space-y-2.5 rounded-xl border border-danger/40 bg-danger/10 px-3.5 py-3 text-xs text-rose-200"
+                        >
+                          <div className="flex items-start gap-2">
+                            <AlertCircle
+                              className="mt-0.5 h-4 w-4 shrink-0 text-danger"
+                              aria-hidden="true"
+                            />
+                            <div>
+                              <p className="font-mono text-[10px] uppercase tracking-wider text-rose-300">
+                                {turn.errorBanner.code}
+                              </p>
+                              <p className="mt-0.5">{turn.errorBanner.message}</p>
+                            </div>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2 pl-6">
+                            <button
+                              type="button"
+                              disabled={isStreaming}
+                              onClick={() => handleRegenerate(idx)}
+                              className="rounded-md border border-danger/40 bg-surface px-2.5 py-1 text-[11px] font-medium text-textPrimary transition hover:bg-elevated disabled:opacity-50"
+                            >
+                              Retry
+                            </button>
+                            {inferenceMode === "LOCAL_ONPREM" && (
+                              <button
+                                type="button"
+                                disabled={isStreaming}
+                                onClick={() => handleRegenerate(idx, undefined, "CLOUD_API")}
+                                className="inline-flex items-center gap-1 rounded-md border border-cloud/50 bg-cloud/20 px-2.5 py-1 text-[11px] font-medium text-indigo-200 transition hover:bg-cloud/30 disabled:opacity-50"
+                              >
+                                <CloudLightning className="h-3 w-3" aria-hidden="true" />
+                                <span>Switch to Cloud Mode</span>
+                              </button>
+                            )}
+                          </div>
                         </div>
                       )}
 
@@ -1174,27 +1710,32 @@ export function ChatApp() {
                         </div>
                       )}
 
-                      {/* Response Action Bar: Copy, Regenerate, 👍 / 👎 */}
-                      {!isStreaming && turn.content && (
+                      {/* Response Action Bar (Copy hidden on Refusal & Error Cards!) */}
+                      {!isStreaming && turn.content && !isErrorCard && (
                         <div className="mt-3 flex items-center gap-1 border-t border-borderSubtle/40 pt-2.5">
-                          <button
-                            type="button"
-                            aria-label="Copy response"
-                            onClick={() => void handleCopy(turn)}
-                            className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] text-textSecondary transition hover:bg-elevated hover:text-textPrimary"
-                          >
-                            {copiedId === turn.id ? (
-                              <>
-                                <Check className="h-3.5 w-3.5 text-sovereign" aria-hidden="true" />
-                                <span className="text-sovereign">Copied</span>
-                              </>
-                            ) : (
-                              <>
-                                <Copy className="h-3.5 w-3.5" aria-hidden="true" />
-                                <span>Copy</span>
-                              </>
-                            )}
-                          </button>
+                          {!isRefusalCard && (
+                            <button
+                              type="button"
+                              aria-label="Copy response"
+                              onClick={() => void handleCopy(turn)}
+                              className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] text-textSecondary transition hover:bg-elevated hover:text-textPrimary"
+                            >
+                              {copiedId === turn.id ? (
+                                <>
+                                  <Check
+                                    className="h-3.5 w-3.5 text-sovereign"
+                                    aria-hidden="true"
+                                  />
+                                  <span className="text-sovereign">Copied</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                                  <span>Copy</span>
+                                </>
+                              )}
+                            </button>
+                          )}
 
                           <button
                             type="button"
@@ -1392,6 +1933,11 @@ export function ChatApp() {
                     onUploaded={(doc) => {
                       setUploadDocs((prev) => [doc, ...prev.filter((d) => d.doc_id !== doc.doc_id)]);
                       void refreshBootstrap();
+                      broadcastSyncEvent({
+                        type: "KB_UPDATED",
+                        collectionId: uploadTargetCollection,
+                        source: "chat",
+                      });
                     }}
                     onStatusUpdated={(doc) => {
                       setUploadDocs((prev) =>

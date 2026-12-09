@@ -13,6 +13,23 @@ export type DocType = "pdf" | "md" | "txt";
 
 export type CitationMode = "inline" | "retrieved_reference" | "none";
 
+export type IntentRoute =
+  | "direct"
+  | "explain_previous"
+  | "retry_previous"
+  | "followup_lookup"
+  | "single_collection"
+  | "multi_doc_compare";
+
+export type StreamTurnStatus =
+  | "routing"
+  | "retrieving"
+  | "grading"
+  | "generating"
+  | "completed"
+  | "failed"
+  | "cancelled";
+
 export interface CollectionRead {
   id: string;
   name: string;
@@ -123,6 +140,7 @@ export interface RerankerCandidateTrace {
 export interface AttemptTraceRecord {
   attempt: number;
   rewritten_queries: string[];
+  collections_searched?: string[];
   retrieved_count: number;
   reranker_candidates: RerankerCandidateTrace[];
   grader_decision: string;
@@ -171,6 +189,11 @@ export interface DoneEventPayload {
   completion_tokens?: number;
   routed_collection_id?: string;
   routed_collection_name?: string;
+  intent_route?: IntentRoute;
+  detected_language?: LanguageCode;
+  searched_collections?: string[];
+  searched_collection_names?: string[];
+  fallback_applied?: boolean;
   citation_mode?: CitationMode;
   attempts?: AttemptTraceRecord[];
 }
@@ -249,6 +272,9 @@ export interface ExecutionTraceRead {
   cache_hit_tokens: number;
   refusal_triggered: boolean;
   citation_count: number;
+  intent_route?: string;
+  searched_collections?: string[];
+  fallback_applied?: boolean;
   created_at: string;
 }
 

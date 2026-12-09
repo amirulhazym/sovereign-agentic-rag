@@ -68,6 +68,11 @@ class DoneEventPayload(BaseModel):
     completion_tokens: int = 0
     routed_collection_id: str = ""
     routed_collection_name: str = ""
+    intent_route: str = "single_collection"
+    detected_language: Literal["en", "ms", "mixed"] = "mixed"
+    searched_collections: list[str] = Field(default_factory=list)
+    searched_collection_names: list[str] = Field(default_factory=list)
+    fallback_applied: bool = False
     citation_mode: Literal["inline", "retrieved_reference", "none"] = "inline"
     attempts: list[dict[str, Any]] = Field(default_factory=list)
 

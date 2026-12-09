@@ -9,13 +9,22 @@ from app.providers.base import ChatMessage
 from app.providers.embeddings import ScoredParent
 from app.schemas.workspace import ParentChunkRecord
 
+IntentRoute = Literal[
+    "direct",
+    "explain_previous",
+    "retry_previous",
+    "followup_lookup",
+    "single_collection",
+    "multi_doc_compare",
+]
+
 
 class RouterOutput(BaseModel):
     """Structured JSON output emitted by QueryRouter."""
 
     model_config = ConfigDict(frozen=True)
 
-    route: Literal["direct", "single_collection", "multi_doc_compare"]
+    route: IntentRoute
     detected_language: Literal["en", "ms", "mixed"]
 
 
@@ -59,6 +68,7 @@ class AttemptTraceRecord(BaseModel):
 
     attempt: int
     rewritten_queries: list[str] = Field(default_factory=list)
+    collections_searched: list[str] = Field(default_factory=list)
     retrieved_count: int = 0
     reranker_candidates: list[RerankerCandidateTrace] = Field(default_factory=list)
     grader_decision: str = ""
@@ -90,6 +100,12 @@ class WorkflowEvent(BaseModel):
     refusal_triggered: bool = False
     routed_collection_id: str = ""
     routed_collection_name: str = ""
+    intent_route: IntentRoute = "single_collection"
+    detected_language: Literal["en", "ms", "mixed"] = "mixed"
+    searched_collections: list[str] = Field(default_factory=list)
+    searched_collection_names: list[str] = Field(default_factory=list)
+    fallback_applied: bool = False
+    rewritten_queries: list[str] = Field(default_factory=list)
     attempt_traces: list[AttemptTraceRecord] = Field(default_factory=list)
 
 
@@ -97,17 +113,28 @@ class RAGGraphState(TypedDict):
     """Centralized state passed across all nodes of the bounded LangGraph workflow."""
 
     question: str
+    effective_question: str
+    requested_scope: str
     collection_id: str
     collection_name: str
     collection_description: str
     routed_collection_id: str
     routed_collection_name: str
+    active_search_collections: list[str]
+    searched_collections: list[str]
+    searched_collection_names: list[str]
+    fallback_applied: bool
+    skip_rewriter_on_fallback: bool
     chat_history: list[ChatMessage]
+    prior_grounded_answer: str
+    prior_grounded_parents: list[ScoredParent]
+    prior_substantive_question: str
+    prior_turn_failed_or_refused: bool
     inference_mode: Literal["LOCAL_ONPREM", "CLOUD_API"]
     language_filter: str | None
     doc_type_filter: str | None
     detected_language: Literal["en", "ms", "mixed"]
-    route: Literal["direct", "single_collection", "multi_doc_compare"]
+    route: IntentRoute
     rewritten_queries: list[str]
     previous_queries: list[str]
     candidate_parents: list[ParentChunkRecord]

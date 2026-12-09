@@ -37,6 +37,7 @@ from app.core.exceptions import (
     DocumentNotFoundError,
     MessageNotFoundError,
     SessionNotFoundError,
+    TraceNotFoundError,
 )
 from app.schemas.workspace import (
     ChatMessageRead,
@@ -162,6 +163,11 @@ class ExecutionTraceORM(Base):
     cache_hit_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     refusal_triggered: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     citation_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    intent_route: Mapped[str] = mapped_column(
+        String(32), default="single_collection", nullable=False
+    )
+    searched_collections_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
+    fallback_applied: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utc_now)
 
 
@@ -200,9 +206,31 @@ class SQLiteRepository:
         )
 
     async def init_schema(self) -> None:
-        """Create tables if they do not exist."""
+        """Create tables if they do not exist and apply idempotent v3.1.1 column upgrades."""
         async with self._engine.begin() as conn:
             await conn.run_sync(Base.metadata.create_all)
+            rows = (await conn.execute(text("PRAGMA table_info(execution_traces)"))).all()
+            existing_cols = {str(r[1]) for r in rows}
+            migrations = [
+                (
+                    "intent_route",
+                    "ALTER TABLE execution_traces ADD COLUMN intent_route "
+                    "VARCHAR(32) NOT NULL DEFAULT 'single_collection'",
+                ),
+                (
+                    "searched_collections_json",
+                    "ALTER TABLE execution_traces ADD COLUMN searched_collections_json "
+                    "TEXT NOT NULL DEFAULT '[]'",
+                ),
+                (
+                    "fallback_applied",
+                    "ALTER TABLE execution_traces ADD COLUMN fallback_applied "
+                    "BOOLEAN NOT NULL DEFAULT 0",
+                ),
+            ]
+            for col_name, ddl in migrations:
+                if col_name not in existing_cols:
+                    await conn.execute(text(ddl))
 
     async def ping(self) -> bool:
         """Verify SQLite database responsiveness for /ready probes."""
@@ -386,6 +414,26 @@ class SQLiteRepository:
         records.sort(key=lambda r: (r.doc_id, r.page_number, r.parent_id))
         return records
 
+    async def get_parent_chunks_by_doc_pages(
+        self, doc_pages: list[tuple[str, int]]
+    ) -> list[ParentChunkRecord]:
+        """Hydrate ParentChunks matching cited `(doc_id, page_number)` pairs for reuse."""
+        unique_pairs = list(dict.fromkeys(doc_pages))
+        if not unique_pairs:
+            return []
+        doc_ids = list({doc_id for doc_id, _ in unique_pairs})
+        pair_set = set(unique_pairs)
+        async with self._session_factory() as session:
+            stmt = select(ParentChunkORM).where(ParentChunkORM.doc_id.in_(doc_ids))
+            rows = (await session.execute(stmt)).scalars().all()
+        matched = [
+            ParentChunkRecord.model_validate(row)
+            for row in rows
+            if (row.doc_id, row.page_number) in pair_set
+        ]
+        matched.sort(key=lambda r: (r.doc_id, r.page_number, r.parent_id))
+        return matched
+
     async def ensure_chat_session(
         self, session_id: str, collection_id: str, title: str = "New Workspace Chat"
     ) -> ChatSessionRead:
@@ -534,6 +582,9 @@ class SQLiteRepository:
         cache_hit_tokens: int,
         refusal_triggered: bool,
         citation_count: int,
+        intent_route: str = "single_collection",
+        searched_collections: list[str] | None = None,
+        fallback_applied: bool = False,
     ) -> ExecutionTraceRead:
         resolved_id = trace_id or f"trace_{uuid4().hex[:12]}"
         row = ExecutionTraceORM(
@@ -554,11 +605,22 @@ class SQLiteRepository:
             cache_hit_tokens=cache_hit_tokens,
             refusal_triggered=refusal_triggered,
             citation_count=citation_count,
+            intent_route=intent_route,
+            searched_collections_json=json.dumps(searched_collections or []),
+            fallback_applied=fallback_applied,
         )
         async with self._session_factory() as session:
             session.add(row)
             await session.commit()
             await session.refresh(row)
+        return self._to_execution_trace_read(row)
+
+    async def get_execution_trace(self, trace_id: str) -> ExecutionTraceRead:
+        """Fetch a single execution trace by trace_id for `/studio?trace=<id>` deep-links."""
+        async with self._session_factory() as session:
+            row = await session.get(ExecutionTraceORM, trace_id)
+            if row is None:
+                raise TraceNotFoundError(trace_id)
         return self._to_execution_trace_read(row)
 
     async def list_execution_traces(
@@ -672,6 +734,9 @@ class SQLiteRepository:
             cache_hit_tokens=row.cache_hit_tokens,
             refusal_triggered=row.refusal_triggered,
             citation_count=row.citation_count,
+            intent_route=row.intent_route,
+            searched_collections=json.loads(row.searched_collections_json or "[]"),
+            fallback_applied=bool(row.fallback_applied),
             created_at=row.created_at,
         )
 

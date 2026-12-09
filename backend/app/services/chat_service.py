@@ -3,20 +3,28 @@
 import logging
 import re
 from collections.abc import AsyncIterator, Awaitable, Callable
+from dataclasses import dataclass, field
 from typing import Any, Literal
 from uuid import uuid4
 
 from pydantic import BaseModel
 
 from app.agents.graph import AgenticRAGWorkflow
-from app.agents.nodes import auto_select_collection
+from app.agents.nodes import (
+    _looks_like_refusal,
+    auto_select_collection,
+    friendly_collection_name,
+    is_explain_previous_cue,
+    is_greeting_only,
+    is_retry_cue,
+)
 from app.core.exceptions import (
     AppError,
     CollectionNotFoundError,
     ProviderUnavailableError,
 )
 from app.providers.base import ChatMessage, LLMProvider
-from app.providers.embeddings import EmbeddingProvider, RerankerProvider
+from app.providers.embeddings import EmbeddingProvider, RerankerProvider, ScoredParent
 from app.repositories.qdrant_repo import VectorRepository
 from app.repositories.sqlite_repo import SQLiteRepository
 from app.schemas.chat import (
@@ -27,14 +35,52 @@ from app.schemas.chat import (
     NodeStatusEventPayload,
     TokenEventPayload,
 )
-from app.schemas.workspace import CollectionRead
+from app.schemas.workspace import ChatMessageRead, CollectionRead, ParentChunkRecord
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(slots=True)
+class PriorTurnContext:
+    """Grounded provenance & recovery metadata extracted from persisted session turns."""
+
+    prior_grounded_answer: str = ""
+    prior_grounded_parents: list[ScoredParent] = field(default_factory=list)
+    prior_substantive_question: str = ""
+    prior_turn_failed_or_refused: bool = False
 
 
 def format_sse(event_name: str, payload: BaseModel) -> str:
     """Serialize a typed Pydantic payload into a standard SSE wire frame."""
     return f"event: {event_name}\ndata: {payload.model_dump_json()}\n\n"
+
+
+def sanitize_chat_history(messages: list[ChatMessage]) -> list[ChatMessage]:
+    """Strip orphaned unanswered user turns and blank assistant replies for strict alternation.
+
+    Ensures Qwen/Ollama and DeepSeek always receive strictly alternating `user -> assistant`
+    pairs prior to appending the current user turn.
+    """
+    cleaned: list[ChatMessage] = []
+    pending_user: ChatMessage | None = None
+    for msg in messages:
+        text = msg.content.strip()
+        if msg.role == "system":
+            if text:
+                cleaned.append(msg)
+            continue
+        if msg.role == "user":
+            if text:
+                pending_user = ChatMessage(role="user", content=text)
+            continue
+        if msg.role == "assistant":
+            if pending_user is not None and text:
+                cleaned.append(pending_user)
+                cleaned.append(ChatMessage(role="assistant", content=text))
+                pending_user = None
+            elif pending_user is not None:
+                pending_user = None
+    return cleaned
 
 
 def compress_chat_history(
@@ -78,6 +124,19 @@ def compress_chat_history(
     return [summary_msg, *recent]
 
 
+def _is_refusal_record(msg: ChatMessageRead) -> bool:
+    if msg.role != "assistant":
+        return False
+    if not msg.content.strip():
+        return True
+    if any(
+        isinstance(step, dict) and "refusal" in str(step.get("node", "")).lower()
+        for step in msg.agent_trace
+    ):
+        return True
+    return len(msg.citations) == 0 and _looks_like_refusal(msg.content)
+
+
 class ChatService:
     """Deep service handling conversation state, sliding-window memory, and SSE streaming."""
 
@@ -103,11 +162,113 @@ class ChatService:
         self._max_retries = max_retries
         self._tau_high = reranker_tau_high
         self._tau_low = reranker_tau_low
+        self._pending_prior_context: dict[str, PriorTurnContext] = {}
+
+    async def _build_prior_turn_context(
+        self,
+        prior_records: list[ChatMessageRead],
+        fallback_collection_id: str,
+    ) -> PriorTurnContext:
+        if not prior_records:
+            return PriorTurnContext()
+
+        last_record = prior_records[-1]
+        prior_failed_or_refused = (
+            last_record.role == "user" or _is_refusal_record(last_record)
+        )
+
+        prior_substantive = ""
+        for rec in reversed(prior_records):
+            if rec.role != "user":
+                continue
+            text = rec.content.strip()
+            if not text:
+                continue
+            if is_greeting_only(text) or is_retry_cue(text) or is_explain_previous_cue(text):
+                continue
+            prior_substantive = text
+            break
+
+        grounded_rec: ChatMessageRead | None = None
+        for rec in reversed(prior_records):
+            if rec.role == "assistant" and not _is_refusal_record(rec) and rec.citations:
+                grounded_rec = rec
+                break
+        if grounded_rec is None:
+            for rec in reversed(prior_records):
+                if rec.role == "assistant" and not _is_refusal_record(rec) and rec.content.strip():
+                    grounded_rec = rec
+                    break
+
+        if grounded_rec is None:
+            return PriorTurnContext(
+                prior_substantive_question=prior_substantive,
+                prior_turn_failed_or_refused=prior_failed_or_refused,
+            )
+
+        doc_pages: list[tuple[str, int]] = []
+        score_by_doc_page: dict[tuple[str, int], float] = {}
+        raw_cites_by_doc_page: dict[tuple[str, int], dict[str, Any]] = {}
+        for cit in grounded_rec.citations:
+            if not isinstance(cit, dict):
+                continue
+            doc_id = str(cit.get("doc_id", "")).strip()
+            page = int(cit.get("page", 1) or 1)
+            if not doc_id:
+                continue
+            key = (doc_id, page)
+            if key not in raw_cites_by_doc_page:
+                doc_pages.append(key)
+                raw_cites_by_doc_page[key] = cit
+                score_by_doc_page[key] = float(cit.get("score", 0.9) or 0.9)
+
+        hydrated_parents = await self._sqlite.get_parent_chunks_by_doc_pages(doc_pages)
+        scored_parents: list[ScoredParent] = []
+        found_pairs: set[tuple[str, int]] = set()
+        for parent in hydrated_parents:
+            pair = (parent.doc_id, parent.page_number)
+            found_pairs.add(pair)
+            scored_parents.append(
+                ScoredParent(parent=parent, score=score_by_doc_page.get(pair, 0.9))
+            )
+
+        # Fallback if a cited document was deleted since the previous turn
+        for pair in doc_pages:
+            if pair in found_pairs:
+                continue
+            cit = raw_cites_by_doc_page[pair]
+            text_body = str(cit.get("content") or cit.get("snippet") or "").strip()
+            if not text_body:
+                continue
+            doc_id, page = pair
+            scored_parents.append(
+                ScoredParent(
+                    parent=ParentChunkRecord(
+                        parent_id=f"{doc_id}_p{page}_cited",
+                        doc_id=doc_id,
+                        collection_id=fallback_collection_id,
+                        filename=str(cit.get("filename") or f"{doc_id}.md"),
+                        page_number=page,
+                        section_header="Cited Section",
+                        breadcrumb=str(cit.get("breadcrumb") or f"{doc_id} | Page {page}"),
+                        content=text_body,
+                        token_count=max(len(text_body.split()), 1),
+                    ),
+                    score=score_by_doc_page.get(pair, 0.9),
+                )
+            )
+
+        return PriorTurnContext(
+            prior_grounded_answer=grounded_rec.content.strip(),
+            prior_grounded_parents=scored_parents,
+            prior_substantive_question=prior_substantive,
+            prior_turn_failed_or_refused=prior_failed_or_refused,
+        )
 
     async def prepare_stream(
         self, request: ChatStreamRequest
     ) -> tuple[CollectionRead, str, list[ChatMessage], Literal["LOCAL_ONPREM", "CLOUD_API"]]:
-        """Validate/auto-route collection & provider, compress history, and record user turn."""
+        """Validate/auto-route collection & provider, sanitize history, and record user turn."""
         if request.collection_id in {"auto", "all"}:
             collections = await self._sqlite.list_collections()
             if not collections:
@@ -139,10 +300,14 @@ class ChatService:
 
         # Load prior turns BEFORE inserting the current user question to avoid duplicate tail
         prior_records = await self._sqlite.list_session_messages(session_id)
+        prior_ctx = await self._build_prior_turn_context(prior_records, collection.id)
+        self._pending_prior_context[session_id] = prior_ctx
+
         raw_history = [
             ChatMessage(role=msg.role, content=msg.content) for msg in prior_records
         ]
-        chat_history = compress_chat_history(raw_history)
+        sanitized_history = sanitize_chat_history(raw_history)
+        chat_history = compress_chat_history(sanitized_history)
 
         await self._sqlite.append_chat_message(
             session_id=session_id,
@@ -176,14 +341,21 @@ class ChatService:
         )
         agent_trace: list[dict[str, Any]] = []
         was_auto_routed = request.collection_id in {"auto", "all"}
+        prior_ctx = self._pending_prior_context.pop(session_id, None) or PriorTurnContext()
+        effective_scope = "auto" if was_auto_routed else collection.id
 
         try:
             async for event in workflow.astream_run(
                 question=request.question,
-                collection_id=collection.id,
-                collection_name=collection.name,
+                collection_id="auto" if was_auto_routed else collection.id,
+                requested_scope=effective_scope,
+                collection_name=friendly_collection_name(collection.id, collection.name),
                 collection_description=collection.description,
                 chat_history=chat_history,
+                prior_grounded_answer=prior_ctx.prior_grounded_answer,
+                prior_grounded_parents=prior_ctx.prior_grounded_parents,
+                prior_substantive_question=prior_ctx.prior_substantive_question,
+                prior_turn_failed_or_refused=prior_ctx.prior_turn_failed_or_refused,
                 inference_mode=mode,
                 language_filter=request.language_filter,
                 doc_type_filter=request.doc_type_filter,
@@ -200,11 +372,12 @@ class ChatService:
                         and event.status == "completed"
                         and was_auto_routed
                     ):
-                        metadata["auto_routed"] = True
-                        metadata["routed_collection_id"] = collection.id
-                        metadata["routed_collection_name"] = collection.name
-                        if "auto_collection=" not in detail:
-                            detail = f"{detail} auto_collection={collection.id}"
+                        metadata.setdefault("auto_routed", True)
+                        metadata.setdefault("routed_collection_id", collection.id)
+                        metadata.setdefault(
+                            "routed_collection_name",
+                            friendly_collection_name(collection.id, collection.name),
+                        )
 
                     payload = NodeStatusEventPayload(
                         node=event.node,
@@ -245,6 +418,23 @@ class ChatService:
                             dec = att["grader_decision"]
                             rsn = att.get("grader_reason", "")
                             latest_grader_verdict = f"{dec}: {rsn}".strip(": ")
+                    for q in event.rewritten_queries:
+                        if q not in all_rewritten:
+                            all_rewritten.append(q)
+
+                    final_collection_id = event.routed_collection_id or collection.id
+                    final_collection_name = (
+                        event.routed_collection_name
+                        or friendly_collection_name(collection.id, collection.name)
+                    )
+                    searched_cols = event.searched_collections or (
+                        [final_collection_id]
+                        if final_collection_id and final_collection_id not in {"auto", "all"}
+                        else []
+                    )
+                    searched_names = event.searched_collection_names or (
+                        [final_collection_name] if final_collection_name else []
+                    )
 
                     await self._sqlite.append_chat_message(
                         message_id=message_id,
@@ -261,7 +451,7 @@ class ChatService:
                         trace_id=trace_id,
                         message_id=message_id,
                         session_id=session_id,
-                        collection_id=event.routed_collection_id or collection.id,
+                        collection_id=final_collection_id,
                         question=request.question,
                         inference_mode=mode,
                         attempts=attempts_serialized,
@@ -275,6 +465,9 @@ class ChatService:
                         cache_hit_tokens=event.cache_hit_tokens,
                         refusal_triggered=event.refusal_triggered,
                         citation_count=len(event.citations),
+                        intent_route=event.intent_route,
+                        searched_collections=searched_cols,
+                        fallback_applied=event.fallback_applied,
                     )
                     yield format_sse(
                         "done",
@@ -290,8 +483,13 @@ class ChatService:
                             ttft_ms=event.ttft_ms,
                             prompt_tokens=event.prompt_tokens,
                             completion_tokens=event.completion_tokens,
-                            routed_collection_id=event.routed_collection_id or collection.id,
-                            routed_collection_name=event.routed_collection_name or collection.name,
+                            routed_collection_id=final_collection_id,
+                            routed_collection_name=final_collection_name,
+                            intent_route=event.intent_route,
+                            detected_language=event.detected_language,
+                            searched_collections=searched_cols,
+                            searched_collection_names=searched_names,
+                            fallback_applied=event.fallback_applied,
                             citation_mode=event.citation_mode,
                             attempts=attempts_serialized,
                         ),

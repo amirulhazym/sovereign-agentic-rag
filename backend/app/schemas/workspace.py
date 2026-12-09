@@ -203,6 +203,9 @@ class ExecutionTraceRead(BaseModel):
     cache_hit_tokens: int = 0
     refusal_triggered: bool = False
     citation_count: int = 0
+    intent_route: str = "single_collection"
+    searched_collections: list[str] = Field(default_factory=list)
+    fallback_applied: bool = False
     created_at: datetime
 
 

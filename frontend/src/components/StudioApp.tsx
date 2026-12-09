@@ -39,11 +39,18 @@ import {
   fetchStudioEvalReports,
   fetchStudioFeedback,
   fetchStudioHealth,
+  fetchStudioTraceById,
   fetchStudioTraces,
   seedCollections,
   verifyStudioPin,
 } from "@/lib/api-client";
 import { streamChatEvents } from "@/lib/sse-client";
+import {
+  broadcastSyncEvent,
+  readPersistedInferenceMode,
+  subscribeSyncEvents,
+  writePersistedInferenceMode,
+} from "@/lib/sync-channel";
 import type {
   AttemptTraceRecord,
   CitationItem,
@@ -131,7 +138,8 @@ function AttemptWaterfallPanel({
               </span>
               <span
                 className={`rounded-full px-2 py-0.5 font-mono text-[10px] font-medium ${
-                  att.grader_decision.startsWith("approved")
+                  att.grader_decision.startsWith("approved") ||
+                  att.grader_decision === "reused_prior_grounding"
                     ? "bg-sovereign/15 text-sovereign"
                     : "bg-warning/15 text-warning"
                 }`}
@@ -148,6 +156,17 @@ function AttemptWaterfallPanel({
               {att.retrieved_count} parents hydrated
             </span>
           </div>
+
+          {att.collections_searched && att.collections_searched.length > 0 && (
+            <div className="text-xs">
+              <span className="font-mono text-[10px] uppercase tracking-wider text-textSecondary">
+                Collections:{" "}
+              </span>
+              <span className="font-mono text-indigo-300">
+                {att.collections_searched.join(", ")}
+              </span>
+            </div>
+          )}
 
           {att.rewritten_queries.length > 0 && (
             <div className="text-xs">
@@ -251,7 +270,12 @@ export function StudioApp() {
   const [showRawSse, setShowRawSse] = useState(false);
   const [traces, setTraces] = useState<ExecutionTraceRead[]>([]);
   const [selectedTrace, setSelectedTrace] = useState<ExecutionTraceRead | null>(null);
+  const [highlightedTraceId, setHighlightedTraceId] = useState<string | null>(null);
+  const [liveSyncEnabled, setLiveSyncEnabled] = useState<boolean>(true);
   const abortRef = useRef<AbortController | null>(null);
+  const pgStreamingRef = useRef<boolean>(false);
+  const knownTraceIdsRef = useRef<Set<string>>(new Set());
+  const kbCollectionIdRef = useRef<string>("");
 
   // Tab 2: Knowledge Base & Chunks
   const [kbCollectionId, setKbCollectionId] = useState<string>("");
@@ -272,7 +296,62 @@ export function StudioApp() {
   const [health, setHealth] = useState<StudioHealthResponse | null>(null);
   const [loadingHealth, setLoadingHealth] = useState(false);
 
+  const setStudioModePersisted = useCallback((mode: InferenceMode) => {
+    setInferenceMode(mode);
+    writePersistedInferenceMode(mode);
+    broadcastSyncEvent({ type: "MODE_CHANGED", mode, source: "studio" });
+  }, []);
+
+  const syncTracesNow = useCallback(
+    async (preferredTraceId?: string, autoSelectNewest = false) => {
+      try {
+        const latest = await fetchStudioTraces(undefined, 30);
+        const prevKnown = knownTraceIdsRef.current;
+        const incomingNew = latest.find((t) => !prevKnown.has(t.trace_id));
+        knownTraceIdsRef.current = new Set(latest.map((t) => t.trace_id));
+        setTraces(latest);
+
+        if (preferredTraceId) {
+          const matched = latest.find((t) => t.trace_id === preferredTraceId);
+          if (matched) {
+            setSelectedTrace(matched);
+            setHighlightedTraceId(matched.trace_id);
+            setActiveTab("playground");
+            return;
+          }
+          try {
+            const fetched = await fetchStudioTraceById(preferredTraceId);
+            setTraces((prev) => [fetched, ...prev.filter((t) => t.trace_id !== fetched.trace_id)]);
+            knownTraceIdsRef.current.add(fetched.trace_id);
+            setSelectedTrace(fetched);
+            setHighlightedTraceId(fetched.trace_id);
+            setActiveTab("playground");
+            return;
+          } catch {
+            // Fall through if specific trace not found
+          }
+        }
+
+        if (autoSelectNewest && latest.length > 0 && !pgStreamingRef.current) {
+          const target = incomingNew ?? latest[0];
+          setSelectedTrace(target);
+          setHighlightedTraceId(target.trace_id);
+        } else if (incomingNew) {
+          setHighlightedTraceId(incomingNew.trace_id);
+        }
+      } catch {
+        // Ignore transient polling failures
+      }
+    },
+    [],
+  );
+
   const loadBootstrap = useCallback(async () => {
+    const deepLinkTraceId =
+      typeof window !== "undefined"
+        ? new URLSearchParams(window.location.search).get("trace")
+        : null;
+
     const [pinRes, colsRes, tracesRes, reportsRes, fbRes, healthRes] = await Promise.allSettled([
       verifyStudioPin(""),
       fetchCollections(),
@@ -295,7 +374,25 @@ export function StudioApp() {
       }
     }
     if (tracesRes.status === "fulfilled") {
-      setTraces(tracesRes.value);
+      const list = tracesRes.value;
+      knownTraceIdsRef.current = new Set(list.map((t) => t.trace_id));
+      setTraces(list);
+      if (deepLinkTraceId) {
+        const matched = list.find((t) => t.trace_id === deepLinkTraceId);
+        if (matched) {
+          setSelectedTrace(matched);
+          setActiveTab("playground");
+        } else {
+          void fetchStudioTraceById(deepLinkTraceId)
+            .then((single) => {
+              setTraces((prev) => [single, ...prev.filter((t) => t.trace_id !== single.trace_id)]);
+              knownTraceIdsRef.current.add(single.trace_id);
+              setSelectedTrace(single);
+              setActiveTab("playground");
+            })
+            .catch(() => {});
+        }
+      }
     }
     if (reportsRes.status === "fulfilled") {
       setEvalReports(reportsRes.value.reports);
@@ -309,8 +406,20 @@ export function StudioApp() {
   }, []);
 
   useEffect(() => {
+    const savedMode = readPersistedInferenceMode();
+    if (savedMode) {
+      setInferenceMode(savedMode);
+    }
     void loadBootstrap();
   }, [loadBootstrap]);
+
+  useEffect(() => {
+    pgStreamingRef.current = pgStreaming;
+  }, [pgStreaming]);
+
+  useEffect(() => {
+    kbCollectionIdRef.current = kbCollectionId;
+  }, [kbCollectionId]);
 
   const refreshKbDocs = useCallback(async (colId: string) => {
     if (!colId) {
@@ -328,6 +437,62 @@ export function StudioApp() {
   useEffect(() => {
     void refreshKbDocs(kbCollectionId);
   }, [kbCollectionId, refreshKbDocs]);
+
+  // Live cross-tab sync: BroadcastChannel + storage fallback + focus refresh + 3s visible polling
+  useEffect(() => {
+    const unsubscribe = subscribeSyncEvents((ev) => {
+      if (ev.source === "studio") return;
+      if (ev.type === "MODE_CHANGED") {
+        setInferenceMode(ev.mode);
+      } else if (ev.type === "TRACE_CREATED") {
+        void syncTracesNow(ev.traceId || undefined, true);
+      } else if (ev.type === "FEEDBACK_UPDATED") {
+        void fetchStudioFeedback(100).then(setFeedbackItems).catch(() => {});
+      } else if (ev.type === "KB_UPDATED") {
+        void fetchCollections().then(setCollections).catch(() => {});
+        if (kbCollectionIdRef.current) {
+          void refreshKbDocs(kbCollectionIdRef.current);
+        }
+      }
+    });
+
+    const handleFocus = () => {
+      if (!liveSyncEnabled) return;
+      void syncTracesNow(undefined, false);
+      void fetchStudioFeedback(100).then(setFeedbackItems).catch(() => {});
+    };
+
+    const handlePopState = () => {
+      const traceParam = new URLSearchParams(window.location.search).get("trace");
+      if (traceParam) {
+        void syncTracesNow(traceParam, false);
+      }
+    };
+
+    window.addEventListener("focus", handleFocus);
+    window.addEventListener("popstate", handlePopState);
+
+    return () => {
+      unsubscribe();
+      window.removeEventListener("focus", handleFocus);
+      window.removeEventListener("popstate", handlePopState);
+    };
+  }, [liveSyncEnabled, refreshKbDocs, syncTracesNow]);
+
+  useEffect(() => {
+    if (!liveSyncEnabled) return;
+    const timer = window.setInterval(() => {
+      if (typeof document !== "undefined" && document.visibilityState !== "visible") {
+        return;
+      }
+      if (pgStreamingRef.current) {
+        return;
+      }
+      void syncTracesNow(undefined, false);
+      void fetchStudioFeedback(100).then(setFeedbackItems).catch(() => {});
+    }, 3000);
+    return () => window.clearInterval(timer);
+  }, [liveSyncEnabled, syncTracesNow]);
 
   const handlePinSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -399,6 +564,11 @@ export function StudioApp() {
       setKbChunks(null);
     }
     void fetchCollections().then(setCollections).catch(() => {});
+    broadcastSyncEvent({
+      type: "KB_UPDATED",
+      collectionId: doc.collection_id,
+      source: "studio",
+    });
   };
 
   const handleCreateCollection = async (e: React.FormEvent) => {
@@ -421,6 +591,11 @@ export function StudioApp() {
     setNewColName("");
     setNewColDesc("");
     setShowCreateCol(false);
+    broadcastSyncEvent({
+      type: "KB_UPDATED",
+      collectionId: created.id,
+      source: "studio",
+    });
   };
 
   const handleSeed = async () => {
@@ -428,6 +603,7 @@ export function StudioApp() {
     try {
       await seedCollections();
       await loadBootstrap();
+      broadcastSyncEvent({ type: "KB_UPDATED", source: "studio" });
     } finally {
       setIsSeeding(false);
     }
@@ -508,7 +684,7 @@ export function StudioApp() {
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-canvas text-textPrimary">
       {/* Studio Top Bar */}
-      <header className="flex h-14 shrink-0 items-center justify-between gap-3 border-b border-borderSubtle bg-surface px-4">
+      <header className="flex min-h-14 shrink-0 flex-wrap items-center justify-between gap-3 border-b border-borderSubtle bg-surface px-4 py-2">
         <div className="flex items-center gap-3">
           <Link
             href="/chat"
@@ -517,20 +693,46 @@ export function StudioApp() {
             <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
             <span>Back to Chat</span>
           </Link>
-          <div className="flex items-center gap-2">
-            <Terminal className="h-4 w-4 text-sovereign" aria-hidden="true" />
-            <span className="font-mono text-sm font-semibold">Developer Studio</span>
-            <span className="hidden rounded bg-sovereign/15 px-1.5 py-0.5 font-mono text-[10px] text-sovereign sm:inline">
-              v3.1 Glass-Box
-            </span>
+          <div className="min-w-0">
+            <div className="flex items-center gap-2">
+              <Terminal className="h-4 w-4 text-sovereign" aria-hidden="true" />
+              <span className="font-mono text-sm font-semibold">Developer Studio</span>
+              <span className="hidden rounded bg-sovereign/15 px-1.5 py-0.5 font-mono text-[10px] text-sovereign sm:inline">
+                v3.1.1 Glass-Box
+              </span>
+            </div>
+            <p className="hidden text-[11px] text-textSecondary md:block">
+              Live Observability, KB &amp; Eval Console — automatically synced with{" "}
+              <code className="font-mono text-sovereign">/chat</code> sessions.
+            </p>
           </div>
         </div>
 
-        <InferenceModeSwitch
-          mode={inferenceMode}
-          onChange={setInferenceMode}
-          disabled={pgStreaming}
-        />
+        <div className="flex items-center gap-2.5">
+          <button
+            type="button"
+            onClick={() => setLiveSyncEnabled((v) => !v)}
+            className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 font-mono text-[11px] font-medium transition ${
+              liveSyncEnabled
+                ? "border-sovereign/40 bg-sovereign/10 text-sovereign hover:bg-sovereign/20"
+                : "border-borderSubtle bg-canvas text-textSecondary hover:text-textPrimary"
+            }`}
+          >
+            <span
+              className={`h-2 w-2 rounded-full ${
+                liveSyncEnabled ? "animate-pulse bg-sovereign" : "bg-slate-500"
+              }`}
+              aria-hidden="true"
+            />
+            <span>{liveSyncEnabled ? "Live Sync: ON" : "Live Sync: OFF"}</span>
+          </button>
+
+          <InferenceModeSwitch
+            mode={inferenceMode}
+            onChange={setStudioModePersisted}
+            disabled={pgStreaming}
+          />
+        </div>
       </header>
 
       {/* 4 Crisp Studio Tabs */}
@@ -801,28 +1003,55 @@ export function StudioApp() {
                       No persisted traces yet.
                     </p>
                   ) : (
-                    traces.map((tr) => (
-                      <button
-                        key={tr.trace_id}
-                        type="button"
-                        onClick={() => setSelectedTrace(tr)}
-                        className={`w-full rounded-lg border p-2.5 text-left transition ${
-                          selectedTrace?.trace_id === tr.trace_id
-                            ? "border-sovereign bg-elevated"
-                            : "border-borderSubtle bg-canvas/60 hover:border-slate-500"
-                        }`}
-                      >
-                        <p className="line-clamp-2 text-xs font-medium text-textPrimary">
-                          {tr.question}
-                        </p>
-                        <div className="mt-1.5 flex flex-wrap items-center gap-2 font-mono text-[10px] text-textSecondary">
-                          <span className="text-sovereign">{tr.inference_mode}</span>
-                          <span>{(tr.total_latency_ms / 1000).toFixed(2)}s</span>
-                          <span>{tr.citation_count} cites</span>
-                          <span>{tr.attempts.length} att</span>
-                        </div>
-                      </button>
-                    ))
+                    traces.map((tr) => {
+                      const isHighlighted = highlightedTraceId === tr.trace_id;
+                      return (
+                        <button
+                          key={tr.trace_id}
+                          type="button"
+                          onClick={() => {
+                            setSelectedTrace(tr);
+                            if (highlightedTraceId === tr.trace_id) {
+                              setHighlightedTraceId(null);
+                            }
+                          }}
+                          className={`w-full rounded-lg border p-2.5 text-left transition ${
+                            selectedTrace?.trace_id === tr.trace_id
+                              ? "border-sovereign bg-elevated"
+                              : isHighlighted
+                                ? "border-sovereign/70 bg-sovereign/10 ring-1 ring-sovereign/40"
+                                : "border-borderSubtle bg-canvas/60 hover:border-slate-500"
+                          }`}
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <p className="line-clamp-2 text-xs font-medium text-textPrimary">
+                              {tr.question}
+                            </p>
+                            {isHighlighted && (
+                              <span className="shrink-0 rounded bg-sovereign px-1.5 py-0.5 font-mono text-[9px] font-bold text-slate-950">
+                                NEW
+                              </span>
+                            )}
+                          </div>
+                          <div className="mt-1.5 flex flex-wrap items-center gap-1.5 font-mono text-[10px] text-textSecondary">
+                            <span className="text-sovereign">{tr.inference_mode}</span>
+                            {tr.intent_route && (
+                              <span className="rounded bg-elevated px-1 text-indigo-300">
+                                {tr.intent_route}
+                              </span>
+                            )}
+                            {tr.fallback_applied && (
+                              <span className="rounded bg-warning/15 px-1 text-warning">
+                                fallback
+                              </span>
+                            )}
+                            <span>{(tr.total_latency_ms / 1000).toFixed(2)}s</span>
+                            <span>{tr.citation_count} cites</span>
+                            <span>{tr.attempts.length} att</span>
+                          </div>
+                        </button>
+                      );
+                    })
                   )}
                 </div>
               </div>
@@ -912,6 +1141,11 @@ export function StudioApp() {
                           ...prev.filter((d) => d.doc_id !== doc.doc_id),
                         ]);
                         void fetchCollections().then(setCollections);
+                        broadcastSyncEvent({
+                          type: "KB_UPDATED",
+                          collectionId: kbCollectionId,
+                          source: "studio",
+                        });
                       }}
                       onStatusUpdated={(doc) => {
                         setKbDocuments((prev) =>

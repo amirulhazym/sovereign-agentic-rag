@@ -82,6 +82,17 @@ class MessageNotFoundError(AppError):
         )
 
 
+class TraceNotFoundError(AppError):
+    """Raised when an execution trace_id cannot be found."""
+
+    def __init__(self, trace_id: str) -> None:
+        super().__init__(
+            code="TRACE_NOT_FOUND",
+            message=f"Execution trace '{trace_id}' does not exist.",
+            status_code=status.HTTP_404_NOT_FOUND,
+        )
+
+
 class UnsupportedDocumentTypeError(AppError):
     """Raised when an uploaded file extension is outside (.pdf, .md, .txt)."""
 

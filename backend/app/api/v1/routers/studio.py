@@ -77,6 +77,19 @@ async def list_studio_traces(
 
 
 @router.get(
+    "/traces/{trace_id}",
+    response_model=ExecutionTraceRead,
+    summary="Fetch a single execution trace by ID for /studio?trace=<id> deep-linking",
+)
+async def get_studio_trace(
+    trace_id: str,
+    sqlite_repo: Annotated[SQLiteRepository, Depends(get_sqlite_repo)],
+) -> ExecutionTraceRead:
+    """Return full execution trace metadata and attempt waterfall for one trace_id."""
+    return await sqlite_repo.get_execution_trace(trace_id)
+
+
+@router.get(
     "/feedback",
     response_model=list[FeedbackExportItem],
     summary="List thumbs up/down feedback turns ready for golden_dataset.jsonl export",

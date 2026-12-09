@@ -258,7 +258,7 @@ def test_auto_routing_retrieved_fallback_and_full_studio_crud_endpoints(tmp_path
 
         health_res = client.get("/api/v1/studio/health")
         assert health_res.status_code == 200
-        assert health_res.json()["app_version"] == "3.1.0"
+        assert health_res.json()["app_version"] == "3.1.1"
         assert health_res.json()["runtime"]["studio_pin_enabled"] is True
 
         pin_bad = client.post("/api/v1/studio/verify-pin", json={"pin": "0000"})

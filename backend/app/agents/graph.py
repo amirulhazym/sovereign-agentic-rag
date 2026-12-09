@@ -8,12 +8,43 @@ from typing import Literal
 
 from langgraph.graph import END, StateGraph
 
-from app.agents.nodes import RAGAgentNodes
+from app.agents.nodes import (
+    RAGAgentNodes,
+    _looks_like_refusal,
+    is_explain_previous_cue,
+    is_greeting_only,
+    is_retry_cue,
+)
 from app.agents.state import RAGGraphState, WorkflowEvent
 from app.providers.base import ChatMessage, LLMProvider
-from app.providers.embeddings import EmbeddingProvider, RerankerProvider
+from app.providers.embeddings import EmbeddingProvider, RerankerProvider, ScoredParent
 from app.repositories.qdrant_repo import VectorRepository
 from app.repositories.sqlite_repo import SQLiteRepository
+
+
+def _infer_prior_context_from_history(
+    history: list[ChatMessage],
+) -> tuple[str, str]:
+    """Derive fallback prior grounded answer & substantive user question from plain ChatMessages."""
+    prior_answer = ""
+    for msg in reversed(history):
+        if msg.role == "assistant" and msg.content.strip() and not _looks_like_refusal(msg.content):
+            prior_answer = msg.content.strip()
+            break
+
+    prior_question = ""
+    for msg in reversed(history):
+        if msg.role != "user":
+            continue
+        text = msg.content.strip()
+        if not text:
+            continue
+        if is_greeting_only(text) or is_retry_cue(text) or is_explain_previous_cue(text):
+            continue
+        prior_question = text
+        break
+
+    return prior_answer, prior_question
 
 
 class AgenticRAGWorkflow:
@@ -59,6 +90,7 @@ class AgenticRAGWorkflow:
             self._nodes.route_after_router,
             {
                 "GroundedGenerator": "GroundedGenerator",
+                "QueryRewriter": "QueryRewriter",
                 "HybridRetriever": "HybridRetriever",
             },
         )
@@ -71,6 +103,7 @@ class AgenticRAGWorkflow:
             {
                 "GroundedGenerator": "GroundedGenerator",
                 "QueryRewriter": "QueryRewriter",
+                "HybridRetriever": "HybridRetriever",
                 "GracefulRefusal": "GracefulRefusal",
             },
         )
@@ -83,9 +116,14 @@ class AgenticRAGWorkflow:
         *,
         question: str,
         collection_id: str,
+        requested_scope: str | None = None,
         collection_name: str = "",
         collection_description: str = "",
         chat_history: list[ChatMessage] | None = None,
+        prior_grounded_answer: str = "",
+        prior_grounded_parents: list[ScoredParent] | None = None,
+        prior_substantive_question: str = "",
+        prior_turn_failed_or_refused: bool = False,
         inference_mode: Literal["LOCAL_ONPREM", "CLOUD_API"] = "LOCAL_ONPREM",
         language_filter: str | None = None,
         doc_type_filter: str | None = None,
@@ -93,16 +131,33 @@ class AgenticRAGWorkflow:
         """Execute LangGraph workflow and yield live node_status, token, citations, and done."""
         start_time = time.perf_counter()
         queue: asyncio.Queue[WorkflowEvent | Exception | None] = asyncio.Queue()
+
+        history_list = list(chat_history or [])
+        inferred_answer, inferred_question = _infer_prior_context_from_history(history_list)
+        effective_scope = requested_scope or collection_id
+        is_auto = effective_scope in {"auto", "all"} or collection_id in {"auto", "all"}
+
         initial_state: RAGGraphState = {
             "question": question,
+            "effective_question": question,
+            "requested_scope": "auto" if is_auto else effective_scope,
             "collection_id": collection_id,
             "collection_name": collection_name or collection_id,
             "collection_description": collection_description,
-            "routed_collection_id": "" if collection_id in {"auto", "all"} else collection_id,
+            "routed_collection_id": "" if is_auto else collection_id,
             "routed_collection_name": (
-                "" if collection_id in {"auto", "all"} else (collection_name or collection_id)
+                "" if is_auto else (collection_name or collection_id)
             ),
-            "chat_history": list(chat_history or []),
+            "active_search_collections": [] if is_auto else [collection_id],
+            "searched_collections": [],
+            "searched_collection_names": [],
+            "fallback_applied": False,
+            "skip_rewriter_on_fallback": False,
+            "chat_history": history_list,
+            "prior_grounded_answer": prior_grounded_answer or inferred_answer,
+            "prior_grounded_parents": list(prior_grounded_parents or []),
+            "prior_substantive_question": prior_substantive_question or inferred_question,
+            "prior_turn_failed_or_refused": prior_turn_failed_or_refused,
             "inference_mode": inference_mode,
             "language_filter": language_filter,
             "doc_type_filter": doc_type_filter,
@@ -167,6 +222,12 @@ class AgenticRAGWorkflow:
                 routed_collection_name=final_state.get(
                     "routed_collection_name", collection_name or collection_id
                 ),
+                intent_route=final_state.get("route", "single_collection"),
+                detected_language=final_state.get("detected_language", "mixed"),
+                searched_collections=list(final_state.get("searched_collections", [])),
+                searched_collection_names=list(final_state.get("searched_collection_names", [])),
+                fallback_applied=bool(final_state.get("fallback_applied", False)),
+                rewritten_queries=list(final_state.get("previous_queries", [])),
                 attempt_traces=final_state.get("attempt_traces", []),
             )
         finally:

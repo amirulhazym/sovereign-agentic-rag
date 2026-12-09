@@ -262,16 +262,92 @@ def build_retrieved_reference_citations(
     return items
 
 
-def build_graceful_refusal(language: Literal["en", "ms", "mixed"]) -> str:
-    """Return a deterministic sovereign refusal when bounded retries find no grounded evidence."""
+def _join_names(names: list[str], conjunction: str) -> str:
+    cleaned = [n.strip() for n in names if n.strip()]
+    if not cleaned:
+        return ""
+    if len(cleaned) == 1:
+        return cleaned[0]
+    if len(cleaned) == 2:
+        return f"{cleaned[0]} {conjunction} {cleaned[1]}"
+    return f"{', '.join(cleaned[:-1])}, {conjunction} {cleaned[-1]}"
+
+
+def build_graceful_refusal(
+    language: Literal["en", "ms", "mixed"],
+    *,
+    requested_scope: str = "",
+    searched_collection_names: list[str] | None = None,
+) -> str:
+    """Return a deterministic sovereign refusal with honest scope & language parity."""
+    names = [n.strip() for n in (searched_collection_names or []) if n.strip()]
+    is_multi_or_auto = len(names) >= 2 or requested_scope in {"auto", "all"}
+
+    if len(names) >= 2:
+        scope_en = _join_names(names, "and")
+        scope_ms = _join_names(names, "dan")
+        if language == "en":
+            return (
+                f"I'm sorry, I checked {scope_en} and found 0 verified matches to answer "
+                "this question accurately. Please upload the relevant documentation or "
+                "refine your query."
+            )
+        if language == "ms":
+            return (
+                f"Maaf, saya telah menyemak {scope_ms} dan menemui 0 padanan disahkan "
+                "untuk menjawab soalan anda dengan tepat. Sila muat naik dokumen berkaitan "
+                "atau perincikan semula soalan anda."
+            )
+        return (
+            f"Maaf, saya telah menyemak {scope_ms} dan menemui 0 padanan disahkan "
+            f"(checked {scope_en} — 0 verified matches found). Sila muat naik dokumen "
+            "berkaitan atau perincikan semula soalan anda."
+        )
+
+    if len(names) == 1:
+        col_name = names[0]
+        if language == "en":
+            hint = (
+                "Try uploading relevant documentation or refining your query."
+                if is_multi_or_auto
+                else "Try searching All Collections, uploading relevant documentation, "
+                "or refining your query."
+            )
+            return (
+                f"I'm sorry, the documents in {col_name} do not contain sufficient verified "
+                f"evidence to answer this question accurately. {hint}"
+            )
+        if language == "ms":
+            hint = (
+                "Sila muat naik dokumen berkaitan atau perincikan semula soalan anda."
+                if is_multi_or_auto
+                else "Cuba cari dalam Semua Koleksi, muat naik dokumen berkaitan, "
+                "atau perincikan semula soalan anda."
+            )
+            return (
+                f"Maaf, dokumen dalam koleksi {col_name} tidak mengandungi bukti disahkan "
+                f"yang mencukupi untuk menjawab soalan anda dengan tepat. {hint}"
+            )
+        return (
+            f"Maaf, dokumen dalam koleksi {col_name} tidak mengandungi bukti disahkan "
+            f"yang mencukupi (0 verified matches in {col_name}). Cuba cari dalam Semua "
+            "Koleksi atau perincikan semula soalan anda."
+        )
+
     if language == "en":
         return (
             "I'm sorry, the active collection documents do not contain sufficient verified "
             "evidence to answer this question accurately. Please upload the relevant "
             "documentation or refine your query."
         )
+    if language == "ms":
+        return (
+            "Maaf, dokumen dalam koleksi aktif ini tidak mengandungi bukti yang mencukupi "
+            "untuk menjawab soalan anda dengan tepat. Sila muat naik dokumen berkaitan atau "
+            "perincikan semula soalan anda."
+        )
     return (
         "Maaf, dokumen dalam koleksi aktif ini tidak mengandungi bukti yang mencukupi "
-        "untuk menjawab soalan anda dengan tepat. Sila muat naik dokumen berkaitan atau "
-        "perincikan semula soalan anda."
+        "(0 verified matches found). Sila muat naik dokumen berkaitan atau perincikan "
+        "semula soalan anda."
     )

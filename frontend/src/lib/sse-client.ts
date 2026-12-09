@@ -18,6 +18,8 @@ export interface StreamChatOptions {
   signal?: AbortSignal;
   baseUrl?: string;
   fetchFn?: typeof fetch;
+  /** Optional inactivity timeout (ms) guarding hung sockets without breaking local CPU runs. */
+  idleTimeoutMs?: number;
 }
 
 export function parseSseFrame(block: string): SSEEvent | null {
@@ -62,6 +64,7 @@ export async function streamChatEvents({
   signal,
   baseUrl = DEFAULT_API_BASE_URL,
   fetchFn = fetch,
+  idleTimeoutMs = 190_000,
 }: StreamChatOptions): Promise<void> {
   if (signal?.aborted) {
     return;
@@ -106,13 +109,38 @@ export async function streamChatEvents({
     }
   };
 
+  const readWithTimeout = async (): Promise<ReadableStreamReadResult<Uint8Array>> => {
+    if (!idleTimeoutMs || idleTimeoutMs <= 0) {
+      return reader.read();
+    }
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    try {
+      return await Promise.race([
+        reader.read(),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => {
+            reject(
+              new Error(
+                "Response stream timed out waiting for the model. Retry or switch to Fast Cloud Mode.",
+              ),
+            );
+          }, idleTimeoutMs);
+        }),
+      ]);
+    } finally {
+      if (timer !== null) {
+        clearTimeout(timer);
+      }
+    }
+  };
+
   try {
     while (true) {
       if (signal?.aborted) {
         await reader.cancel();
         return;
       }
-      const { value, done } = await reader.read();
+      const { value, done } = await readWithTimeout();
       if (done) {
         buffer += decoder.decode().replace(/\r\n/g, "\n");
         flushCompleteFrames();
