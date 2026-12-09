@@ -1,50 +1,102 @@
-# Sovereign Agentic RAG (`sovereign-agentic-rag`)
+# Sovereign Agentic RAG (`sovereign-agentic-rag` v3.1)
 
-**A zero-infrastructure-cost (`$0`), containerized, bilingual (EN / BM / BM-EN Code-Switching) Agentic RAG platform built for air-gapped on-premises sovereignty and cache-optimized cloud inference.**
+**A zero-infrastructure-cost (`$0`), containerized, bilingual (EN / BM / BM-EN Code-Switching) Agentic RAG platform built for air-gapped on-premises sovereignty, DeepSeek V4 prefix-cached cloud inference, dual-audience `/chat` + `/studio` UX, and 3-Judge Hybrid Confidence-Cascading evaluation.**
 
-> **Project Status:** **All Phases Complete (`Phases 1–7`)** — FastAPI layered backend + Qdrant Hybrid RRF + `PyMuPDF4LLM` ingestion + Seed Collections + Bounded 6-node LangGraph SSE engine (`backend/`), Standalone `LLMJudge` vs. `JEVJudge` harness (`eval/`), Glass-Box Next.js 3-pane Workspace UI (`frontend/`), and multi-stage Docker Compose orchestration (`docker-compose.yml`, `.env.example`) are complete.
+> **Project Status (`v3.1` Production Release):** Complete end-to-end across **Backend (`backend/`)**, **Dual-Surface Next.js UI (`frontend/` — `/chat` Executive Workspace + `/studio` Developer Glass-Box Console)**, **3-Judge Hybrid Evaluation & Confidence Cascade Harness (`eval/`)**, and **Multi-Stage Docker Compose + Zero-Docker Workstation Launcher**.
 
 ---
 
-## Key Capabilities (Designed Architecture)
+## Verified `v3.0 -> v3.1` Live Benchmark Results
 
-- **Collection-Isolated Multi-Tenant Workspaces:** Supports `.pdf`, `.md`, and `.txt` uploads with strict `collection_id`, `language`, and `doc_type` payload isolation, pre-seeded with:
-  - **Collection A (`it_infra_sops`):** Enterprise IT & Server Infrastructure SOPs (hardware specs, NVMe/RAID runbooks, deployment SOPs).
-  - **Collection B (`malaysian_enterprise_policy`):** Malaysian Enterprise Policy & Compliance (English, Bahasa Melayu, and BM-EN workplace code-switching).
+All metrics below were measured live on a **16GB RAM CPU-only Windows workstation** (`Ollama Qwen3.8-4B-Distill-GGUF:Q4_K_M` + FastEmbed ONNX `BAAI/bge-m3` / `bge-reranker-v2-m3-int8`) and live **DeepSeek V4 (`deepseek-flash` / `DeepSeek-V4.1-Flash-1017`)** across a 12-sample stratified EN/BM/BM-EN subset (10 answerables + 2 unanswerable refusal traps):
+
+| Metric | `v3.0` Baseline (`LOCAL_ONPREM` CPU) | `v3.1` Upgraded (`LOCAL_ONPREM` CPU) | `v3.1` Upgraded (`CLOUD_API` `deepseek-flash`) |
+| :--- | :---: | :---: | :---: |
+| **Median Answerable Latency** | `310.56s` | **`24.63s`** (**`12.6x` faster**) | **`4.23s`** (**`73.4x` faster**) |
+| **Headline BM-EN OT Query (`auto`)** | `310.56s` (`0` citations) | **`38.69s`** (`1` verified citation) | **`5.79s`** (`1` inline citation, **`72.0%` prefix cache hit**) |
+| **Direct Greeting (`Hai, apa khabar?`)** | `~25s+` (LLM router) | **`5.29s`** (`0ms` deterministic router) | **`0.67s`** (`TTFT 579ms`, `0` retrieval calls) |
+| **DeepSeek Prefix Context Cache Hit** | Not verified live | Local Ollama KV prefix cache | **`1,536–2,176` tokens/req (`72%–84%` hit rate)** |
+| **Answerable Citation Reliability** | `0%` on 4B OT query | **`100%` (10/10)** verified citations | **`100%` (10/10)** verified inline citations |
+| **Unanswerable Trap Refusal Accuracy** | `100%` | **`100%` (2/2)** (`0` hallucinations) | **`100%` (2/2)** (`0` hallucinations, `10.8–16.3s`) |
+
+### 3-Judge Hybrid Evaluation & Confidence Cascade (`arXiv:2609.26550`)
+
+Measured live via `python -m eval_harness.runner` across **12 stratified samples** (`benchmark_report_v31.md` / `benchmark_report_v31_local.md`):
+
+| Benchmark Suite & Judge | Composite | Faithfulness | Relevancy | Context Prec / Recall | Refusal Acc | Pass Rate | Escalation % | P50 Latency | Total Cost | Score StdDev ($\sigma$) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`CLOUD_API` (`deepseek-flash`, 12 × 3 runs = 36 verdicts/judge)** | | | | | | | | | | |
+| `LocalNLIVerifier` (`mDeBERTa-v3` ONNX) | `0.8670` | `0.7870` | `0.9414` | `1.000 / 0.873` | `1.000` | **`100.0%`** | - | `1,818 ms` | **`$0.000000`** | **`0.000000`** |
+| `DeepSeekLLMJudge` (`deepseek-flash`) | `0.9995` | `0.9986` | `1.0000` | `0.972 / 1.000` | `1.000` | **`100.0%`** | - | `1,892 ms` | `$0.033362` | `0.000803` |
+| **`ConfidenceCascade` (`LocalNLI -> deepseek-flash @ 0.85`)** | **`0.9824`** | **`0.9744`** | **`0.9913`** | **`0.986 / 0.982`** | **`1.000`** | **`100.0%`** | **`66.7%`** | `4,093 ms` | **`$0.026804`** (`-19.7%`) | **`0.000000`** |
+| **`LOCAL_ONPREM` (`Qwen3.8-4B-Distill`, air-gapped 3-way)** | | | | | | | | | | |
+| `LocalNLIVerifier` (`mDeBERTa-v3` ONNX, 3 runs) | `0.8542` | `0.7598` | `0.9302` | `1.000 / 0.873` | `1.000` | **`100.0%`** | - | `1,579 ms` | **`$0.000000`** | **`0.000000`** |
+| `DeepSeekLLMJudge` (`ollama:Qwen3.8-4B`) | `1.0000` | `1.0000` | `1.0000` | `1.000 / 1.000` | `1.000` | **`100.0%`** | - | `23,779 ms` | `$0.000000` | `0.000000` |
+| **`ConfidenceCascade` (`LocalNLI -> ollama @ 0.85`)** | **`0.9790`** | **`0.9720`** | **`0.9825`** | **`1.000 / 0.982`** | **`1.000`** | **`100.0%`** | **`58.3%`** | **`1.80x` speedup** | **`$0.000000`** (`-41.7%` compute) | **`0.000000`** |
+
+- **Inter-Judge Agreement (Cohen's Kappa):** **`1.0000`** (`100.00%` raw `PASS`/`FAIL` agreement across all judge pairs).
+- **TypeSafe JEV (`typesafe/jev-1.14` via OpenRouter):** First-class `TypeSafeJEVEvaluator` implemented and unit-tested (`--judges all_cloud` when `OPENROUTER_API_KEY` is configured).
+
+---
+
+## Dual-Surface Modular Monolith UI (`/chat` + `/studio`)
+
+### 1. Executive & End-User Chat Workspace (`/chat`)
+Clean ChatGPT / Claude / Gemini layout with **zero internal telemetry noise**: full Markdown + GFM tables (`react-markdown` + `remark-gfm`), Auto-Collection Routing (`All Collections (Auto)`), collapsible session history with Search/Rename/Delete + auto-restore, Slash Command Palette (`/hr`, `/it`, `/auto`, `/local`, `/cloud`, `/compare`), Copy / Regenerate / 👍👎 feedback, and an **auto-hiding `Verified Source` Evidence Drawer** rendering full un-truncated Markdown source excerpts on citation click.
+
+| Clean Executive `/chat` Workspace | Clickable Citation Pill -> Rendered Markdown Evidence Drawer |
+| :---: | :---: |
+| ![Executive /chat Workspace](docs/screenshots/chat-workspace-v31.png) | ![Verified Source Evidence Drawer](docs/screenshots/chat-evidence-drawer-v31.png) |
+
+### 2. Developer Glass-Box Observability Console (`/studio`)
+Dedicated 4-tab engineering surface for inspecting every LangGraph attempt (`0 -> 1 -> 2`), sigmoid-normalized Cross-Encoder reranker score bars, `PyMuPDF4LLM` `ParentChunk`/`ChildChunk` + `Breadcrumb` trees, document deletion (SQLite + Qdrant), 3-Judge Hybrid Eval reports + 👍👎 feedback export (`golden_dataset.jsonl`), and live Runtime Health.
+
+| Tab 1: Attempt Waterfall & Reranker Scores | Tab 2: ParentChunk & ChildChunk Inspector |
+| :---: | :---: |
+| ![Studio Attempt Trace Waterfall](docs/screenshots/studio-trace-waterfall-v31.png) | ![Studio Parent/Child Chunk Inspector](docs/screenshots/studio-chunk-inspector-v31.png) |
+
+| Tab 3: 3-Judge Eval & Calibration Hub | Tab 4: Runtime Health & Guardrail Parameters |
+| :---: | :---: |
+| ![Studio Eval and Calibration Hub](docs/screenshots/studio-eval-hub-v31.png) | ![Studio Runtime Health](docs/screenshots/studio-runtime-health-v31.png) |
+
+---
+
+## Key Capabilities (`v3.1` Architecture)
+
+- **Adaptive Confidence-Gated LangGraph State Machine (`max_retries=2`):**
+  - Deterministic `<5ms` `QueryRouter` (language detection EN/BM/Mixed, direct greeting bypass, and `collection_id="auto"` cross-collection routing).
+  - Attempt-0 fast-path skips `QueryRewriter` (`retry_count > 0` only) and applies a 3-band sigmoid-normalized Cross-Encoder gate (`tau_high=0.65` bypasses `RelevanceGrader` LLM call; `tau_low=0.25` fast-rejects traps; middle band invokes LLM `RelevanceGrader`).
 - **Dual-Mode Inference Adapter (`LOCAL_ONPREM` $\leftrightarrow$ `CLOUD_API`):**
-  - `LOCAL_ONPREM`: 100% air-gapped execution on 16GB RAM workstations using **Ollama / llama.cpp (`hf.co/empero-ai/Qwen3.8-4B-Distill-GGUF:Q4_K_M` [2.78 GB] default, or `hf.co/empero-ai/Qwen3.8-9B-Distill-GGUF:Q4_K_M` [5.78 GB] high-precision option via `LOCAL_LLM_MODEL`)**, **FastEmbed ONNX (`BAAI/bge-m3` + `Qdrant/bm25`)**, and an ONNX Cross-Encoder reranker.
-  - `CLOUD_API`: **DeepSeek API** ordered strictly static-to-dynamic ($\ge 1,024$-token static prefix) to maximize **Prefix Context Caching** hit discounts.
-- **Sub-10ms Qdrant Hybrid Search + Structure-Aware Ingestion:** Native Dense + Sparse BM25 vectors fused server-side via **Reciprocal Rank Fusion (RRF)**, fed by **`PyMuPDF4LLM`** and two-tier **`ParentChunk` / `ChildChunk` + `Breadcrumb`** chunking via non-blocking FastAPI `BackgroundTasks`.
-- **Bounded LangGraph State Machine (`max_retries=2`):** 6 observable nodes (`QueryRouter` $\rightarrow$ `QueryRewriter` $\rightarrow$ `HybridRetriever` $\rightarrow$ `CrossEncoderReranker` $\rightarrow$ `RelevanceGrader` $\rightarrow$ `GroundedGenerator`) with `CitationValidator` (`[doc_id:pX]`) and deterministic bilingual `GracefulRefusal` (no external web search leakage).
-- **Glass-Box Next.js Workspace & Typed SSE:** `POST /api/v1/chat/stream` emits 5 discriminated SSE events (`node_status`, `token`, `citations`, `done`, `error`) powering a live **Agent Execution Stepper** and clickable evidence drawers.
-- **Standalone Evaluation Sub-Project (`eval/`):** Decoupled HTTP evaluation harness comparing generative **`LLMJudgeEvaluator`** vs. deterministic local **`JEVJudgeEvaluator`** (currently implemented with an air-gapped ONNX Multilingual NLI Cross-Encoder `mDeBERTa-v3` at `$0`, sub-300ms median latency, and `0.000` variance — with TypeSafe **JEV System-1 (`arXiv:2609.26550`)** confidence-cascading targeted for `v3.1`) across Latency, Token Cost, Score Variance, and Cohen's Kappa (`InterJudgeAgreement`).
+  - `LOCAL_ONPREM`: 100% air-gapped execution on 16GB RAM workstations using **Ollama native `/api/chat` with `"think": false`** (`hf.co/empero-ai/Qwen3.8-4B-Distill-GGUF:Q4_K_M` [2.78 GB] default or `9B` via `LOCAL_LLM_MODEL`), compact local system prompt, **FastEmbed ONNX (`BAAI/bge-m3` + `Qdrant/bm25`)**, and ONNX Cross-Encoder reranker (`bge-reranker-v2-m3-int8`) with breadcrumb prepending.
+  - `CLOUD_API`: **DeepSeek V4 (`deepseek-flash` / `DeepSeek-V4.1-Flash-1017`)** ordered strictly static-to-dynamic ($\ge 1,024$-token static prefix) delivering **72–84% live Prefix Context Cache hits**.
+- **Pre-Emit Citation Guard & Full-Content Provenance:** Short numeric `[1]`/`[2]` source aliases mapped deterministically back to `[doc_id:pX]` pre-emit via `StreamingCitationGuard`, phantom citations stripped before reaching the client, retrieved-sources fallback for zero-tag edge cases, and full `CitationItem.content` preserved for both the Evidence Drawer and evaluation judges.
+- **Sliding-Window Memory & SQLite WAL Observability:** Conversations over 10 turns compress older turns into a single grounded summary while retaining the 6 most recent verbatim turns; SQLite runs in `WAL` mode storing `execution_traces` and `message_feedback` alongside `collections`, `documents`, `parent_chunks`, and `chat_history`.
+- **Decoupled 3-Judge Hybrid Evaluation Sub-Project (`eval/`):** Compares air-gapped **`LocalNLIVerifier`** (`mDeBERTa-v3` ONNX, `$0`, `0.000` variance), **`TypeSafeJEVEvaluator`** (`typesafe/jev-1.14` via OpenRouter), **`DeepSeekLLMJudge`** (`deepseek-flash` or local Ollama), and **`ConfidenceCascadeEvaluator`** (*Accept When Confident, Escalate When Unsure*) with pairwise Cohen's Kappa.
 
 ---
 
-## Engineering Progression: From `v1`/`v2` (`malay-qa-bot-rag`) to `v3` Production Architecture
+## Engineering Progression: From `v1`/`v2` (`malay-qa-bot-rag`) to `v3.1`
 
 This repository evolves the 2025 prototype [`amirulhazym/malay-qa-bot-rag`](https://github.com/amirulhazym/malay-qa-bot-rag) (`v1_malay_selfhosted` and `v2_multilingual_api`) into a production-ready enterprise architecture:
 
-| Engineering Dimension | `v1_malay_selfhosted` (2025) | `v2_multilingual_api` (2025) | `sovereign-agentic-rag` (`v3` Implemented) |
+| Engineering Dimension | `v1_malay_selfhosted` (2025) | `v2_multilingual_api` (2025) | `sovereign-agentic-rag` (`v3.1`) |
 | :--- | :--- | :--- | :--- |
-| **Control Flow** | Linear `RetrievalQA` chain | Linear 1-shot `encode -> retrieve -> rerank -> generate` | **Bounded LangGraph State Machine** (`max_retries=2`) with self-reflective grading, query rewriting & `GracefulRefusal` |
-| **Retrieval & Chunking** | Local FAISS + `MiniLM-L12-v2` + 300-char recursive split | Cloud Pinecone (pure dense cosine) + 1,000-char split (`Context Precision` plateaued at `0.336`) | **Qdrant Hybrid Search (Dense + Sparse BM25 via RRF)** + **`PyMuPDF4LLM` `ParentChunk`/`ChildChunk` + `Breadcrumb`** + `collection_id` isolation |
-| **Backend & Transport** | Monolithic Streamlit script | Single-file FastAPI `main.py` (import-time model load, blocking `POST`, duplicated `v2_adapter.py`) | **Layered FastAPI** (`routers -> services -> agents -> repositories/providers`), `lifespan` + `Depends()`, async `BackgroundTasks`, **typed SSE** |
-| **Frontend UI** | Streamlit | Streamlit polling `requests.post(..., timeout=30)` | **Next.js (App Router, TypeScript, Tailwind)** with live **Agent Execution Stepper**, mode switch, & clickable `[doc_id:pX]` citation cards |
-| **Sovereignty & Cost** | Broken local `flan-t5-small` (`0.037` relevancy) | Cloud lock-in (Pinecone + Gemini) | **`$0` Infra Dual-Mode Adapter:** `LOCAL_ONPREM` (`empero-ai/Qwen3.8-4B/9B-Distill-GGUF` + FastEmbed ONNX) $\leftrightarrow$ `CLOUD_API` (DeepSeek Prefix Caching) |
-| **Containerization** | Hugging Face Spaces SDK | Single container launching 2 processes via `sleep 20` | **Multi-stage Docker Compose** (`frontend`, `backend`, `qdrant`, `ollama` profile) with `service_healthy` probes & named volumes (plus `F:` Zero-Docker launcher) |
-| **Evaluation** | Manual / Qualitative | Jupyter Notebook (`03-Evaluation-Framework.ipynb`) with RAGAs (`IndexError` / `NaN` failures) | **Standalone `eval/` CLI Harness** comparing **`LLM-as-a-Judge`** vs. deterministic **`JEVJudge` (Local ONNX NLI proxy; TypeSafe JEV cascade on v3.1 roadmap)** (Latency, Cost, Variance, Cohen's Kappa) |
+| **Control Flow** | Linear `RetrievalQA` chain | Linear 1-shot `encode -> retrieve -> rerank -> generate` | **Adaptive Confidence-Gated LangGraph (`max_retries=2`)** with `<5ms` router, Auto-Collection Routing, Attempt-0 fast-path & bilingual `GracefulRefusal` |
+| **Retrieval & Chunking** | Local FAISS + `MiniLM-L12-v2` + 300-char split | Cloud Pinecone (pure dense) + 1,000-char split (`Context Precision: 0.336`) | **Qdrant Hybrid Search (Dense + Sparse BM25 via RRF)** + **`PyMuPDF4LLM` `ParentChunk`/`ChildChunk` + `Breadcrumb`** + sigmoid Cross-Encoder reranker (`1.000` Context Precision) |
+| **Backend & Transport** | Monolithic Streamlit script | Single-file FastAPI `main.py` | **Layered FastAPI** (`routers -> services -> agents -> repositories/providers`), SQLite WAL (`execution_traces`, `message_feedback`), **typed SSE**, pre-emit `StreamingCitationGuard` |
+| **Frontend UI** | Streamlit | Streamlit polling `requests.post` | **Dual-Surface Next.js 15 (`/chat` + `/studio`)** with Markdown+GFM, Slash Commands, Auto-Hide Evidence Drawer, Attempt Waterfall & Chunk Inspector |
+| **Sovereignty & Cost** | Broken local `flan-t5-small` (`0.037` relevancy) | Cloud lock-in (Pinecone + Gemini) | **`$0` Infra Dual-Mode Adapter:** `LOCAL_ONPREM` (`Qwen3.8-4B` native `/api/chat` `think: false`, `24.6s` median) $\leftrightarrow$ `CLOUD_API` (`deepseek-flash`, `4.2s` median, `72–84%` cache hits) |
+| **Evaluation** | Manual / Qualitative | Jupyter Notebook with RAGAs (`IndexError` / `NaN`) | **3-Judge Hybrid `eval/` CLI** (`LocalNLIVerifier` vs `TypeSafeJEV` vs `DeepSeekLLMJudge` vs `ConfidenceCascade`) with Cohen's Kappa (`1.0000`) & `/studio` Eval Hub |
 
 ---
 
-## Unified End-to-End Agentic RAG System Architecture
+## Unified End-to-End Agentic RAG System Architecture (`v3.1`)
 
 ```mermaid
 flowchart TD
-    subgraph UI_Tier["1. Next.js Workspace UI (App Router + TypeScript)"]
-        UploadUI["Document Uploader (.pdf / .md / .txt)<br/>+ Collection Selector + Mode Switcher"]
-        ChatUI["User Query Input (EN / BM / BM-EN)<br/>+ Stop Button (AbortController)"]
-        ResponseUI["Glass-Box Response View<br/>Live Agent Stepper | Streaming Answer | Clickable [doc_id:pX] Inspector"]
+    subgraph UI_Tier["1. Dual-Surface Next.js 15 App Router UI (/chat + /studio)"]
+        ChatUI["/chat Executive Workspace<br/>Auto-Route | Markdown+GFM | Slash Commands | Auto-Hide Evidence Drawer"]
+        StudioUI["/studio Developer Glass-Box Console<br/>Attempt Waterfall | Parent/Child Chunk Inspector | Eval Hub | Health"]
     end
 
     subgraph Ingest_Track["2. Async Structure-Aware Ingestion Pipeline (FastAPI BackgroundTasks)"]
@@ -55,57 +107,52 @@ flowchart TD
         Hash --> Parser --> Chunker --> FastEmbedIngest
     end
 
-    subgraph Storage_Tier["3. Shared Sovereign Persistence Layer (Docker Volumes)"]
-        SQLite[("SQLite Async (aiosqlite)<br/>collections | documents | parent_chunks | chat_history")]
+    subgraph Storage_Tier["3. Shared Sovereign Persistence Layer"]
+        SQLite[("SQLite WAL Async (aiosqlite)<br/>collections | documents | parent_chunks | chat_history<br/>execution_traces | message_feedback")]
         Qdrant[("Qdrant Vector DB<br/>Named Dense + Sparse BM25 Vectors<br/>Server-Side RRF + collection_id Payload Index")]
     end
 
-    subgraph Agentic_Loop["4. Bounded LangGraph Agentic RAG State Machine (max_retries = 2)"]
-        N1["Node 1: QueryRouter (/no_think JSON)<br/>Detect Language (EN/BM/Mixed) & Classify Intent"]
-        N2["Node 2: QueryRewriter (/no_think JSON)<br/>Expand Acronyms & Bilingual BM<->EN Terms"]
+    subgraph Agentic_Loop["4. Adaptive Confidence-Gated LangGraph State Machine (max_retries = 2)"]
+        N1["Node 1: Deterministic QueryRouter (<5ms)<br/>Detect EN/BM/Mixed | Auto-Route Collection | Direct Bypass"]
+        N2["Node 2: QueryRewriter (retry_count > 0 only)<br/>Expand Acronyms & Bilingual BM<->EN Terms"]
         N3["Node 3: HybridRetriever<br/>Dense+Sparse RRF Search -> SQLite ParentChunk Hydration"]
-        N4["Node 4: CrossEncoderReranker<br/>Local ONNX bge-reranker-v2-m3 (Top-5 Parents)"]
-        N5{"Node 5: RelevanceGrader (/no_think)<br/>Self-Reflective Evidence Sufficiency Check"}
+        N4["Node 4: CrossEncoderReranker<br/>ONNX bge-reranker-v2-m3 + Breadcrumb + Sigmoid Normalization"]
+        N5{"Node 5: 3-Band Confidence Gate / RelevanceGrader<br/>top >= 0.65 Bypass | top < 0.25 Fast-Reject | Middle -> LLM Grader"}
         Refusal["Deterministic GracefulRefusal<br/>(Bilingual Polite Refusal, citations: [])"]
-        N6["Node 6: GroundedGenerator + CitationValidator<br/>Static-to-Dynamic Prompt (>=1,024 tok) + Regex [doc_id:pX] Guard"]
+        N6["Node 6: GroundedGenerator + StreamingCitationGuard<br/>[1]/[2] Alias Mapping -> [doc_id:pX] + Retrieved Fallback"]
 
-        N1 -->|"route: retrieve / compare"| N2
+        N1 -->|"Attempt 0 (Fast-Path)"| N3
         N1 -->|"route: direct"| N6
         N2 --> N3 --> N4 --> N5
-        N5 -->|"Insufficient & retry_count < 2<br/>(Autonomous Self-Correction Loop)"| N2
+        N5 -->|"Insufficient & retry_count < 2"| N2
         N5 -->|"Insufficient & retry_count == 2"| Refusal
         N5 -->|"Evidence Approved"| N6
     end
 
     subgraph Inference_Seam["5. Dual-Mode Inference Provider Seam ($0 Infra)"]
-        LocalLLM["LOCAL_ONPREM (Air-Gapped 16GB RAM)<br/>Ollama GGUF: empero-ai/Qwen3.8-4B-Distill (2.78GB)<br/>or empero-ai/Qwen3.8-9B-Distill (5.78GB)"]
-        CloudLLM["CLOUD_API (Cache-Optimized)<br/>DeepSeek API (deepseek-chat)<br/>Prefix Context Cache Hit"]
+        LocalLLM["LOCAL_ONPREM (Air-Gapped 16GB RAM)<br/>Ollama Native /api/chat (think: false)<br/>Qwen3.8-4B-Distill (2.78GB) | Compact Local Prompt"]
+        CloudLLM["CLOUD_API (Cache-Optimized)<br/>DeepSeek V4 (deepseek-flash)<br/>Static >=1,024-tok Prefix Context Caching"]
     end
 
-    subgraph Eval_Tier["6. Decoupled Standalone Evaluation Harness (eval/ CLI)"]
-        EvalRunner["golden_dataset.jsonl (36 EN/BM/Mixed + Refusal Traps)<br/>-> RAGTargetAdapter -> LLMJudge vs JEVJudge (Local NLI)<br/>-> Latency, Cost ($), Variance & Cohen's Kappa Report"]
+    subgraph Eval_Tier["6. Decoupled 3-Judge Hybrid Evaluation Harness (eval/ CLI)"]
+        EvalRunner["golden_dataset.jsonl (36 EN/BM/Mixed + Refusal Traps)<br/>LocalNLIVerifier ($0 ONNX) | TypeSafeJEV (OpenRouter)<br/>DeepSeekLLMJudge (deepseek-flash/Ollama) | ConfidenceCascade"]
     end
 
-    UploadUI -->|"POST /api/v1/collections/{id}/documents"| Hash
+    StudioUI -->|"POST/DELETE /api/v1/collections/{id}/documents"| Hash
     Chunker -->|"Store Full ParentChunks"| SQLite
     FastEmbedIngest -->|"Upsert ChildChunks + Metadata"| Qdrant
 
     ChatUI -->|"POST /api/v1/chat/stream"| N1
+    StudioUI -->|"POST /api/v1/chat/stream + GET /api/v1/studio/*"| N1
     N3 <-->|"1. Child RRF Match"| Qdrant
     N3 <-->|"2. Hydrate Unique Parents"| SQLite
 
-    N1 -.->|"Control JSON"| Inference_Seam
-    N2 -.->|"Control JSON"| Inference_Seam
-    N5 -.->|"Control JSON"| Inference_Seam
     N6 <-->|"Stream Tokens (LOCAL_ONPREM)"| LocalLLM
     N6 <-->|"Stream Tokens (CLOUD_API)"| CloudLLM
 
-    N6 -->|"Typed SSE Stream:<br/>node_status | token | citations | done | error"| ResponseUI
-    Refusal -->|"Typed SSE Stream:<br/>node_status | token | done"| ResponseUI
+    N6 -->|"Typed SSE Stream:<br/>node_status | token | citations | done | error"| ChatUI
     EvalRunner -->|"HTTP SSE Contract"| N1
 ```
-
----
 
 ---
 
@@ -127,67 +174,65 @@ docker compose --profile local-ollama up --build -d
 # 3. Seed Collection A (IT Infra SOPs) & Collection B (Malaysian Policy EN/BM/BM-EN)
 curl -X POST http://localhost:8000/api/v1/collections/seed
 
-# Open Next.js Glass-Box Workspace: http://localhost:3000
-# Open FastAPI Swagger Docs:         http://localhost:8000/docs
+# Open Executive Chat Workspace:  http://localhost:3000/chat
+# Open Developer Studio Console:  http://localhost:3000/studio
+# Open FastAPI Swagger Docs:      http://localhost:8000/docs
 ```
 
 ### Option B: Native Workstation Launch (`100% Zero-Docker`, Drive-Pinned Caching)
 
-If Docker Desktop is unavailable or you are running on a constrained OS partition:
-
 ```powershell
-# 1. Pull local quantized Qwen3.8 model via Ollama (e.g. with OLLAMA_MODELS pinned to secondary drive)
+# 1. Pull local quantized Qwen3.8 model via Ollama (with OLLAMA_MODELS pinned to secondary drive)
 ollama pull hf.co/empero-ai/Qwen3.8-4B-Distill-GGUF:Q4_K_M
 
-# 2. Launch Ollama + FastAPI (embedded persistent Qdrant + SQLite) + Next.js in one command
+# 2. Launch Ollama + FastAPI (embedded persistent Qdrant + SQLite WAL) + Next.js
 .\start-local-f-drive.ps1
 
-# 3. Seed Collection A & Collection B demos (or click "Seed Demo Collections" in the UI)
+# 3. Seed Collection A & Collection B demos
 Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8000/api/v1/collections/seed"
 ```
 
-To enable **`CLOUD_API`** (DeepSeek Prefix Context Caching), set `DEEPSEEK_API_KEY` in `.env` and switch modes directly in the UI header bar.
+To enable **`CLOUD_API`** (DeepSeek V4 `deepseek-flash` with Prefix Context Caching), set `DEEPSEEK_API_KEY` and `DEEPSEEK_MODEL=deepseek-flash` in `.env` and switch to **Fast Cloud** in `/chat` or **`CLOUD_API`** in `/studio`.
 
 ---
 
 ## Documentation Index
 
-- **[Product Requirements Document (`docs/PRD.md`)](docs/PRD.md)** — Problem statement, 22 user stories, locked specs, and 8 production edge-case mitigations.
-- **[System Architecture & Reverse-Engineering Guide (`docs/Architecture.md`)](docs/Architecture.md)** — Component seams, SQLite & Qdrant schemas, LangGraph 6-node workflow, SSE contract, and *"Under the Hood"* deep dives.
-- **[Design System (`docs/Design-System.md`)](docs/Design-System.md)** — UI tokens, 3-pane Glass-Box workspace layout, Agent Execution Stepper, and Evidence Inspector specs.
-- **[Evaluation Sub-Project (`docs/Eval-Subproject.md`)](docs/Eval-Subproject.md)** — `BaseJudgeEvaluator` seam, `LLMJudge` vs. `JEVJudge` scoring algorithms, `golden_dataset.jsonl`, and Cohen's Kappa reporting.
-- **[Standalone Evaluation Harness Guide (`eval/README.md`)](eval/README.md)** — Setup and CLI benchmark commands (`--runs 3`, `HTTPTargetAdapter`, ONNX NLI / DeepSeek / Ollama).
-- **[Next.js Frontend Workspace Guide (`frontend/README.md`)](frontend/README.md)** — 3-pane Glass-Box workspace components, typed `ReadableStream` SSE client, and Vitest/build commands.
+- **[Product Requirements Document (`docs/PRD.md`)](docs/PRD.md)** — Problem statement, 22 user stories, locked specs, and edge-case mitigations.
+- **[System Architecture & Reverse-Engineering Guide (`docs/Architecture.md`)](docs/Architecture.md)** — Component seams, SQLite & Qdrant schemas, LangGraph workflow, SSE contract, and *"Under the Hood"* deep dives.
+- **[Design System (`docs/Design-System.md`)](docs/Design-System.md)** — UI tokens, dual-surface layout, Agent Execution Stepper, and Evidence Drawer specs.
+- **[Evaluation Sub-Project (`docs/Eval-Subproject.md`)](docs/Eval-Subproject.md)** — `BaseJudgeEvaluator` seam, 3-Judge Hybrid scoring algorithms, Confidence Cascade, and Cohen's Kappa reporting.
+- **[Standalone Evaluation Harness Guide (`eval/README.md`)](eval/README.md)** — Setup and CLI benchmark commands (`--judges all_local`, `local_nli,deepseek,cascade`, `all_cloud`).
+- **[Next.js Frontend Workspace Guide (`frontend/README.md`)](frontend/README.md)** — `/chat` + `/studio` components, typed `ReadableStream` SSE client, and Vitest/build commands.
 - **[Domain & Architecture Glossary (`GLOSSARY.md`)](GLOSSARY.md)** — Canonical project vocabulary.
-- **[TDD Implementation Plan (`docs/superpowers/plans/2026-11-16-sovereign-agentic-rag.md`)](docs/superpowers/plans/2026-11-16-sovereign-agentic-rag.md)** — Task-by-task build roadmap (Phases 2–7).
 - **[Agent Engineering Rules (`AGENTS.md`)](AGENTS.md)** — Architectural invariants, TDD discipline, and verification commands.
 
 ---
 
-## Observed Runtime Characteristics & `v3.1` Optimization Roadmap
-
-Live end-to-end profiling on a CPU-only 16GB RAM Windows workstation (`Ollama Qwen3.8-4B-Distill-GGUF:Q4_K_M` at ~5.6 tok/s + FastEmbed `Xenova/bge-m3` / `bge-reranker-v2-m3-int8`) surfaced clear, concrete engineering findings for `v3.1`:
-
-- **Why CPU `LOCAL_ONPREM` Latency Reached `150–310s`:** Qdrant Hybrid RRF + ONNX Cross-Encoder retrieval completes in ~3–6s, whereas `LocalOnPremLLMAdapter` currently calls `/v1/chat/completions` with `/no_think` text across 4 serial LLM nodes (`QueryRouter`, `QueryRewriter`, `RelevanceGrader`, `GroundedGenerator`). Unlike Ollama's native `/api/chat` with `"think": false` (proven in `eval/` to cut single-call latency `14x` from `181s` to `12.9s`), `/v1/chat/completions` allows hidden `<think>` generation on CPU, compounded by prefilling the `>=1,024`-token static DeepSeek prefix prompt on single-slot Ollama. Switching to **`CLOUD_API` (`deepseek-chat`)** bypasses local CPU bottlenecks (~`2.5–6s` expected with Prefix Context Caching).
-- **`v3.1` Planned Priorities:**
-  1. **Sub-35s CPU Local Path:** Move `LocalOnPremLLMAdapter` to native `/api/chat` (`"think": false` + `num_predict` budget), add a compact local prompt profile, skip `QueryRewriter` on attempt `0` (`retry_count > 0` only), confidence-gate `RelevanceGrader` via reranker scores, and add short numeric `[1]` citation aliases + retrieved-source fallback (fixing `0 citations` when 4B models paraphrase section names or leak `[hr_policy_my:p12]` from few-shot examples).
-  2. **True TypeSafe JEV (`arXiv:2609.26550`) Cascade:** Rename the air-gapped ONNX NLI scorer (`mDeBERTa-v3`) clearly as `LocalNLIVerifier`, add `TypeSafeJEVEvaluator` (`Noul`/`Choice`/`Score` Decisions API), and implement confidence-gated escalation (`Accept When Confident, Escalate When Unsure`) alongside Langfuse/LangSmith tracing.
-  3. **Dual-Surface RBAC UX (`/chat` + `/studio`):** Split non-technical `/chat` (Markdown rendering, persistent session history sidebar, 👍/👎 feedback) from `/studio` developer observability (full multi-attempt trace waterfall, reranker scores, KB chunk inspector, `DELETE` endpoints, eval hub).
-
----
-
-## Verified Local Suites
+## Verified Test Suites & Evaluation Commands
 
 ```bash
-# Backend unit, ingestion, LangGraph & SSE contract tests (41 tests)
-cd backend && .venv/Scripts/pytest.exe tests -v && .venv/Scripts/ruff.exe check app tests
+# Backend unit, ingestion, LangGraph, v3.1 Studio & SSE contract tests (48 tests, ruff clean)
+cd backend && .venv/Scripts/ruff.exe check app tests && .venv/Scripts/pytest.exe tests -v
 
-# Standalone eval harness tests, lint & side-by-side benchmark CLI (15 tests)
-cd eval && .venv/Scripts/pytest.exe tests -v && .venv/Scripts/ruff.exe check eval_harness tests
-.venv/Scripts/python.exe -m eval_harness.runner --dataset datasets/golden_dataset.jsonl --runs 3
+# Standalone 3-Judge Hybrid eval harness tests & lint (21 tests, ruff clean)
+cd eval && .venv/Scripts/ruff.exe check eval_harness tests && .venv/Scripts/pytest.exe tests -v
 
-# Next.js workspace tests, strict TypeScript & ESLint (9 tests; run `npm run build` on Linux/Docker/NTFS)
-cd frontend && npm test && npm run typecheck && npm run lint
+# Run 3-way air-gapped local benchmark (LocalNLI vs Ollama vs Cascade)
+cd eval && .venv/Scripts/python.exe -m eval_harness.runner \
+  --dataset datasets/golden_dataset.jsonl --limit 12 --runs 1 \
+  --judges all_local --llm-backend ollama --jev-backend onnx \
+  --report-name benchmark_report_v31_local
+
+# Run 3-way CLOUD_API benchmark (LocalNLI vs DeepSeek-V4 Flash vs Cascade, 3 runs)
+cd eval && .venv/Scripts/python.exe -m eval_harness.runner \
+  --dataset datasets/golden_dataset.jsonl --limit 12 --runs 3 \
+  --inference-mode CLOUD_API --judges local_nli,deepseek,cascade \
+  --llm-backend deepseek --llm-model deepseek-flash --jev-backend onnx \
+  --report-name benchmark_report_v31
+
+# Next.js workspace typecheck, ESLint, Vitest (12 tests) & production build (exFAT-safe on Windows)
+cd frontend && npm run typecheck && npm run lint && npm test -- --run && npm run build
 ```
 
 ---

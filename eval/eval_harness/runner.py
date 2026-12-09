@@ -1,4 +1,4 @@
-"""CLI benchmark runner orchestrating RAGTargetAdapter and dual Judge evaluations."""
+"""CLI benchmark runner orchestrating RAGTargetAdapter and 3-Judge + Cascade evaluations."""
 
 import argparse
 import asyncio
@@ -7,24 +7,67 @@ from pathlib import Path
 from typing import Literal
 
 from eval_harness.judges.base import BaseJudgeEvaluator
-from eval_harness.judges.jev_judge import (
-    JEVJudgeEvaluator,
+from eval_harness.judges.cascade_judge import ConfidenceCascadeEvaluator
+from eval_harness.judges.deepseek_llm_judge import DeepSeekLLMJudge
+from eval_harness.judges.llm_judge import LLMJudgeEvaluator
+from eval_harness.judges.local_nli_verifier import (
+    DEFAULT_NLI_MODEL_REPO,
     LexicalDiscriminativeBackend,
+    LocalNLIVerifier,
     NLIScorerBackend,
     ONNXMultilingualNLIBackend,
 )
-from eval_harness.judges.llm_judge import LLMJudgeEvaluator
+from eval_harness.judges.typesafe_jev_judge import (
+    DEFAULT_JEV_MODEL_ID,
+    TypeSafeJEVEvaluator,
+)
 from eval_harness.metrics import (
     BenchmarkReport,
     compute_benchmark_summary,
     render_markdown_report,
 )
-from eval_harness.schemas import JudgeVerdict, RAGOutput, load_golden_dataset
+from eval_harness.schemas import EvalSample, JudgeVerdict, RAGOutput, load_golden_dataset
 from eval_harness.target_adapter import (
     HTTPTargetAdapter,
     RAGTargetAdapter,
     RecordedTraceTargetAdapter,
 )
+
+
+def select_stratified_samples(samples: list[EvalSample], limit: int) -> list[EvalSample]:
+    """Select a proportionally balanced subset across collections, languages, and query types."""
+    if limit <= 0 or limit >= len(samples):
+        return list(samples)
+
+    # Preserve approximate trap ratio (e.g. 6/36 ~= 17% -> 2 traps in a 12-sample run)
+    traps = [s for s in samples if s.query_type == "unanswerable_refusal"]
+    answerable = [s for s in samples if s.query_type != "unanswerable_refusal"]
+
+    trap_target = max(1, round(limit * (len(traps) / len(samples)))) if traps else 0
+    trap_target = min(trap_target, len(traps), limit)
+    ans_target = limit - trap_target
+
+    def _round_robin(items: list[EvalSample], target: int) -> list[EvalSample]:
+        buckets: dict[tuple[str, str, str], list[EvalSample]] = {}
+        for item in items:
+            key = (item.collection, item.language, item.query_type)
+            buckets.setdefault(key, []).append(item)
+        picked: list[EvalSample] = []
+        keys = sorted(buckets.keys())
+        while len(picked) < target:
+            added = False
+            for k in keys:
+                if buckets[k]:
+                    picked.append(buckets[k].pop(0))
+                    added = True
+                    if len(picked) >= target:
+                        break
+            if not added:
+                break
+        return picked
+
+    selected = _round_robin(answerable, ans_target) + _round_robin(traps, trap_target)
+    return selected[:limit]
 
 
 async def run_benchmark(
@@ -34,6 +77,8 @@ async def run_benchmark(
     judges: list[BaseJudgeEvaluator],
     runs: int = 3,
     pass_threshold: float = 0.70,
+    limit: int = 0,
+    save_trace_path: Path | None = None,
 ) -> BenchmarkReport:
     """Fetch RAGOutput once per sample, then evaluate each judge across `runs` iterations."""
     if runs < 1:
@@ -41,10 +86,19 @@ async def run_benchmark(
     if not judges:
         raise ValueError("At least one judge evaluator must be provided.")
 
-    samples = load_golden_dataset(dataset_path)
+    all_samples = load_golden_dataset(dataset_path)
+    samples = select_stratified_samples(all_samples, limit) if limit > 0 else all_samples
+
     outputs: list[RAGOutput] = []
     for sample in samples:
         outputs.append(await target_adapter.evaluate_sample(sample))
+
+    if save_trace_path is not None:
+        save_trace_path.parent.mkdir(parents=True, exist_ok=True)
+        save_trace_path.write_text(
+            "\n".join(out.model_dump_json() for out in outputs) + "\n",
+            encoding="utf-8",
+        )
 
     verdicts_by_judge: dict[str, list[list[JudgeVerdict]]] = {}
     for judge in judges:
@@ -70,11 +124,16 @@ async def run_benchmark(
     )
 
 
-def write_report_artifacts(report: BenchmarkReport, output_dir: Path) -> tuple[Path, Path]:
-    """Persist benchmark_report.md and benchmark_report.json to output_dir."""
+def write_report_artifacts(
+    report: BenchmarkReport,
+    output_dir: Path,
+    *,
+    report_name: str = "benchmark_report",
+) -> tuple[Path, Path]:
+    """Persist `{report_name}.md` and `{report_name}.json` to output_dir."""
     output_dir.mkdir(parents=True, exist_ok=True)
-    md_path = output_dir / "benchmark_report.md"
-    json_path = output_dir / "benchmark_report.json"
+    md_path = output_dir / f"{report_name}.md"
+    json_path = output_dir / f"{report_name}.json"
     md_path.write_text(render_markdown_report(report), encoding="utf-8")
     json_path.write_text(report.model_dump_json(indent=2), encoding="utf-8")
     return md_path, json_path
@@ -84,12 +143,18 @@ def build_cli_parser() -> argparse.ArgumentParser:
     """Create CLI argument parser for `python -m eval_harness.runner`."""
     parser = argparse.ArgumentParser(
         prog="eval_harness.runner",
-        description="Benchmark LLM-as-a-Judge vs. JEV-as-a-Judge on sovereign-agentic-rag.",
+        description="Benchmark 3-Judge Hybrid Eval + Confidence Cascade on sovereign-agentic-rag.",
     )
     parser.add_argument(
         "--dataset",
         default="datasets/golden_dataset.jsonl",
         help="Path to JSONL golden dataset (default: datasets/golden_dataset.jsonl).",
+    )
+    parser.add_argument(
+        "--limit",
+        type=int,
+        default=0,
+        help="Optional stratified sample cap (e.g. 12 for quick CPU runs; 0 = full 36).",
     )
     parser.add_argument(
         "--runs",
@@ -114,77 +179,187 @@ def build_cli_parser() -> argparse.ArgumentParser:
         help="Optional pre-recorded RAGOutput JSONL trace file (bypasses live HTTP target).",
     )
     parser.add_argument(
+        "--save-trace",
+        default="",
+        help="Optional output JSONL path to save collected live RAGOutput responses.",
+    )
+    parser.add_argument(
         "--inference-mode",
         choices=["LOCAL_ONPREM", "CLOUD_API"],
         default="LOCAL_ONPREM",
         help="Inference mode sent to backend /api/v1/chat/stream when querying live.",
     )
     parser.add_argument(
+        "--judges",
+        default="legacy",
+        help=(
+            "Comma-separated judges or preset: legacy | local_nli | deepseek | typesafe_jev | "
+            "cascade | all_local | all_cloud"
+        ),
+    )
+    parser.add_argument(
+        "--cascade-threshold",
+        type=float,
+        default=float(os.getenv("CASCADE_THRESHOLD", "0.85")),
+        help="Confidence threshold for ConfidenceCascadeEvaluator (default: 0.85).",
+    )
+    parser.add_argument(
         "--llm-backend",
         choices=["ollama", "deepseek"],
         default="ollama",
-        help="Generative LLMJudge backend.",
+        help="Generative System-2 LLMJudge backend.",
     )
     parser.add_argument(
         "--llm-model",
         default="",
-        help="Override LLMJudge model name (defaults cleanly per --llm-backend).",
+        help="Override System-2 LLMJudge model name (defaults cleanly per --llm-backend).",
     )
     parser.add_argument(
         "--llm-base-url",
         default="",
-        help="Override base URL for LLMJudge backend.",
+        help="Override base URL for System-2 LLMJudge backend.",
     )
     parser.add_argument(
         "--skip-llm",
         action="store_true",
-        help="Skip generative LLMJudge (useful for quick local JEVJudge-only runs).",
+        help="Skip generative LLMJudge (useful for quick local LocalNLIVerifier-only runs).",
     )
     parser.add_argument(
         "--jev-backend",
         choices=["onnx", "lexical"],
         default="onnx",
-        help="Discriminative JEVJudge verifier backend.",
+        help="Local air-gapped NLI verifier backend.",
     )
     parser.add_argument(
         "--jev-model",
-        default="Xenova/mDeBERTa-v3-base-xnli-multilingual-nli-2mil7",
-        help="Hugging Face ONNX repo ID for JEVJudge when --jev-backend=onnx.",
+        default=DEFAULT_NLI_MODEL_REPO,
+        help="Hugging Face ONNX repo ID for LocalNLIVerifier when --jev-backend=onnx.",
+    )
+    parser.add_argument(
+        "--jev-model-id",
+        default=os.getenv("JEV_MODEL_ID", DEFAULT_JEV_MODEL_ID),
+        help="OpenRouter model ID for TypeSafeJEVEvaluator (default: typesafe/jev-1.14).",
     )
     parser.add_argument(
         "--output-dir",
         default="reports",
-        help="Directory where benchmark_report.md and benchmark_report.json are saved.",
+        help="Directory where Markdown and JSON benchmark reports are saved.",
+    )
+    parser.add_argument(
+        "--report-name",
+        default="benchmark_report",
+        help="Base filename stem for reports (e.g. benchmark_report_v31).",
     )
     return parser
 
 
-def _build_judges_from_args(args: argparse.Namespace) -> list[BaseJudgeEvaluator]:
-    judges: list[BaseJudgeEvaluator] = []
-    if not args.skip_llm:
-        backend: Literal["ollama", "deepseek"] = args.llm_backend
-        default_model = (
-            os.getenv("LOCAL_LLM_MODEL", "hf.co/empero-ai/Qwen3.8-4B-Distill-GGUF:Q4_K_M")
-            if backend == "ollama"
-            else "deepseek-chat"
-        )
-        judges.append(
-            LLMJudgeEvaluator(
-                backend=backend,
-                model=args.llm_model or default_model,
-                base_url=args.llm_base_url or None,
-                api_key=os.getenv("DEEPSEEK_API_KEY", ""),
-            )
-        )
-
+def _build_local_nli(args: argparse.Namespace) -> LocalNLIVerifier:
     scorer: NLIScorerBackend
     if args.jev_backend == "lexical":
         scorer = LexicalDiscriminativeBackend()
-        jev_name = "JEVJudge(lexical-deterministic)"
+        nli_name = "LocalNLIVerifier(lexical-deterministic)"
     else:
         scorer = ONNXMultilingualNLIBackend(repo_id=args.jev_model)
-        jev_name = f"JEVJudge({args.jev_model})"
-    judges.append(JEVJudgeEvaluator(scorer=scorer, name=jev_name))
+        nli_name = f"LocalNLIVerifier({args.jev_model})"
+    return LocalNLIVerifier(scorer=scorer, name=nli_name)
+
+
+def _build_system2(args: argparse.Namespace) -> DeepSeekLLMJudge:
+    backend: Literal["ollama", "deepseek"] = args.llm_backend
+    default_model = (
+        os.getenv("LOCAL_LLM_MODEL", "hf.co/empero-ai/Qwen3.8-4B-Distill-GGUF:Q4_K_M")
+        if backend == "ollama"
+        else os.getenv("DEEPSEEK_MODEL", "deepseek-flash")
+    )
+    return DeepSeekLLMJudge(
+        backend=backend,
+        model=args.llm_model or default_model,
+        base_url=args.llm_base_url or None,
+        api_key=os.getenv("DEEPSEEK_API_KEY", ""),
+    )
+
+
+def _build_judges_from_args(args: argparse.Namespace) -> list[BaseJudgeEvaluator]:
+    mode = str(args.judges).strip().lower()
+
+    if mode == "legacy":
+        judges: list[BaseJudgeEvaluator] = []
+        if not args.skip_llm:
+            backend: Literal["ollama", "deepseek"] = args.llm_backend
+            default_model = (
+                os.getenv("LOCAL_LLM_MODEL", "hf.co/empero-ai/Qwen3.8-4B-Distill-GGUF:Q4_K_M")
+                if backend == "ollama"
+                else os.getenv("DEEPSEEK_MODEL", "deepseek-flash")
+            )
+            judges.append(
+                LLMJudgeEvaluator(
+                    backend=backend,
+                    model=args.llm_model or default_model,
+                    base_url=args.llm_base_url or None,
+                    api_key=os.getenv("DEEPSEEK_API_KEY", ""),
+                )
+            )
+        judges.append(_build_local_nli(args))
+        return judges
+
+    if mode == "all_local":
+        nli = _build_local_nli(args)
+        sys2 = _build_system2(args)
+        cascade = ConfidenceCascadeEvaluator(
+            stage1_judge=nli,
+            stage2_judge=sys2,
+            cascade_threshold=args.cascade_threshold,
+            name=f"ConfidenceCascade(LocalNLI -> {args.llm_backend})",
+        )
+        return [nli, sys2, cascade]
+
+    if mode == "all_cloud":
+        nli = _build_local_nli(args)
+        jev = TypeSafeJEVEvaluator(model_id=args.jev_model_id)
+        sys2 = _build_system2(args)
+        cascade = ConfidenceCascadeEvaluator(
+            stage1_judge=jev,
+            stage2_judge=sys2,
+            cascade_threshold=args.cascade_threshold,
+            name=f"ConfidenceCascade(TypeSafeJEV -> {args.llm_backend})",
+        )
+        return [nli, jev, sys2, cascade]
+
+    selected_tokens = [tok.strip() for tok in mode.split(",") if tok.strip()]
+    judges = []
+    nli_cached: LocalNLIVerifier | None = None
+    jev_cached: TypeSafeJEVEvaluator | None = None
+    sys2_cached: DeepSeekLLMJudge | None = None
+
+    for tok in selected_tokens:
+        if tok == "local_nli":
+            nli_cached = nli_cached or _build_local_nli(args)
+            judges.append(nli_cached)
+        elif tok == "typesafe_jev":
+            jev_cached = jev_cached or TypeSafeJEVEvaluator(model_id=args.jev_model_id)
+            judges.append(jev_cached)
+        elif tok in {"deepseek", "llm"}:
+            sys2_cached = sys2_cached or _build_system2(args)
+            judges.append(sys2_cached)
+        elif tok == "cascade":
+            use_jev = bool(os.getenv("OPENROUTER_API_KEY", "").strip())
+            stage1: BaseJudgeEvaluator
+            if use_jev:
+                jev_cached = jev_cached or TypeSafeJEVEvaluator(model_id=args.jev_model_id)
+                stage1 = jev_cached
+            else:
+                nli_cached = nli_cached or _build_local_nli(args)
+                stage1 = nli_cached
+            sys2_cached = sys2_cached or _build_system2(args)
+            judges.append(
+                ConfidenceCascadeEvaluator(
+                    stage1_judge=stage1,
+                    stage2_judge=sys2_cached,
+                    cascade_threshold=args.cascade_threshold,
+                )
+            )
+        else:
+            raise ValueError(f"Unknown judge selector '{tok}'.")
     return judges
 
 
@@ -211,9 +386,15 @@ def main(argv: list[str] | None = None) -> int:
             judges=judges,
             runs=args.runs,
             pass_threshold=args.pass_threshold,
+            limit=args.limit,
+            save_trace_path=Path(args.save_trace) if args.save_trace else None,
         )
     )
-    md_path, json_path = write_report_artifacts(report, Path(args.output_dir))
+    md_path, json_path = write_report_artifacts(
+        report,
+        Path(args.output_dir),
+        report_name=args.report_name,
+    )
     print(f"Benchmark complete ({report.sample_count} samples x {report.runs_per_sample} runs).")
     print(f"Markdown report: {md_path}")
     print(f"JSON report:     {json_path}")

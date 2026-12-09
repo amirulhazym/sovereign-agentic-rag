@@ -1,0 +1,1321 @@
+"use client";
+
+import {
+  Activity,
+  ArrowLeft,
+  BarChart3,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  Database,
+  Download,
+  FileText,
+  FolderPlus,
+  Layers,
+  Lock,
+  Play,
+  RefreshCw,
+  Shield,
+  Sparkles,
+  Square,
+  Terminal,
+  ThumbsDown,
+  ThumbsUp,
+  Trash2,
+  XCircle,
+} from "lucide-react";
+import Link from "next/link";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { AutoHideEvidenceDrawer } from "@/components/AutoHideEvidenceDrawer";
+import { DocumentUploader } from "@/components/DocumentUploader";
+import { InferenceModeSwitch } from "@/components/InferenceModeSwitch";
+import { MarkdownAnswer } from "@/components/MarkdownAnswer";
+import {
+  createCollection,
+  deleteDocument,
+  fetchCollectionDocuments,
+  fetchCollections,
+  fetchDocumentChunks,
+  fetchStudioEvalReports,
+  fetchStudioFeedback,
+  fetchStudioHealth,
+  fetchStudioTraces,
+  seedCollections,
+  verifyStudioPin,
+} from "@/lib/api-client";
+import { streamChatEvents } from "@/lib/sse-client";
+import type {
+  AttemptTraceRecord,
+  CitationItem,
+  CollectionRead,
+  DocType,
+  DocumentChunksResponse,
+  DocumentRead,
+  DoneEventPayload,
+  EvalReportPayload,
+  ExecutionTraceRead,
+  FeedbackExportItem,
+  InferenceMode,
+  LanguageCode,
+  NodeStatusEventPayload,
+  SSEEvent,
+  StudioHealthResponse,
+} from "@/types/api";
+
+type StudioTab = "playground" | "kb" | "eval" | "health";
+
+function downloadTextFile(filename: string, content: string): void {
+  const blob = new Blob([content], { type: "application/x-ndjson;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
+function AttemptWaterfallPanel({
+  attempts,
+  nodeEvents,
+}: {
+  attempts: AttemptTraceRecord[];
+  nodeEvents?: NodeStatusEventPayload[];
+}) {
+  if (attempts.length === 0 && (!nodeEvents || nodeEvents.length === 0)) {
+    return (
+      <p className="rounded-lg border border-dashed border-borderSubtle bg-canvas/50 p-4 text-center font-mono text-xs text-textSecondary">
+        Run a query or select a persisted trace to inspect the Attempt 0 -&gt; 1 -&gt; 2 waterfall.
+      </p>
+    );
+  }
+
+  return (
+    <div className="space-y-3">
+      {/* Node Timeline Strip */}
+      {nodeEvents && nodeEvents.length > 0 && (
+        <div className="flex flex-wrap gap-1.5">
+          {nodeEvents
+            .filter((n) => n.status !== "started")
+            .map((evt, idx) => (
+              <div
+                key={`${evt.node}-${evt.attempt}-${idx}`}
+                title={evt.detail}
+                className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-1 font-mono text-[11px] ${
+                  evt.status === "retrying"
+                    ? "border-warning/50 bg-warning/10 text-amber-200"
+                    : evt.node.toLowerCase().includes("refusal")
+                      ? "border-danger/50 bg-danger/10 text-rose-200"
+                      : "border-sovereign/40 bg-sovereign/10 text-emerald-200"
+                }`}
+              >
+                <span className="font-semibold">{evt.node}</span>
+                <span className="text-[10px] opacity-75">A{evt.attempt}</span>
+                <span className="text-[10px] text-textSecondary">{evt.latency_ms}ms</span>
+              </div>
+            ))}
+        </div>
+      )}
+
+      {/* Per-Attempt Non-Overwritten Cards */}
+      {attempts.map((att) => (
+        <div
+          key={att.attempt}
+          className="rounded-xl border border-borderSubtle bg-canvas/70 p-3.5 space-y-3"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <span className="rounded bg-elevated px-2 py-0.5 font-mono text-[11px] font-semibold text-textPrimary">
+                Attempt {att.attempt}
+              </span>
+              <span
+                className={`rounded-full px-2 py-0.5 font-mono text-[10px] font-medium ${
+                  att.grader_decision.startsWith("approved")
+                    ? "bg-sovereign/15 text-sovereign"
+                    : "bg-warning/15 text-warning"
+                }`}
+              >
+                {att.grader_decision || "graded"}
+              </span>
+              {att.grader_bypassed && (
+                <span className="rounded-full border border-teal-500/40 bg-teal-500/10 px-2 py-0.5 font-mono text-[10px] text-teal-300">
+                  Confidence Gate Bypass
+                </span>
+              )}
+            </div>
+            <span className="font-mono text-[11px] text-textSecondary">
+              {att.retrieved_count} parents hydrated
+            </span>
+          </div>
+
+          {att.rewritten_queries.length > 0 && (
+            <div className="text-xs">
+              <span className="font-mono text-[10px] uppercase tracking-wider text-textSecondary">
+                Queries:{" "}
+              </span>
+              <span className="font-mono text-emerald-300">
+                {att.rewritten_queries.join(" | ")}
+              </span>
+            </div>
+          )}
+
+          {att.grader_reason && (
+            <p className="text-xs text-textSecondary">
+              <span className="font-mono text-[10px] uppercase text-textSecondary">Grader: </span>
+              {att.grader_reason}
+            </p>
+          )}
+
+          {att.reranker_candidates.length > 0 && (
+            <div className="overflow-x-auto rounded-lg border border-borderSubtle/80">
+              <table className="min-w-full divide-y divide-borderSubtle text-left font-mono text-[11px]">
+                <thead className="bg-elevated/80 text-[10px] uppercase text-textSecondary">
+                  <tr>
+                    <th className="px-2.5 py-1.5">Document</th>
+                    <th className="px-2.5 py-1.5">Page</th>
+                    <th className="px-2.5 py-1.5">Reranker Score</th>
+                    <th className="px-2.5 py-1.5">Status</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-borderSubtle/60 bg-surface/50">
+                  {att.reranker_candidates.map((cand) => (
+                    <tr key={`${att.attempt}-${cand.parent_id}`}>
+                      <td className="px-2.5 py-1.5 text-textPrimary" title={cand.breadcrumb}>
+                        {cand.doc_id}
+                      </td>
+                      <td className="px-2.5 py-1.5 text-textSecondary">p.{cand.page}</td>
+                      <td className="px-2.5 py-1.5">
+                        <div className="flex items-center gap-2">
+                          <div className="h-1.5 w-20 overflow-hidden rounded-full bg-canvas">
+                            <div
+                              className={`h-full rounded-full ${
+                                cand.used ? "bg-sovereign" : "bg-slate-600"
+                              }`}
+                              style={{ width: `${Math.min(100, Math.max(2, cand.score * 100))}%` }}
+                            />
+                          </div>
+                          <span className={cand.used ? "text-sovereign" : "text-textSecondary"}>
+                            {cand.score.toFixed(4)}
+                          </span>
+                        </div>
+                      </td>
+                      <td className="px-2.5 py-1.5">
+                        {cand.used ? (
+                          <span className="rounded bg-sovereign/20 px-1.5 py-0.5 text-[10px] font-semibold text-sovereign">
+                            USED
+                          </span>
+                        ) : (
+                          <span className="text-[10px] text-textSecondary">filtered</span>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+export function StudioApp() {
+  const [activeTab, setActiveTab] = useState<StudioTab>("playground");
+  const [inferenceMode, setInferenceMode] = useState<InferenceMode>("LOCAL_ONPREM");
+
+  // Optional lightweight PIN gate (instant access when STUDIO_DEV_PIN is empty)
+  const [pinRequired, setPinRequired] = useState(false);
+  const [pinAuthorized, setPinAuthorized] = useState(true);
+  const [pinInput, setPinInput] = useState("");
+  const [pinError, setPinError] = useState<string | null>(null);
+
+  // Shared collections & evidence drawer
+  const [collections, setCollections] = useState<CollectionRead[]>([]);
+  const [selectedCitation, setSelectedCitation] = useState<CitationItem | null>(null);
+
+  // Tab 1: Playground & Trace Inspector
+  const [pgScope, setPgScope] = useState<string>("auto");
+  const [pgLangFilter, setPgLangFilter] = useState<"" | LanguageCode>("");
+  const [pgDocTypeFilter, setPgDocTypeFilter] = useState<"" | DocType>("");
+  const [pgPrompt, setPgPrompt] = useState(
+    "Apa prosedur tuntutan OT kalau kerja public holiday?",
+  );
+  const [pgStreaming, setPgStreaming] = useState(false);
+  const [pgAnswer, setPgAnswer] = useState("");
+  const [pgCitations, setPgCitations] = useState<CitationItem[]>([]);
+  const [pgNodeEvents, setPgNodeEvents] = useState<NodeStatusEventPayload[]>([]);
+  const [pgDone, setPgDone] = useState<DoneEventPayload | null>(null);
+  const [pgRawLog, setPgRawLog] = useState<SSEEvent[]>([]);
+  const [showRawSse, setShowRawSse] = useState(false);
+  const [traces, setTraces] = useState<ExecutionTraceRead[]>([]);
+  const [selectedTrace, setSelectedTrace] = useState<ExecutionTraceRead | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+
+  // Tab 2: Knowledge Base & Chunks
+  const [kbCollectionId, setKbCollectionId] = useState<string>("");
+  const [kbDocuments, setKbDocuments] = useState<DocumentRead[]>([]);
+  const [kbChunks, setKbChunks] = useState<DocumentChunksResponse | null>(null);
+  const [loadingChunks, setLoadingChunks] = useState(false);
+  const [isSeeding, setIsSeeding] = useState(false);
+  const [showCreateCol, setShowCreateCol] = useState(false);
+  const [newColName, setNewColName] = useState("");
+  const [newColDesc, setNewColDesc] = useState("");
+
+  // Tab 3: Eval & Calibration Hub
+  const [evalReports, setEvalReports] = useState<EvalReportPayload[]>([]);
+  const [selectedReportIdx, setSelectedReportIdx] = useState(0);
+  const [feedbackItems, setFeedbackItems] = useState<FeedbackExportItem[]>([]);
+
+  // Tab 4: Runtime Health
+  const [health, setHealth] = useState<StudioHealthResponse | null>(null);
+  const [loadingHealth, setLoadingHealth] = useState(false);
+
+  const loadBootstrap = useCallback(async () => {
+    const [pinRes, colsRes, tracesRes, reportsRes, fbRes, healthRes] = await Promise.allSettled([
+      verifyStudioPin(""),
+      fetchCollections(),
+      fetchStudioTraces(undefined, 30),
+      fetchStudioEvalReports(),
+      fetchStudioFeedback(100),
+      fetchStudioHealth(),
+    ]);
+
+    if (pinRes.status === "fulfilled") {
+      setPinRequired(pinRes.value.pin_required);
+      setPinAuthorized(pinRes.value.authorized);
+    }
+    if (colsRes.status === "fulfilled") {
+      setCollections(colsRes.value);
+      if (colsRes.value.length > 0) {
+        setKbCollectionId((prev) =>
+          prev && colsRes.value.some((c) => c.id === prev) ? prev : colsRes.value[0].id,
+        );
+      }
+    }
+    if (tracesRes.status === "fulfilled") {
+      setTraces(tracesRes.value);
+    }
+    if (reportsRes.status === "fulfilled") {
+      setEvalReports(reportsRes.value.reports);
+    }
+    if (fbRes.status === "fulfilled") {
+      setFeedbackItems(fbRes.value);
+    }
+    if (healthRes.status === "fulfilled") {
+      setHealth(healthRes.value);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadBootstrap();
+  }, [loadBootstrap]);
+
+  const refreshKbDocs = useCallback(async (colId: string) => {
+    if (!colId) {
+      setKbDocuments([]);
+      return;
+    }
+    try {
+      const docs = await fetchCollectionDocuments(colId);
+      setKbDocuments(docs);
+    } catch {
+      setKbDocuments([]);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshKbDocs(kbCollectionId);
+  }, [kbCollectionId, refreshKbDocs]);
+
+  const handlePinSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPinError(null);
+    const res = await verifyStudioPin(pinInput);
+    if (res.authorized) {
+      setPinAuthorized(true);
+    } else {
+      setPinError("Invalid Studio Dev PIN.");
+    }
+  };
+
+  const handleRunPlayground = async () => {
+    if (!pgPrompt.trim() || pgStreaming) return;
+    setSelectedTrace(null);
+    setPgStreaming(true);
+    setPgAnswer("");
+    setPgCitations([]);
+    setPgNodeEvents([]);
+    setPgDone(null);
+    setPgRawLog([]);
+
+    const controller = new AbortController();
+    abortRef.current = controller;
+
+    try {
+      await streamChatEvents({
+        payload: {
+          collection_id: pgScope,
+          question: pgPrompt.trim(),
+          inference_mode: inferenceMode,
+          language_filter: pgLangFilter || null,
+          doc_type_filter: pgDocTypeFilter || null,
+        },
+        signal: controller.signal,
+        onEvent: (event) => {
+          setPgRawLog((prev) => [...prev, event]);
+          if (event.type === "node_status") {
+            setPgNodeEvents((prev) => [...prev, event.payload]);
+          } else if (event.type === "token") {
+            setPgAnswer((prev) => prev + event.payload.delta);
+          } else if (event.type === "citations") {
+            setPgCitations(event.payload.sources);
+          } else if (event.type === "done") {
+            setPgDone(event.payload);
+            void fetchStudioTraces(undefined, 30).then(setTraces).catch(() => {});
+          }
+        },
+      });
+    } finally {
+      setPgStreaming(false);
+    }
+  };
+
+  const handleInspectChunks = async (docId: string) => {
+    setLoadingChunks(true);
+    try {
+      const data = await fetchDocumentChunks(docId);
+      setKbChunks(data);
+    } finally {
+      setLoadingChunks(false);
+    }
+  };
+
+  const handleDeleteDocument = async (doc: DocumentRead) => {
+    await deleteDocument(doc.collection_id, doc.doc_id);
+    setKbDocuments((prev) => prev.filter((d) => d.doc_id !== doc.doc_id));
+    if (kbChunks?.document.doc_id === doc.doc_id) {
+      setKbChunks(null);
+    }
+    void fetchCollections().then(setCollections).catch(() => {});
+  };
+
+  const handleCreateCollection = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = newColName.trim();
+    if (trimmed.length < 2) return;
+    const slug = trimmed
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "_")
+      .replace(/^_+|_+$/g, "")
+      .slice(0, 60);
+    if (slug.length < 2) return;
+    const created = await createCollection({
+      id: slug,
+      name: trimmed,
+      description: newColDesc.trim(),
+    });
+    setCollections((prev) => [...prev, created]);
+    setKbCollectionId(created.id);
+    setNewColName("");
+    setNewColDesc("");
+    setShowCreateCol(false);
+  };
+
+  const handleSeed = async () => {
+    setIsSeeding(true);
+    try {
+      await seedCollections();
+      await loadBootstrap();
+    } finally {
+      setIsSeeding(false);
+    }
+  };
+
+  const handleExportFeedbackJsonl = () => {
+    const lines = feedbackItems.map((item, idx) =>
+      JSON.stringify({
+        id: `fb_${idx + 1}_${item.feedback_id}`,
+        collection: item.collection_id,
+        language: "mixed",
+        query_type: "factual",
+        question: item.question,
+        ground_truth_answer: item.answer,
+        expected_citations: item.citations.map((c) => ({ doc_id: c.doc_id, page: c.page })),
+        ground_truth_contexts: item.citations.map((c) => c.snippet),
+        feedback_rating: item.rating,
+        feedback_comment: item.comment,
+      }),
+    );
+    downloadTextFile("feedback_calibration_export.jsonl", lines.join("\n") + "\n");
+  };
+
+  const refreshHealth = async () => {
+    setLoadingHealth(true);
+    try {
+      const h = await fetchStudioHealth();
+      setHealth(h);
+    } finally {
+      setLoadingHealth(false);
+    }
+  };
+
+  if (pinRequired && !pinAuthorized) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-canvas p-4 text-textPrimary">
+        <form
+          onSubmit={(e) => void handlePinSubmit(e)}
+          className="w-full max-w-sm space-y-4 rounded-2xl border border-borderSubtle bg-surface p-6 shadow-2xl"
+        >
+          <div className="flex items-center gap-2">
+            <Lock className="h-5 w-5 text-sovereign" aria-hidden="true" />
+            <h1 className="text-base font-semibold">Developer Studio PIN</h1>
+          </div>
+          <p className="text-xs text-textSecondary">
+            Enter the local `STUDIO_DEV_PIN` configured in `.env` to unlock glass-box developer
+            controls.
+          </p>
+          <input
+            type="password"
+            value={pinInput}
+            onChange={(e) => setPinInput(e.target.value)}
+            placeholder="Enter Studio PIN"
+            className="w-full rounded-lg border border-borderSubtle bg-canvas px-3 py-2 font-mono text-sm text-textPrimary focus:border-sovereign focus:outline-none"
+          />
+          {pinError && <p className="text-xs text-danger">{pinError}</p>}
+          <div className="flex items-center justify-between">
+            <Link href="/chat" className="text-xs text-textSecondary hover:text-textPrimary">
+              &lt;- Back to Chat
+            </Link>
+            <button
+              type="submit"
+              className="rounded-lg bg-sovereign px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-emerald-400"
+            >
+              Unlock Studio
+            </button>
+          </div>
+        </form>
+      </div>
+    );
+  }
+
+  const activeReport: EvalReportPayload | null = evalReports[selectedReportIdx] ?? null;
+  const activeAttempts: AttemptTraceRecord[] = selectedTrace
+    ? selectedTrace.attempts
+    : pgDone?.attempts ?? [];
+
+  return (
+    <div className="flex h-screen flex-col overflow-hidden bg-canvas text-textPrimary">
+      {/* Studio Top Bar */}
+      <header className="flex h-14 shrink-0 items-center justify-between gap-3 border-b border-borderSubtle bg-surface px-4">
+        <div className="flex items-center gap-3">
+          <Link
+            href="/chat"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-borderSubtle bg-canvas px-2.5 py-1.5 text-xs font-medium text-textSecondary transition hover:border-sovereign/50 hover:text-textPrimary"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Back to Chat</span>
+          </Link>
+          <div className="flex items-center gap-2">
+            <Terminal className="h-4 w-4 text-sovereign" aria-hidden="true" />
+            <span className="font-mono text-sm font-semibold">Developer Studio</span>
+            <span className="hidden rounded bg-sovereign/15 px-1.5 py-0.5 font-mono text-[10px] text-sovereign sm:inline">
+              v3.1 Glass-Box
+            </span>
+          </div>
+        </div>
+
+        <InferenceModeSwitch
+          mode={inferenceMode}
+          onChange={setInferenceMode}
+          disabled={pgStreaming}
+        />
+      </header>
+
+      {/* 4 Crisp Studio Tabs */}
+      <nav
+        aria-label="Developer Studio tabs"
+        className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-borderSubtle bg-surface/60 px-4 py-2"
+      >
+        {(
+          [
+            { id: "playground", label: "Live Playground & Trace Inspector", icon: Terminal },
+            { id: "kb", label: "Knowledge Base & Chunks", icon: Database },
+            { id: "eval", label: "Eval & Calibration Hub", icon: BarChart3 },
+            { id: "health", label: "Runtime Health", icon: Activity },
+          ] as const
+        ).map((tab) => {
+          const Icon = tab.icon;
+          const active = activeTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              onClick={() => setActiveTab(tab.id)}
+              className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition ${
+                active
+                  ? "bg-elevated text-textPrimary ring-1 ring-sovereign/50"
+                  : "text-textSecondary hover:bg-elevated/50 hover:text-textPrimary"
+              }`}
+            >
+              <Icon className={`h-3.5 w-3.5 ${active ? "text-sovereign" : ""}`} aria-hidden="true" />
+              <span>{tab.label}</span>
+            </button>
+          );
+        })}
+      </nav>
+
+      {/* Main Content + Auto-Hidden Evidence Drawer */}
+      <div className="flex min-h-0 flex-1 overflow-hidden">
+        <div className="min-w-0 flex-1 overflow-y-auto p-5">
+          {/* ==================== TAB 1: PLAYGROUND & TRACE INSPECTOR ==================== */}
+          {activeTab === "playground" && (
+            <div className="mx-auto grid max-w-7xl gap-5 lg:grid-cols-12">
+              <div className="space-y-4 lg:col-span-8">
+                {/* Query & Filter Bar */}
+                <div className="rounded-xl border border-borderSubtle bg-surface p-4 space-y-3">
+                  <div className="grid gap-2.5 sm:grid-cols-3">
+                    <div>
+                      <label className="mb-1 block font-mono text-[10px] uppercase text-textSecondary">
+                        Collection Scope
+                      </label>
+                      <select
+                        aria-label="Playground collection"
+                        value={pgScope}
+                        onChange={(e) => setPgScope(e.target.value)}
+                        className="w-full rounded-lg border border-borderSubtle bg-canvas px-2.5 py-1.5 text-xs text-textPrimary"
+                      >
+                        <option value="auto">auto (Auto-Route)</option>
+                        {collections.map((c) => (
+                          <option key={c.id} value={c.id}>
+                            {c.id}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="mb-1 block font-mono text-[10px] uppercase text-textSecondary">
+                        language_filter
+                      </label>
+                      <select
+                        aria-label="Language filter"
+                        value={pgLangFilter}
+                        onChange={(e) => setPgLangFilter(e.target.value as "" | LanguageCode)}
+                        className="w-full rounded-lg border border-borderSubtle bg-canvas px-2.5 py-1.5 text-xs text-textPrimary"
+                      >
+                        <option value="">Any</option>
+                        <option value="en">en</option>
+                        <option value="ms">ms</option>
+                        <option value="mixed">mixed</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="mb-1 block font-mono text-[10px] uppercase text-textSecondary">
+                        doc_type_filter
+                      </label>
+                      <select
+                        aria-label="Document type filter"
+                        value={pgDocTypeFilter}
+                        onChange={(e) => setPgDocTypeFilter(e.target.value as "" | DocType)}
+                        className="w-full rounded-lg border border-borderSubtle bg-canvas px-2.5 py-1.5 text-xs text-textPrimary"
+                      >
+                        <option value="">Any</option>
+                        <option value="pdf">pdf</option>
+                        <option value="md">md</option>
+                        <option value="txt">txt</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="flex gap-2">
+                    <textarea
+                      rows={2}
+                      value={pgPrompt}
+                      onChange={(e) => setPgPrompt(e.target.value)}
+                      placeholder="Enter evaluation or debugging query..."
+                      className="flex-1 resize-none rounded-lg border border-borderSubtle bg-canvas px-3 py-2 text-xs text-textPrimary focus:border-sovereign focus:outline-none"
+                    />
+                    {pgStreaming ? (
+                      <button
+                        type="button"
+                        onClick={() => abortRef.current?.abort()}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-danger px-4 text-xs font-semibold text-white"
+                      >
+                        <Square className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
+                        Stop
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => void handleRunPlayground()}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-sovereign px-4 text-xs font-semibold text-slate-950 hover:bg-emerald-400"
+                      >
+                        <Play className="h-3.5 w-3.5" aria-hidden="true" />
+                        Run Trace
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* Telemetry KPI Strip */}
+                {(pgDone || selectedTrace) && (
+                  <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-5">
+                    {[
+                      {
+                        label: "TTFT",
+                        value: `${selectedTrace ? selectedTrace.ttft_ms : pgDone?.ttft_ms ?? 0}ms`,
+                      },
+                      {
+                        label: "Total Latency",
+                        value: `${(
+                          (selectedTrace
+                            ? selectedTrace.total_latency_ms
+                            : pgDone?.total_latency_ms ?? 0) / 1000
+                        ).toFixed(2)}s`,
+                      },
+                      {
+                        label: "Prompt / Out Tok",
+                        value: `${
+                          selectedTrace ? selectedTrace.prompt_tokens : pgDone?.prompt_tokens ?? 0
+                        } / ${
+                          selectedTrace
+                            ? selectedTrace.completion_tokens
+                            : pgDone?.completion_tokens ?? 0
+                        }`,
+                      },
+                      {
+                        label: "Cache Hit Tok",
+                        value: `${
+                          selectedTrace
+                            ? selectedTrace.cache_hit_tokens
+                            : pgDone?.cache_hit_tokens ?? 0
+                        }`,
+                      },
+                      {
+                        label: "Routed Scope",
+                        value:
+                          selectedTrace?.collection_id ||
+                          pgDone?.routed_collection_id ||
+                          pgScope,
+                      },
+                    ].map((kpi) => (
+                      <div
+                        key={kpi.label}
+                        className="rounded-lg border border-borderSubtle bg-surface p-2.5"
+                      >
+                        <p className="font-mono text-[10px] uppercase text-textSecondary">
+                          {kpi.label}
+                        </p>
+                        <p className="mt-0.5 truncate font-mono text-xs font-semibold text-sovereign">
+                          {kpi.value}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {/* Non-Overwriting Attempt Waterfall */}
+                <div className="rounded-xl border border-borderSubtle bg-surface p-4 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <h2 className="font-mono text-xs font-semibold uppercase tracking-wider text-textSecondary">
+                      {selectedTrace
+                        ? `Persisted Trace: ${selectedTrace.trace_id}`
+                        : "Attempt 0 -> 1 -> 2 Execution Waterfall"}
+                    </h2>
+                    {selectedTrace && (
+                      <button
+                        type="button"
+                        onClick={() => setSelectedTrace(null)}
+                        className="font-mono text-[11px] text-sovereign hover:underline"
+                      >
+                        Back to Live Run
+                      </button>
+                    )}
+                  </div>
+                  <AttemptWaterfallPanel
+                    attempts={activeAttempts}
+                    nodeEvents={selectedTrace ? undefined : pgNodeEvents}
+                  />
+                </div>
+
+                {/* Live Answer + Exact Citations */}
+                {!selectedTrace && (pgAnswer || pgStreaming) && (
+                  <div className="rounded-xl border border-borderSubtle bg-surface p-4 space-y-3">
+                    <h3 className="font-mono text-xs font-semibold uppercase tracking-wider text-textSecondary">
+                      Grounded Response ({pgCitations.length} Citations)
+                    </h3>
+                    <MarkdownAnswer
+                      content={pgAnswer}
+                      citations={pgCitations}
+                      onSelectCitation={setSelectedCitation}
+                      friendlyCitations={false}
+                    />
+                  </div>
+                )}
+
+                {/* Expandable Raw SSE Log */}
+                {pgRawLog.length > 0 && !selectedTrace && (
+                  <div className="rounded-xl border border-borderSubtle bg-surface">
+                    <button
+                      type="button"
+                      onClick={() => setShowRawSse((v) => !v)}
+                      className="flex w-full items-center justify-between px-4 py-2.5 font-mono text-xs text-textSecondary hover:text-textPrimary"
+                    >
+                      <span>Raw SSE JSON Log ({pgRawLog.length} frames)</span>
+                      {showRawSse ? (
+                        <ChevronDown className="h-4 w-4" aria-hidden="true" />
+                      ) : (
+                        <ChevronRight className="h-4 w-4" aria-hidden="true" />
+                      )}
+                    </button>
+                    {showRawSse && (
+                      <pre className="max-h-72 overflow-auto border-t border-borderSubtle bg-canvas p-3 font-mono text-[11px] text-emerald-200">
+                        {JSON.stringify(pgRawLog, null, 2)}
+                      </pre>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* Right Column: Persisted Trace History */}
+              <div className="rounded-xl border border-borderSubtle bg-surface p-4 lg:col-span-4">
+                <div className="mb-3 flex items-center justify-between">
+                  <h2 className="font-mono text-xs font-semibold uppercase tracking-wider text-textSecondary">
+                    Recent Persisted Traces ({traces.length})
+                  </h2>
+                  <button
+                    type="button"
+                    onClick={() => void fetchStudioTraces(undefined, 30).then(setTraces)}
+                    className="rounded p-1 text-textSecondary hover:bg-elevated hover:text-textPrimary"
+                    aria-label="Refresh traces"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
+                </div>
+                <div className="max-h-[600px] space-y-2 overflow-y-auto pr-1">
+                  {traces.length === 0 ? (
+                    <p className="py-6 text-center text-xs text-textSecondary">
+                      No persisted traces yet.
+                    </p>
+                  ) : (
+                    traces.map((tr) => (
+                      <button
+                        key={tr.trace_id}
+                        type="button"
+                        onClick={() => setSelectedTrace(tr)}
+                        className={`w-full rounded-lg border p-2.5 text-left transition ${
+                          selectedTrace?.trace_id === tr.trace_id
+                            ? "border-sovereign bg-elevated"
+                            : "border-borderSubtle bg-canvas/60 hover:border-slate-500"
+                        }`}
+                      >
+                        <p className="line-clamp-2 text-xs font-medium text-textPrimary">
+                          {tr.question}
+                        </p>
+                        <div className="mt-1.5 flex flex-wrap items-center gap-2 font-mono text-[10px] text-textSecondary">
+                          <span className="text-sovereign">{tr.inference_mode}</span>
+                          <span>{(tr.total_latency_ms / 1000).toFixed(2)}s</span>
+                          <span>{tr.citation_count} cites</span>
+                          <span>{tr.attempts.length} att</span>
+                        </div>
+                      </button>
+                    ))
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* ==================== TAB 2: KNOWLEDGE BASE & CHUNKS ==================== */}
+          {activeTab === "kb" && (
+            <div className="mx-auto grid max-w-7xl gap-5 lg:grid-cols-12">
+              <div className="space-y-4 lg:col-span-5">
+                <div className="rounded-xl border border-borderSubtle bg-surface p-4 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <h2 className="font-mono text-xs font-semibold uppercase tracking-wider text-textSecondary">
+                      Collections & Upload
+                    </h2>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setShowCreateCol((v) => !v)}
+                        className="inline-flex items-center gap-1 rounded border border-borderSubtle bg-canvas px-2 py-1 text-[11px] text-textSecondary hover:text-textPrimary"
+                      >
+                        <FolderPlus className="h-3.5 w-3.5" aria-hidden="true" />
+                        New
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isSeeding}
+                        onClick={() => void handleSeed()}
+                        className="inline-flex items-center gap-1 rounded border border-sovereign/40 bg-sovereign/10 px-2 py-1 text-[11px] text-sovereign hover:bg-sovereign/20"
+                      >
+                        <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                        {isSeeding ? "Seeding..." : "Seed Demos"}
+                      </button>
+                    </div>
+                  </div>
+
+                  {showCreateCol && (
+                    <form
+                      onSubmit={(e) => void handleCreateCollection(e)}
+                      className="space-y-2 rounded-lg border border-borderSubtle bg-canvas p-3"
+                    >
+                      <input
+                        type="text"
+                        value={newColName}
+                        onChange={(e) => setNewColName(e.target.value)}
+                        placeholder="Collection Name"
+                        className="w-full rounded border border-borderSubtle bg-surface px-2.5 py-1.5 text-xs text-textPrimary"
+                      />
+                      <input
+                        type="text"
+                        value={newColDesc}
+                        onChange={(e) => setNewColDesc(e.target.value)}
+                        placeholder="Scope description"
+                        className="w-full rounded border border-borderSubtle bg-surface px-2.5 py-1.5 text-xs text-textPrimary"
+                      />
+                      <button
+                        type="submit"
+                        className="rounded bg-sovereign px-3 py-1 text-xs font-semibold text-slate-950"
+                      >
+                        Create Collection
+                      </button>
+                    </form>
+                  )}
+
+                  <select
+                    aria-label="Knowledge Base collection"
+                    value={kbCollectionId}
+                    onChange={(e) => {
+                      setKbCollectionId(e.target.value);
+                      setKbChunks(null);
+                    }}
+                    className="w-full rounded-lg border border-borderSubtle bg-canvas px-3 py-2 text-xs text-textPrimary"
+                  >
+                    {collections.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name} ({c.document_count} docs)
+                      </option>
+                    ))}
+                  </select>
+
+                  {kbCollectionId && (
+                    <DocumentUploader
+                      collectionId={kbCollectionId}
+                      onUploaded={(doc) => {
+                        setKbDocuments((prev) => [
+                          doc,
+                          ...prev.filter((d) => d.doc_id !== doc.doc_id),
+                        ]);
+                        void fetchCollections().then(setCollections);
+                      }}
+                      onStatusUpdated={(doc) => {
+                        setKbDocuments((prev) =>
+                          prev.map((d) => (d.doc_id === doc.doc_id ? doc : d)),
+                        );
+                      }}
+                    />
+                  )}
+                </div>
+
+                {/* Indexed Documents List with Inspect + Delete */}
+                <div className="rounded-xl border border-borderSubtle bg-surface p-4 space-y-2.5">
+                  <h3 className="font-mono text-xs font-semibold uppercase tracking-wider text-textSecondary">
+                    Documents ({kbDocuments.length})
+                  </h3>
+                  {kbDocuments.length === 0 ? (
+                    <p className="py-4 text-center text-xs text-textSecondary">
+                      No documents in this collection.
+                    </p>
+                  ) : (
+                    kbDocuments.map((doc) => (
+                      <div
+                        key={doc.doc_id}
+                        className={`flex items-center justify-between gap-2 rounded-lg border px-3 py-2.5 ${
+                          kbChunks?.document.doc_id === doc.doc_id
+                            ? "border-sovereign bg-elevated"
+                            : "border-borderSubtle bg-canvas/60"
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => void handleInspectChunks(doc.doc_id)}
+                          className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                        >
+                          <FileText
+                            className="h-4 w-4 shrink-0 text-sovereign"
+                            aria-hidden="true"
+                          />
+                          <div className="min-w-0">
+                            <p className="truncate text-xs font-medium text-textPrimary">
+                              {doc.filename}
+                            </p>
+                            <p className="font-mono text-[10px] text-textSecondary">
+                              {doc.status} · {doc.language.toUpperCase()} · {doc.page_count}p ·{" "}
+                              {doc.chunk_count} chunks
+                            </p>
+                          </div>
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={`Delete ${doc.filename}`}
+                          onClick={() => void handleDeleteDocument(doc)}
+                          className="rounded p-1.5 text-textSecondary hover:bg-danger/15 hover:text-danger"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        </button>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+
+              {/* Right Column: Live ParentChunk & ChildChunk + Breadcrumb Inspector */}
+              <div className="rounded-xl border border-borderSubtle bg-surface p-4 lg:col-span-7">
+                <h2 className="mb-3 font-mono text-xs font-semibold uppercase tracking-wider text-textSecondary">
+                  PyMuPDF4LLM ParentChunk &amp; ChildChunk Inspector
+                </h2>
+                {loadingChunks ? (
+                  <p className="py-10 text-center font-mono text-xs text-textSecondary">
+                    Loading hierarchical chunks...
+                  </p>
+                ) : !kbChunks ? (
+                  <p className="rounded-lg border border-dashed border-borderSubtle bg-canvas/50 py-12 text-center text-xs text-textSecondary">
+                    Click any READY document on the left to inspect its ParentChunk &amp;
+                    Breadcrumb-prefixed ChildChunk splits.
+                  </p>
+                ) : (
+                  <div className="space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-borderSubtle bg-canvas/70 px-3 py-2 font-mono text-xs">
+                      <span className="font-semibold text-textPrimary">
+                        {kbChunks.document.filename}
+                      </span>
+                      <span className="text-sovereign">
+                        {kbChunks.parent_count} Parents · {kbChunks.child_count} Children
+                      </span>
+                    </div>
+
+                    <div className="max-h-[580px] space-y-3 overflow-y-auto pr-1">
+                      {kbChunks.chunks.map((view) => (
+                        <div
+                          key={view.parent.parent_id}
+                          className="rounded-xl border border-borderSubtle bg-canvas/70 p-3.5 space-y-2.5"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="font-mono text-[11px] font-semibold text-sovereign">
+                              {view.parent.parent_id}
+                            </span>
+                            <span className="font-mono text-[10px] text-textSecondary">
+                              Page {view.parent.page_number} · {view.parent.token_count} tok
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-1.5 text-[11px] text-teal-300">
+                            <Layers className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                            <span>{view.parent.breadcrumb}</span>
+                          </div>
+                          <pre className="whitespace-pre-wrap rounded-lg bg-surface p-2.5 text-xs leading-relaxed text-textPrimary">
+                            {view.parent.content}
+                          </pre>
+                          <div className="space-y-1.5 border-t border-borderSubtle/60 pt-2">
+                            <p className="font-mono text-[10px] uppercase text-textSecondary">
+                              ChildChunks Indexed in Qdrant ({view.children.length})
+                            </p>
+                            {view.children.map((ch) => (
+                              <div
+                                key={ch.child_id}
+                                className="rounded border border-borderSubtle/60 bg-elevated/50 p-2 font-mono text-[11px] text-textSecondary"
+                              >
+                                <span className="text-indigo-300">{ch.child_id}</span>
+                                <p className="mt-1 line-clamp-3 font-sans text-textPrimary">
+                                  {ch.content}
+                                </p>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* ==================== TAB 3: EVAL & CALIBRATION HUB ==================== */}
+          {activeTab === "eval" && (
+            <div className="mx-auto max-w-7xl space-y-5">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-sm font-semibold text-textPrimary">
+                    3-Judge Hybrid Evaluation &amp; Confidence Cascade Reports
+                  </h2>
+                  <p className="text-xs text-textSecondary">
+                    Comparing LocalNLIVerifier ($0 ONNX) vs TypeSafeJEVEvaluator (System-1) vs
+                    DeepSeekLLMJudge (System-2) vs ConfidenceCascadeEvaluator.
+                  </p>
+                </div>
+                {evalReports.length > 0 && (
+                  <select
+                    aria-label="Select evaluation report"
+                    value={selectedReportIdx}
+                    onChange={(e) => setSelectedReportIdx(Number(e.target.value))}
+                    className="rounded-lg border border-borderSubtle bg-surface px-3 py-1.5 font-mono text-xs text-textPrimary"
+                  >
+                    {evalReports.map((rep, idx) => (
+                      <option key={rep.report_file ?? idx} value={idx}>
+                        {rep.report_file ?? `Report ${idx + 1}`} ({rep.sample_count} samples)
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </div>
+
+              {!activeReport ? (
+                <div className="rounded-xl border border-dashed border-borderSubtle bg-surface/60 p-8 text-center">
+                  <p className="text-sm font-medium text-textPrimary">
+                    No benchmark JSON reports found in `eval/reports/` yet.
+                  </p>
+                  <p className="mt-1 font-mono text-xs text-textSecondary">
+                    Run `python -m eval_harness.runner --dataset datasets/golden_dataset.jsonl` to
+                    populate charts here automatically.
+                  </p>
+                </div>
+              ) : (
+                <>
+                  {/* High-Level Cascade & Agreement KPI Cards */}
+                  <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                    <div className="rounded-xl border border-borderSubtle bg-surface p-4">
+                      <p className="font-mono text-[10px] uppercase text-textSecondary">
+                        Samples x Runs
+                      </p>
+                      <p className="mt-1 font-mono text-xl font-bold text-textPrimary">
+                        {activeReport.sample_count} x {activeReport.runs_per_sample}
+                      </p>
+                    </div>
+                    <div className="rounded-xl border border-borderSubtle bg-surface p-4">
+                      <p className="font-mono text-[10px] uppercase text-textSecondary">
+                        Inter-Judge Cohen&apos;s Kappa
+                      </p>
+                      <p className="mt-1 font-mono text-xl font-bold text-sovereign">
+                        {activeReport.cohens_kappa !== null
+                          ? activeReport.cohens_kappa.toFixed(4)
+                          : "N/A"}
+                      </p>
+                    </div>
+                    <div className="rounded-xl border border-borderSubtle bg-surface p-4">
+                      <p className="font-mono text-[10px] uppercase text-textSecondary">
+                        Cascade Escalation Rate
+                      </p>
+                      <p className="mt-1 font-mono text-xl font-bold text-indigo-300">
+                        {activeReport.cascade_stats
+                          ? `${(activeReport.cascade_stats.escalation_rate * 100).toFixed(1)}%`
+                          : "N/A"}
+                      </p>
+                    </div>
+                    <div className="rounded-xl border border-borderSubtle bg-surface p-4">
+                      <p className="font-mono text-[10px] uppercase text-textSecondary">
+                        Cascade Cost Savings
+                      </p>
+                      <p className="mt-1 font-mono text-xl font-bold text-sovereign">
+                        {activeReport.cascade_stats
+                          ? `${activeReport.cascade_stats.cost_savings_pct.toFixed(1)}%`
+                          : "N/A"}
+                      </p>
+                    </div>
+                  </div>
+
+                  {/* Side-by-Side Judge Comparison Table */}
+                  <div className="overflow-x-auto rounded-xl border border-borderSubtle bg-surface">
+                    <table className="min-w-full divide-y divide-borderSubtle text-left text-xs">
+                      <thead className="bg-elevated/80 font-mono text-[10px] uppercase text-textSecondary">
+                        <tr>
+                          <th className="px-3.5 py-2.5">Judge</th>
+                          <th className="px-3.5 py-2.5">Pass Rate</th>
+                          <th className="px-3.5 py-2.5">Faithfulness</th>
+                          <th className="px-3.5 py-2.5">Relevancy</th>
+                          <th className="px-3.5 py-2.5">Context</th>
+                          <th className="px-3.5 py-2.5">P50 Latency</th>
+                          <th className="px-3.5 py-2.5">Cost ($)</th>
+                          <th className="px-3.5 py-2.5">StdDev (sigma)</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-borderSubtle/70 font-mono">
+                        {activeReport.judge_summaries.map((s) => (
+                          <tr key={s.judge_name} className="hover:bg-elevated/40">
+                            <td className="px-3.5 py-2.5 font-semibold text-textPrimary">
+                              {s.judge_name}
+                            </td>
+                            <td className="px-3.5 py-2.5 text-sovereign">
+                              {(s.pass_rate * 100).toFixed(1)}%
+                            </td>
+                            <td className="px-3.5 py-2.5">{s.mean_faithfulness.toFixed(3)}</td>
+                            <td className="px-3.5 py-2.5">{s.mean_answer_relevancy.toFixed(3)}</td>
+                            <td className="px-3.5 py-2.5">
+                              {(s.mean_context_precision ?? s.mean_context_recall).toFixed(3)}
+                            </td>
+                            <td className="px-3.5 py-2.5">{s.p50_latency_ms.toFixed(1)}ms</td>
+                            <td className="px-3.5 py-2.5">${s.total_cost_usd.toFixed(6)}</td>
+                            <td className="px-3.5 py-2.5">{s.mean_score_stddev.toFixed(5)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </>
+              )}
+
+              {/* User Feedback Turns Ready for Golden Dataset Export */}
+              <div className="rounded-xl border border-borderSubtle bg-surface p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="font-mono text-xs font-semibold uppercase tracking-wider text-textSecondary">
+                      User Feedback Calibration Queue ({feedbackItems.length})
+                    </h3>
+                    <p className="text-xs text-textSecondary">
+                      Rated turns collected from /chat ready to append to `golden_dataset.jsonl`.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={feedbackItems.length === 0}
+                    onClick={handleExportFeedbackJsonl}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-sovereign px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-40"
+                  >
+                    <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                    Export golden_dataset.jsonl
+                  </button>
+                </div>
+
+                {feedbackItems.length === 0 ? (
+                  <p className="py-4 text-center text-xs text-textSecondary">
+                    No 👍/👎 feedback recorded yet. Rate answers in /chat to collect calibration
+                    samples.
+                  </p>
+                ) : (
+                  <div className="space-y-2">
+                    {feedbackItems.map((fb) => (
+                      <div
+                        key={fb.feedback_id}
+                        className="flex items-start justify-between gap-3 rounded-lg border border-borderSubtle bg-canvas/60 p-3 text-xs"
+                      >
+                        <div className="min-w-0 space-y-1">
+                          <p className="font-medium text-textPrimary">{fb.question}</p>
+                          <p className="line-clamp-2 text-textSecondary">{fb.answer}</p>
+                        </div>
+                        <span
+                          className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 font-mono text-[10px] font-semibold ${
+                            fb.rating === "up"
+                              ? "bg-sovereign/20 text-sovereign"
+                              : "bg-danger/20 text-danger"
+                          }`}
+                        >
+                          {fb.rating === "up" ? (
+                            <ThumbsUp className="h-3 w-3" aria-hidden="true" />
+                          ) : (
+                            <ThumbsDown className="h-3 w-3" aria-hidden="true" />
+                          )}
+                          {fb.rating.toUpperCase()}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* ==================== TAB 4: RUNTIME HEALTH ==================== */}
+          {activeTab === "health" && (
+            <div className="mx-auto max-w-5xl space-y-5">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <Shield className="h-5 w-5 text-sovereign" aria-hidden="true" />
+                  <h2 className="text-sm font-semibold text-textPrimary">
+                    Sovereign Runtime Health &amp; Provider Configuration
+                  </h2>
+                </div>
+                <button
+                  type="button"
+                  disabled={loadingHealth}
+                  onClick={() => void refreshHealth()}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-borderSubtle bg-surface px-3 py-1.5 text-xs text-textSecondary hover:text-textPrimary"
+                >
+                  <RefreshCw
+                    className={`h-3.5 w-3.5 ${loadingHealth ? "animate-spin" : ""}`}
+                    aria-hidden="true"
+                  />
+                  Refresh
+                </button>
+              </div>
+
+              {health && (
+                <>
+                  <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+                    {Object.entries(health.checks).map(([service, state]) => {
+                      const ok = state === "ok" || state === "configured";
+                      return (
+                        <div
+                          key={service}
+                          className="rounded-xl border border-borderSubtle bg-surface p-4"
+                        >
+                          <div className="flex items-center justify-between">
+                            <span className="font-mono text-[11px] uppercase text-textSecondary">
+                              {service}
+                            </span>
+                            {ok ? (
+                              <CheckCircle2
+                                className="h-4 w-4 text-sovereign"
+                                aria-hidden="true"
+                              />
+                            ) : (
+                              <XCircle className="h-4 w-4 text-warning" aria-hidden="true" />
+                            )}
+                          </div>
+                          <p
+                            className={`mt-2 font-mono text-xs font-semibold ${
+                              ok ? "text-sovereign" : "text-warning"
+                            }`}
+                          >
+                            {state}
+                          </p>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  <div className="rounded-xl border border-borderSubtle bg-surface p-4">
+                    <h3 className="mb-3 font-mono text-xs font-semibold uppercase tracking-wider text-textSecondary">
+                      Active Runtime Parameters (v{health.app_version})
+                    </h3>
+                    <dl className="grid gap-3 font-mono text-xs sm:grid-cols-2">
+                      {Object.entries(health.runtime).map(([k, v]) => (
+                        <div
+                          key={k}
+                          className="flex items-center justify-between gap-2 rounded-lg border border-borderSubtle/60 bg-canvas/60 px-3 py-2"
+                        >
+                          <dt className="text-textSecondary">{k}</dt>
+                          <dd className="truncate text-right text-textPrimary">{String(v)}</dd>
+                        </div>
+                      ))}
+                    </dl>
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Auto-Hidden Evidence Drawer (Technical IDs shown in /studio) */}
+        <AutoHideEvidenceDrawer
+          citation={selectedCitation}
+          onClose={() => setSelectedCitation(null)}
+          showTechnicalIds={true}
+        />
+      </div>
+    </div>
+  );
+}

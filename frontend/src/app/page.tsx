@@ -1,5 +1,5 @@
-import { SovereignWorkspace } from "@/components/SovereignWorkspace";
+import { ChatApp } from "@/components/ChatApp";
 
 export default function HomePage() {
-  return <SovereignWorkspace />;
+  return <ChatApp />;
 }

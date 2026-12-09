@@ -30,7 +30,7 @@ The canonical inline citation token `[doc_id:pX]` (e.g., `[hr_policy_my:p4]`) em
 ### `InferenceMode`
 The runtime sovereignty toggle (`LOCAL_ONPREM` vs. `CLOUD_API`) selecting which `LLMProvider` and `EmbeddingProvider` adapters handle a request:
 - `LOCAL_ONPREM`: 100% air-gapped self-hosted execution via Ollama / llama.cpp (`hf.co/empero-ai/Qwen3.8-4B-Distill-GGUF:Q4_K_M` default or `Qwen3.8-9B-Distill-GGUF:Q4_K_M` option via `LOCAL_LLM_MODEL`) + FastEmbed (`BAAI/bge-m3` / `Qdrant/bm25`) + ONNX Cross-Encoder.
-- `CLOUD_API`: Cost-optimized DeepSeek API (`deepseek-chat` / `deepseek-reasoner`) arranged for **Prefix Context Caching**.
+- `CLOUD_API`: Cost-optimized DeepSeek API (`deepseek-flash` / `DeepSeek-V4.1-Flash-1017`) arranged for **Prefix Context Caching**.
 
 ### `GracefulRefusal`
 A deterministic, polite refusal response emitted in the user's detected language (`ms` or `en`) with `citations: []` whenever the LangGraph `RelevanceGrader` exhausts `max_retries=2` without finding sufficient grounded evidence. Prevents hallucination and replaces `v3` prototype's external web search fallback (Tavily).

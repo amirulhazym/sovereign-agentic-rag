@@ -28,6 +28,8 @@ class StreamChunk(BaseModel):
     delta: str = ""
     is_final: bool = False
     cache_hit_tokens: int = 0
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
 
 
 class LLMProvider(Protocol):
@@ -48,7 +50,7 @@ class LLMProvider(Protocol):
 
 
 def extract_json_object(raw_text: str) -> dict[str, Any]:
-    """Parse JSON from model output, tolerating markdown code fences."""
+    """Parse JSON from model output, tolerating markdown fences and truncated tail strings."""
     cleaned = raw_text.strip()
     fence_match = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", cleaned, flags=re.DOTALL)
     if fence_match:
@@ -57,7 +59,31 @@ def extract_json_object(raw_text: str) -> dict[str, Any]:
         brace_match = re.search(r"\{.*\}", cleaned, flags=re.DOTALL)
         if brace_match:
             cleaned = brace_match.group(0)
-    return dict(json.loads(cleaned))
+        elif "{" in cleaned:
+            cleaned = cleaned[cleaned.find("{") :]
+    try:
+        return dict(json.loads(cleaned))
+    except json.JSONDecodeError:
+        # Recover structured control payloads if a small local model hits token budget mid-string
+        recovered: dict[str, Any] = {}
+        bool_match = re.search(r'"is_sufficient"\s*:\s*(true|false)', cleaned, flags=re.IGNORECASE)
+        if bool_match:
+            recovered["is_sufficient"] = bool_match.group(1).lower() == "true"
+            ids_match = re.search(r'"approved_parent_ids"\s*:\s*\[([^\]]*)\]', cleaned)
+            if ids_match:
+                recovered["approved_parent_ids"] = re.findall(r'"([^"]+)"', ids_match.group(1))
+            else:
+                recovered["approved_parent_ids"] = []
+            reason_match = re.search(r'"reason"\s*:\s*"([^"]*)', cleaned)
+            recovered["reason"] = reason_match.group(1).strip() if reason_match else ""
+            return recovered
+
+        queries_match = re.search(r'"queries"\s*:\s*\[([^\]]*)\]', cleaned)
+        if queries_match:
+            recovered["queries"] = re.findall(r'"([^"]+)"', queries_match.group(1))
+            recovered["reasoning"] = ""
+            return recovered
+        raise
 
 
 async def iter_openai_sse_events(response: httpx.Response) -> AsyncIterator[dict[str, Any]]:
@@ -80,10 +106,14 @@ class FakeLLMProvider:
         structured_responses: list[BaseModel] | None = None,
         stream_tokens: list[str] | None = None,
         cache_hit_tokens: int = 0,
+        prompt_tokens: int = 0,
+        completion_tokens: int = 0,
     ) -> None:
         self._structured_queue = list(structured_responses or [])
         self._stream_tokens = list(stream_tokens or ["Sample answer."])
         self._cache_hit_tokens = cache_hit_tokens
+        self._prompt_tokens = prompt_tokens
+        self._completion_tokens = completion_tokens
         self.calls: list[list[ChatMessage]] = []
 
     async def ping(self) -> bool:
@@ -111,4 +141,6 @@ class FakeLLMProvider:
             delta="",
             is_final=True,
             cache_hit_tokens=self._cache_hit_tokens,
+            prompt_tokens=self._prompt_tokens,
+            completion_tokens=self._completion_tokens,
         )

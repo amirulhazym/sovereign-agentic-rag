@@ -8,7 +8,7 @@ import asyncio
 import hashlib
 import re
 from collections.abc import Callable
-from math import sqrt
+from math import exp, sqrt
 from typing import Any, Protocol
 
 from pydantic import BaseModel, ConfigDict
@@ -145,6 +145,11 @@ class FastEmbedProvider:
         return await asyncio.to_thread(self._embed_sparse_sync, texts)
 
 
+def _sigmoid(logit: float) -> float:
+    clamped = max(-30.0, min(30.0, float(logit)))
+    return 1.0 / (1.0 + exp(-clamped))
+
+
 class ONNXRerankerProvider:
     """Lazy ONNX Cross-Encoder reranker scoring ParentChunk candidates."""
 
@@ -154,10 +159,14 @@ class ONNXRerankerProvider:
         model_name: str = "BAAI/bge-reranker-v2-m3",
         cache_dir: str | None = None,
         model_loader: Callable[[], Any] | None = None,
+        normalize_logits: bool | None = None,
     ) -> None:
         self._model_name = model_name
         self._cache_dir = cache_dir
         self._model_loader = model_loader or self._default_loader
+        self._normalize_logits = (
+            (model_loader is None) if normalize_logits is None else normalize_logits
+        )
         self._model: Any | None = None
 
     def _default_loader(self) -> Any:
@@ -169,7 +178,10 @@ class ONNXRerankerProvider:
     def _rerank_sync(self, query: str, docs: list[str]) -> list[float]:
         if self._model is None:
             self._model = self._model_loader()
-        return [float(s) for s in self._model.rerank(query, docs)]
+        raw_scores = [float(s) for s in self._model.rerank(query, docs)]
+        if self._normalize_logits:
+            return [round(_sigmoid(s), 4) for s in raw_scores]
+        return raw_scores
 
     async def rerank(
         self,
@@ -179,7 +191,10 @@ class ONNXRerankerProvider:
     ) -> list[ScoredParent]:
         if not parents:
             return []
-        docs = [parent.content for parent in parents]
+        docs = [
+            f"[{parent.breadcrumb}]\n{parent.content}" if parent.breadcrumb else parent.content
+            for parent in parents
+        ]
         scores = await asyncio.to_thread(self._rerank_sync, query, docs)
         paired = [
             ScoredParent(parent=parent, score=score)

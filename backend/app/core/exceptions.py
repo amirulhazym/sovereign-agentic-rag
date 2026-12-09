@@ -60,6 +60,28 @@ class DocumentNotFoundError(AppError):
         )
 
 
+class SessionNotFoundError(AppError):
+    """Raised when a chat session_id cannot be found."""
+
+    def __init__(self, session_id: str) -> None:
+        super().__init__(
+            code="SESSION_NOT_FOUND",
+            message=f"Session '{session_id}' does not exist.",
+            status_code=status.HTTP_404_NOT_FOUND,
+        )
+
+
+class MessageNotFoundError(AppError):
+    """Raised when a chat message_id cannot be found."""
+
+    def __init__(self, message_id: str) -> None:
+        super().__init__(
+            code="MESSAGE_NOT_FOUND",
+            message=f"Message '{message_id}' does not exist.",
+            status_code=status.HTTP_404_NOT_FOUND,
+        )
+
+
 class UnsupportedDocumentTypeError(AppError):
     """Raised when an uploaded file extension is outside (.pdf, .md, .txt)."""
 

@@ -25,7 +25,7 @@ class CloudDeepSeekLLMAdapter:
         *,
         client: httpx.AsyncClient,
         api_key: str,
-        model: str = "deepseek-chat",
+        model: str = "deepseek-flash",
     ) -> None:
         self._client = client
         self._api_key = api_key
@@ -87,6 +87,8 @@ class CloudDeepSeekLLMAdapter:
                 "DEEPSEEK_API_KEY is required for CLOUD_API mode.",
             )
         cache_hit_tokens = 0
+        prompt_tokens = 0
+        completion_tokens = 0
         try:
             async with self._client.stream(
                 "POST",
@@ -104,7 +106,17 @@ class CloudDeepSeekLLMAdapter:
                 async for event in iter_openai_sse_events(resp):
                     usage = event.get("usage")
                     if isinstance(usage, dict):
-                        cache_hit_tokens = int(usage.get("prompt_cache_hit_tokens", 0))
+                        prompt_tokens = int(usage.get("prompt_tokens", prompt_tokens) or 0)
+                        completion_tokens = int(
+                            usage.get("completion_tokens", completion_tokens) or 0
+                        )
+                        details = usage.get("prompt_tokens_details") or {}
+                        hit_val = (
+                            usage.get("prompt_cache_hit_tokens")
+                            or (details.get("cached_tokens") if isinstance(details, dict) else 0)
+                            or 0
+                        )
+                        cache_hit_tokens = int(hit_val)
                     choices = event.get("choices") or []
                     if not choices:
                         continue
@@ -117,4 +129,10 @@ class CloudDeepSeekLLMAdapter:
                 f"DeepSeek streaming failed: {exc}",
             ) from exc
 
-        yield StreamChunk(delta="", is_final=True, cache_hit_tokens=cache_hit_tokens)
+        yield StreamChunk(
+            delta="",
+            is_final=True,
+            cache_hit_tokens=cache_hit_tokens,
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+        )

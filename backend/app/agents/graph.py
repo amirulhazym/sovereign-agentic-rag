@@ -1,4 +1,4 @@
-"""Compiled bounded LangGraph StateGraph (max_retries=2) with async streaming runner."""
+"""Compiled bounded adaptive LangGraph StateGraph (max_retries=2) with async streaming."""
 
 import asyncio
 import contextlib
@@ -17,7 +17,7 @@ from app.repositories.sqlite_repo import SQLiteRepository
 
 
 class AgenticRAGWorkflow:
-    """Deep module compiling the 6-node LangGraph state machine and streaming its execution."""
+    """Deep module compiling the adaptive bounded LangGraph state machine and streaming it."""
 
     def __init__(
         self,
@@ -28,6 +28,8 @@ class AgenticRAGWorkflow:
         reranker_provider: RerankerProvider,
         llm_provider: LLMProvider,
         max_retries: int = 2,
+        reranker_tau_high: float = 0.65,
+        reranker_tau_low: float = 0.25,
     ) -> None:
         self._nodes = RAGAgentNodes(
             sqlite_repo=sqlite_repo,
@@ -36,6 +38,8 @@ class AgenticRAGWorkflow:
             reranker_provider=reranker_provider,
             llm_provider=llm_provider,
             max_retries=max_retries,
+            reranker_tau_high=reranker_tau_high,
+            reranker_tau_low=reranker_tau_low,
         )
         self._graph = self._build_compiled_graph()
 
@@ -55,7 +59,7 @@ class AgenticRAGWorkflow:
             self._nodes.route_after_router,
             {
                 "GroundedGenerator": "GroundedGenerator",
-                "QueryRewriter": "QueryRewriter",
+                "HybridRetriever": "HybridRetriever",
             },
         )
         workflow.add_edge("QueryRewriter", "HybridRetriever")
@@ -79,6 +83,7 @@ class AgenticRAGWorkflow:
         *,
         question: str,
         collection_id: str,
+        collection_name: str = "",
         collection_description: str = "",
         chat_history: list[ChatMessage] | None = None,
         inference_mode: Literal["LOCAL_ONPREM", "CLOUD_API"] = "LOCAL_ONPREM",
@@ -91,7 +96,12 @@ class AgenticRAGWorkflow:
         initial_state: RAGGraphState = {
             "question": question,
             "collection_id": collection_id,
+            "collection_name": collection_name or collection_id,
             "collection_description": collection_description,
+            "routed_collection_id": "" if collection_id in {"auto", "all"} else collection_id,
+            "routed_collection_name": (
+                "" if collection_id in {"auto", "all"} else (collection_name or collection_id)
+            ),
             "chat_history": list(chat_history or []),
             "inference_mode": inference_mode,
             "language_filter": language_filter,
@@ -104,10 +114,15 @@ class AgenticRAGWorkflow:
             "reranked_parents": [],
             "relevant_parents": [],
             "retry_count": 0,
+            "attempt_traces": [],
             "answer": "",
             "validated_citations": [],
+            "citation_mode": "none",
             "refusal_triggered": False,
             "cache_hit_tokens": 0,
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+            "ttft_ms": 0,
         }
 
         final_holder: dict[str, RAGGraphState] = {}
@@ -140,10 +155,19 @@ class AgenticRAGWorkflow:
                 event_type="done",
                 answer=final_state.get("answer", ""),
                 citations=final_state.get("validated_citations", []),
+                citation_mode=final_state.get("citation_mode", "none"),
                 retries_used=final_state.get("retry_count", 0),
                 cache_hit_tokens=final_state.get("cache_hit_tokens", 0),
+                prompt_tokens=final_state.get("prompt_tokens", 0),
+                completion_tokens=final_state.get("completion_tokens", 0),
+                ttft_ms=final_state.get("ttft_ms", 0),
                 latency_ms=total_ms,
                 refusal_triggered=final_state.get("refusal_triggered", False),
+                routed_collection_id=final_state.get("routed_collection_id", collection_id),
+                routed_collection_name=final_state.get(
+                    "routed_collection_name", collection_name or collection_id
+                ),
+                attempt_traces=final_state.get("attempt_traces", []),
             )
         finally:
             if not runner.done():

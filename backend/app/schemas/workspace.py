@@ -131,3 +131,105 @@ class ChatMessageRead(BaseModel):
     cache_hit_tokens: int = 0
     latency_ms: int = 0
     created_at: datetime
+
+
+class SessionRenameRequest(BaseModel):
+    """Payload for PATCH /api/v1/sessions/{session_id}."""
+
+    model_config = ConfigDict(frozen=True)
+
+    title: str = Field(min_length=1, max_length=200)
+
+
+class MessageFeedbackCreate(BaseModel):
+    """Payload for POST /api/v1/messages/{message_id}/feedback."""
+
+    model_config = ConfigDict(frozen=True)
+
+    rating: Literal["up", "down"]
+    comment: str = Field(default="", max_length=1000)
+
+
+class MessageFeedbackRead(BaseModel):
+    """Persisted user thumbs up/down feedback on an assistant response."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    feedback_id: str
+    message_id: str
+    session_id: str
+    rating: Literal["up", "down"]
+    comment: str = ""
+    created_at: datetime
+
+
+class FeedbackExportItem(BaseModel):
+    """Feedback turn enriched with user question & assistant answer for eval export."""
+
+    model_config = ConfigDict(frozen=True)
+
+    feedback_id: str
+    message_id: str
+    session_id: str
+    collection_id: str
+    rating: Literal["up", "down"]
+    comment: str
+    question: str
+    answer: str
+    citations: list[dict[str, Any]] = Field(default_factory=list)
+    inference_mode: str
+    created_at: datetime
+
+
+class ExecutionTraceRead(BaseModel):
+    """Full non-overwritten execution trace record served to /studio."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    trace_id: str
+    message_id: str
+    session_id: str
+    collection_id: str
+    question: str
+    inference_mode: str
+    attempts: list[dict[str, Any]] = Field(default_factory=list)
+    rewritten_queries: list[str] = Field(default_factory=list)
+    reranker_candidates: list[dict[str, Any]] = Field(default_factory=list)
+    grader_verdict: str = ""
+    ttft_ms: int = 0
+    total_latency_ms: int = 0
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    cache_hit_tokens: int = 0
+    refusal_triggered: bool = False
+    citation_count: int = 0
+    created_at: datetime
+
+
+class DocumentChunkView(BaseModel):
+    """ParentChunk paired with its derived ChildChunk slices for /studio Chunk Inspector."""
+
+    model_config = ConfigDict(frozen=True)
+
+    parent: ParentChunkRecord
+    children: list[ChildChunkRecord] = Field(default_factory=list)
+
+
+class DocumentChunksResponse(BaseModel):
+    """Response for GET /api/v1/documents/{doc_id}/chunks."""
+
+    model_config = ConfigDict(frozen=True)
+
+    document: DocumentRead
+    parent_count: int
+    child_count: int
+    chunks: list[DocumentChunkView]
+
+
+class DeleteResourceResponse(BaseModel):
+    """Standard acknowledgement for DELETE endpoints."""
+
+    model_config = ConfigDict(frozen=True)
+
+    deleted: bool
+    resource_id: str

@@ -4,9 +4,17 @@ import type {
   ChatSessionRead,
   CollectionCreate,
   CollectionRead,
+  DeleteResourceResponse,
+  DocumentChunksResponse,
   DocumentRead,
+  ExecutionTraceRead,
+  FeedbackExportItem,
+  MessageFeedbackRead,
   ReadinessResponse,
   SeedReport,
+  StudioEvalReportsResponse,
+  StudioHealthResponse,
+  StudioPinVerifyResponse,
   UploadDispatchResult,
 } from "@/types/api";
 
@@ -126,6 +134,20 @@ export function uploadDocument(
   );
 }
 
+export function deleteDocument(
+  collectionId: string,
+  docId: string,
+  baseUrl?: string,
+  fetchFn?: typeof fetch,
+): Promise<DeleteResourceResponse> {
+  return requestJson<DeleteResourceResponse>(
+    `/api/v1/collections/${encodeURIComponent(collectionId)}/documents/${encodeURIComponent(docId)}`,
+    { method: "DELETE" },
+    baseUrl,
+    fetchFn,
+  );
+}
+
 export function pollDocumentStatus(
   docId: string,
   baseUrl?: string,
@@ -133,6 +155,32 @@ export function pollDocumentStatus(
 ): Promise<DocumentRead> {
   return requestJson<DocumentRead>(
     `/api/v1/documents/${encodeURIComponent(docId)}/status`,
+    {},
+    baseUrl,
+    fetchFn,
+  );
+}
+
+export function fetchDocumentChunks(
+  docId: string,
+  baseUrl?: string,
+  fetchFn?: typeof fetch,
+): Promise<DocumentChunksResponse> {
+  return requestJson<DocumentChunksResponse>(
+    `/api/v1/documents/${encodeURIComponent(docId)}/chunks`,
+    {},
+    baseUrl,
+    fetchFn,
+  );
+}
+
+export function fetchAllSessions(
+  limit = 100,
+  baseUrl?: string,
+  fetchFn?: typeof fetch,
+): Promise<ChatSessionRead[]> {
+  return requestJson<ChatSessionRead[]>(
+    `/api/v1/sessions?limit=${limit}`,
     {},
     baseUrl,
     fetchFn,
@@ -152,6 +200,37 @@ export function fetchCollectionSessions(
   );
 }
 
+export function renameSession(
+  sessionId: string,
+  title: string,
+  baseUrl?: string,
+  fetchFn?: typeof fetch,
+): Promise<ChatSessionRead> {
+  return requestJson<ChatSessionRead>(
+    `/api/v1/sessions/${encodeURIComponent(sessionId)}`,
+    {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ title }),
+    },
+    baseUrl,
+    fetchFn,
+  );
+}
+
+export function deleteSession(
+  sessionId: string,
+  baseUrl?: string,
+  fetchFn?: typeof fetch,
+): Promise<DeleteResourceResponse> {
+  return requestJson<DeleteResourceResponse>(
+    `/api/v1/sessions/${encodeURIComponent(sessionId)}`,
+    { method: "DELETE" },
+    baseUrl,
+    fetchFn,
+  );
+}
+
 export function fetchSessionMessages(
   sessionId: string,
   baseUrl?: string,
@@ -160,6 +239,92 @@ export function fetchSessionMessages(
   return requestJson<ChatMessageRead[]>(
     `/api/v1/sessions/${encodeURIComponent(sessionId)}/messages`,
     {},
+    baseUrl,
+    fetchFn,
+  );
+}
+
+export function submitMessageFeedback(
+  messageId: string,
+  rating: "up" | "down",
+  comment = "",
+  baseUrl?: string,
+  fetchFn?: typeof fetch,
+): Promise<MessageFeedbackRead> {
+  return requestJson<MessageFeedbackRead>(
+    `/api/v1/messages/${encodeURIComponent(messageId)}/feedback`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ rating, comment }),
+    },
+    baseUrl,
+    fetchFn,
+  );
+}
+
+export function fetchStudioTraces(
+  sessionId?: string,
+  limit = 50,
+  baseUrl?: string,
+  fetchFn?: typeof fetch,
+): Promise<ExecutionTraceRead[]> {
+  const qs = new URLSearchParams({ limit: String(limit) });
+  if (sessionId) {
+    qs.set("session_id", sessionId);
+  }
+  return requestJson<ExecutionTraceRead[]>(
+    `/api/v1/studio/traces?${qs.toString()}`,
+    {},
+    baseUrl,
+    fetchFn,
+  );
+}
+
+export function fetchStudioFeedback(
+  limit = 100,
+  baseUrl?: string,
+  fetchFn?: typeof fetch,
+): Promise<FeedbackExportItem[]> {
+  return requestJson<FeedbackExportItem[]>(
+    `/api/v1/studio/feedback?limit=${limit}`,
+    {},
+    baseUrl,
+    fetchFn,
+  );
+}
+
+export function fetchStudioEvalReports(
+  baseUrl?: string,
+  fetchFn?: typeof fetch,
+): Promise<StudioEvalReportsResponse> {
+  return requestJson<StudioEvalReportsResponse>(
+    "/api/v1/studio/eval/reports",
+    {},
+    baseUrl,
+    fetchFn,
+  );
+}
+
+export function fetchStudioHealth(
+  baseUrl?: string,
+  fetchFn?: typeof fetch,
+): Promise<StudioHealthResponse> {
+  return requestJson<StudioHealthResponse>("/api/v1/studio/health", {}, baseUrl, fetchFn);
+}
+
+export function verifyStudioPin(
+  pin: string,
+  baseUrl?: string,
+  fetchFn?: typeof fetch,
+): Promise<StudioPinVerifyResponse> {
+  return requestJson<StudioPinVerifyResponse>(
+    "/api/v1/studio/verify-pin",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ pin }),
+    },
     baseUrl,
     fetchFn,
   );

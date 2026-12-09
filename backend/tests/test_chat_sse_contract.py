@@ -7,7 +7,7 @@ from typing import Any
 
 from fastapi.testclient import TestClient
 
-from app.agents.state import GraderOutput, RewriterOutput, RouterOutput
+from app.agents.state import GraderOutput
 from app.core.config import Settings
 from app.core.exceptions import ProviderUnavailableError
 from app.main import create_app
@@ -105,21 +105,19 @@ def test_chat_stream_emits_typed_sse_headers_events_and_persists_turns(tmp_path:
     """Verify 5 typed SSE events, anti-buffering headers, and multi-turn SQLite history."""
     cloud_llm = FakeLLMProvider(
         structured_responses=[
-            RouterOutput(route="single_collection", detected_language="mixed"),
-            RewriterOutput(queries=["Klausa 4.2 overtime public holiday"], reasoning="ok"),
             GraderOutput(
                 is_sufficient=True,
                 approved_parent_ids=["hr_employment_and_overtime_policy_my_p2_s0"],
                 reason="Matched Clause 4.2",
             ),
-            # Turn 2 direct greeting
-            RouterOutput(route="direct", detected_language="ms"),
         ],
         stream_tokens=[
             "Bayaran ialah 2.0x ",
             "[hr_employment_and_overtime_policy_my:p2].",
         ],
         cache_hit_tokens=1280,
+        prompt_tokens=1400,
+        completion_tokens=24,
     )
     app = _build_app(
         tmp_path,
@@ -231,7 +229,7 @@ def test_chat_stream_emits_error_event_when_provider_fails_midstream(tmp_path: P
 async def test_chat_service_aborts_stream_when_client_disconnects(tmp_path: Path) -> None:
     """Verify request.is_disconnected() stops streaming and skips assistant DB save."""
     llm = FakeLLMProvider(
-        structured_responses=[RouterOutput(route="direct", detected_language="en")],
+        structured_responses=[],
         stream_tokens=["Token 1 ", "Token 2 ", "Token 3 "],
     )
     app = _build_app(tmp_path, llm_providers={"LOCAL_ONPREM": llm, "CLOUD_API": llm})

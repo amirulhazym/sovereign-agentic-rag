@@ -85,7 +85,7 @@ async def test_llm_judge_deepseek_prefix_cache_cost_and_think_stripping() -> Non
     ) as client:
         judge: BaseJudgeEvaluator = LLMJudgeEvaluator(
             backend="deepseek",
-            model="deepseek-chat",
+            model="deepseek-flash",
             api_key="test-key",
             http_client=client,
         )

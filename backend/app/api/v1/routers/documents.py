@@ -1,12 +1,19 @@
-"""REST router for asynchronous document upload and ingestion status polling."""
+"""REST router for async document upload, status polling, deletion, and chunk inspection."""
 
 from typing import Annotated
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Response, UploadFile, status
 
-from app.core.dependencies import get_ingestion_service, get_sqlite_repo
+from app.core.dependencies import get_ingestion_service, get_sqlite_repo, get_vector_repo
+from app.repositories.qdrant_repo import VectorRepository
 from app.repositories.sqlite_repo import SQLiteRepository
-from app.schemas.workspace import DocumentRead
+from app.schemas.workspace import (
+    DeleteResourceResponse,
+    DocumentChunksResponse,
+    DocumentChunkView,
+    DocumentRead,
+)
+from app.services.chunking import HierarchicalChunker
 from app.services.ingestion import DocumentIngestionService, UploadDispatchResult
 
 router = APIRouter(prefix="/api/v1", tags=["documents"])
@@ -47,6 +54,23 @@ async def upload_document(
     return result
 
 
+@router.delete(
+    "/collections/{collection_id}/documents/{doc_id}",
+    response_model=DeleteResourceResponse,
+    summary="Delete document from both Qdrant vector index and SQLite storage",
+)
+async def delete_document(
+    collection_id: str,
+    doc_id: str,
+    sqlite_repo: Annotated[SQLiteRepository, Depends(get_sqlite_repo)],
+    vector_repo: Annotated[VectorRepository, Depends(get_vector_repo)],
+) -> DeleteResourceResponse:
+    """Remove all ChildChunk vectors from Qdrant and cascade-delete SQLite document & parents."""
+    await sqlite_repo.delete_document(collection_id, doc_id)
+    await vector_repo.delete_document(collection_id, doc_id)
+    return DeleteResourceResponse(deleted=True, resource_id=doc_id)
+
+
 @router.get(
     "/documents/{doc_id}/status",
     response_model=DocumentRead,
@@ -58,3 +82,34 @@ async def get_document_status(
 ) -> DocumentRead:
     """Return current PENDING / INDEXING / READY / FAILED status for an uploaded document."""
     return await sqlite_repo.get_document(doc_id)
+
+
+@router.get(
+    "/documents/{doc_id}/chunks",
+    response_model=DocumentChunksResponse,
+    summary="Inspect persisted ParentChunks and derived ChildChunk + Breadcrumb splits",
+)
+async def get_document_chunks(
+    doc_id: str,
+    sqlite_repo: Annotated[SQLiteRepository, Depends(get_sqlite_repo)],
+) -> DocumentChunksResponse:
+    """Power the /studio Knowledge Base Chunk Inspector with Parent & Child hierarchy."""
+    doc = await sqlite_repo.get_document(doc_id)
+    parents = await sqlite_repo.list_document_parent_chunks(doc_id)
+    chunker = HierarchicalChunker()
+    views: list[DocumentChunkView] = []
+    total_children = 0
+    for parent in parents:
+        children = chunker._slice_children(
+            parent=parent,
+            doc_type=doc.doc_type,
+            language=doc.language,
+        )
+        total_children += len(children)
+        views.append(DocumentChunkView(parent=parent, children=children))
+    return DocumentChunksResponse(
+        document=doc,
+        parent_count=len(parents),
+        child_count=total_children,
+        chunks=views,
+    )

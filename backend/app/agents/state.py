@@ -1,6 +1,6 @@
-"""LangGraph state schema, control-node JSON contracts, and stream event envelope."""
+"""LangGraph state schema, control-node JSON contracts, attempt traces, and stream events."""
 
-from typing import Literal, TypedDict
+from typing import Any, Literal, TypedDict
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -11,7 +11,7 @@ from app.schemas.workspace import ParentChunkRecord
 
 
 class RouterOutput(BaseModel):
-    """Structured JSON output emitted by QueryRouter (/no_think, temperature=0.0)."""
+    """Structured JSON output emitted by QueryRouter."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -38,6 +38,34 @@ class GraderOutput(BaseModel):
     reason: str = ""
 
 
+class RerankerCandidateTrace(BaseModel):
+    """Single scored candidate recorded in per-attempt execution traces for /studio."""
+
+    model_config = ConfigDict(frozen=True)
+
+    parent_id: str
+    doc_id: str
+    filename: str
+    page: int
+    score: float
+    used: bool
+    breadcrumb: str = ""
+
+
+class AttemptTraceRecord(BaseModel):
+    """Non-overwritten snapshot of a single retrieval-rerank-grade attempt (0, 1, or 2)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    attempt: int
+    rewritten_queries: list[str] = Field(default_factory=list)
+    retrieved_count: int = 0
+    reranker_candidates: list[RerankerCandidateTrace] = Field(default_factory=list)
+    grader_decision: str = ""
+    grader_reason: str = ""
+    grader_bypassed: bool = False
+
+
 class WorkflowEvent(BaseModel):
     """Unified streaming event produced by AgenticRAGWorkflow during graph execution."""
 
@@ -49,12 +77,20 @@ class WorkflowEvent(BaseModel):
     attempt: int = 0
     latency_ms: int = 0
     detail: str = ""
+    metadata: dict[str, Any] = Field(default_factory=dict)
     delta: str = ""
     citations: list[CitationItem] = Field(default_factory=list)
+    citation_mode: Literal["inline", "retrieved_reference", "none"] = "inline"
     answer: str = ""
     retries_used: int = 0
     cache_hit_tokens: int = 0
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    ttft_ms: int = 0
     refusal_triggered: bool = False
+    routed_collection_id: str = ""
+    routed_collection_name: str = ""
+    attempt_traces: list[AttemptTraceRecord] = Field(default_factory=list)
 
 
 class RAGGraphState(TypedDict):
@@ -62,7 +98,10 @@ class RAGGraphState(TypedDict):
 
     question: str
     collection_id: str
+    collection_name: str
     collection_description: str
+    routed_collection_id: str
+    routed_collection_name: str
     chat_history: list[ChatMessage]
     inference_mode: Literal["LOCAL_ONPREM", "CLOUD_API"]
     language_filter: str | None
@@ -75,7 +114,12 @@ class RAGGraphState(TypedDict):
     reranked_parents: list[ScoredParent]
     relevant_parents: list[ScoredParent]
     retry_count: int
+    attempt_traces: list[AttemptTraceRecord]
     answer: str
     validated_citations: list[CitationItem]
+    citation_mode: Literal["inline", "retrieved_reference", "none"]
     refusal_triggered: bool
     cache_hit_tokens: int
+    prompt_tokens: int
+    completion_tokens: int
+    ttft_ms: int

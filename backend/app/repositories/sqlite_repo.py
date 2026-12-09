@@ -35,6 +35,8 @@ from app.core.exceptions import (
     CollectionConflictError,
     CollectionNotFoundError,
     DocumentNotFoundError,
+    MessageNotFoundError,
+    SessionNotFoundError,
 )
 from app.schemas.workspace import (
     ChatMessageRead,
@@ -44,6 +46,9 @@ from app.schemas.workspace import (
     DocumentCreate,
     DocumentRead,
     DocumentStatus,
+    ExecutionTraceRead,
+    FeedbackExportItem,
+    MessageFeedbackRead,
     ParentChunkRecord,
 )
 
@@ -137,8 +142,48 @@ class ChatMessageORM(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utc_now)
 
 
+class ExecutionTraceORM(Base):
+    __tablename__ = "execution_traces"
+
+    trace_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    message_id: Mapped[str] = mapped_column(String(128), index=True, nullable=False)
+    session_id: Mapped[str] = mapped_column(String(128), index=True, nullable=False)
+    collection_id: Mapped[str] = mapped_column(String(64), index=True, nullable=False)
+    question: Mapped[str] = mapped_column(Text, nullable=False)
+    inference_mode: Mapped[str] = mapped_column(String(24), nullable=False)
+    attempts_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
+    rewritten_queries_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
+    reranker_candidates_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
+    grader_verdict: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    ttft_ms: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    total_latency_ms: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    prompt_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    completion_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    cache_hit_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    refusal_triggered: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    citation_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utc_now)
+
+
+class MessageFeedbackORM(Base):
+    __tablename__ = "message_feedback"
+
+    feedback_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    message_id: Mapped[str] = mapped_column(
+        String(128),
+        ForeignKey("chat_messages.message_id", ondelete="CASCADE"),
+        index=True,
+        unique=True,
+        nullable=False,
+    )
+    session_id: Mapped[str] = mapped_column(String(128), index=True, nullable=False)
+    rating: Mapped[str] = mapped_column(String(8), nullable=False)
+    comment: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utc_now)
+
+
 class SQLiteRepository:
-    """Async persistence adapter for workspace state, parent chunks, and chat history."""
+    """Async persistence adapter for workspace state, parent chunks, traces, and chat history."""
 
     def __init__(self, sqlite_url: str) -> None:
         self._engine: AsyncEngine = create_async_engine(sqlite_url, future=True)
@@ -147,6 +192,7 @@ class SQLiteRepository:
         def _set_sqlite_pragma(dbapi_conn: Any, _connection_record: Any) -> None:
             cursor = dbapi_conn.cursor()
             cursor.execute("PRAGMA foreign_keys=ON")
+            cursor.execute("PRAGMA journal_mode=WAL")
             cursor.close()
 
         self._session_factory: async_sessionmaker[AsyncSession] = async_sessionmaker(
@@ -408,6 +454,226 @@ class SQLiteRepository:
             )
             rows = (await session.execute(stmt)).scalars().all()
         return [self._to_chat_message_read(row) for row in rows]
+
+    async def delete_document(self, collection_id: str, doc_id: str) -> DocumentRead:
+        """Delete a DocumentRecord (cascading ParentChunks) scoped strictly by collection_id."""
+        async with self._session_factory() as session:
+            row = await session.get(DocumentORM, doc_id)
+            if row is None or row.collection_id != collection_id:
+                raise DocumentNotFoundError(doc_id)
+            deleted_read = self._to_document_read(row)
+            await session.delete(row)
+            await session.commit()
+        return deleted_read
+
+    async def list_document_parent_chunks(self, doc_id: str) -> list[ParentChunkRecord]:
+        """List all persisted ParentChunks for a document sorted by page and section."""
+        await self.get_document(doc_id)
+        async with self._session_factory() as session:
+            stmt = (
+                select(ParentChunkORM)
+                .where(ParentChunkORM.doc_id == doc_id)
+                .order_by(ParentChunkORM.page_number.asc(), ParentChunkORM.parent_id.asc())
+            )
+            rows = (await session.execute(stmt)).scalars().all()
+        return [ParentChunkRecord.model_validate(row) for row in rows]
+
+    async def list_all_sessions(self, limit: int = 100) -> list[ChatSessionRead]:
+        """Return recent chat sessions across all collections ordered newest-first."""
+        async with self._session_factory() as session:
+            stmt = (
+                select(ChatSessionORM)
+                .order_by(ChatSessionORM.created_at.desc())
+                .limit(limit)
+            )
+            rows = (await session.execute(stmt)).scalars().all()
+        return [ChatSessionRead.model_validate(row) for row in rows]
+
+    async def get_session(self, session_id: str) -> ChatSessionRead:
+        async with self._session_factory() as session:
+            row = await session.get(ChatSessionORM, session_id)
+            if row is None:
+                raise SessionNotFoundError(session_id)
+        return ChatSessionRead.model_validate(row)
+
+    async def rename_session(self, session_id: str, title: str) -> ChatSessionRead:
+        async with self._session_factory() as session:
+            row = await session.get(ChatSessionORM, session_id)
+            if row is None:
+                raise SessionNotFoundError(session_id)
+            row.title = title.strip()
+            await session.commit()
+            await session.refresh(row)
+        return ChatSessionRead.model_validate(row)
+
+    async def delete_session(self, session_id: str) -> None:
+        async with self._session_factory() as session:
+            row = await session.get(ChatSessionORM, session_id)
+            if row is None:
+                raise SessionNotFoundError(session_id)
+            await session.delete(row)
+            await session.commit()
+
+    async def save_execution_trace(
+        self,
+        *,
+        trace_id: str | None = None,
+        message_id: str,
+        session_id: str,
+        collection_id: str,
+        question: str,
+        inference_mode: str,
+        attempts: list[dict[str, Any]],
+        rewritten_queries: list[str],
+        reranker_candidates: list[dict[str, Any]],
+        grader_verdict: str,
+        ttft_ms: int,
+        total_latency_ms: int,
+        prompt_tokens: int,
+        completion_tokens: int,
+        cache_hit_tokens: int,
+        refusal_triggered: bool,
+        citation_count: int,
+    ) -> ExecutionTraceRead:
+        resolved_id = trace_id or f"trace_{uuid4().hex[:12]}"
+        row = ExecutionTraceORM(
+            trace_id=resolved_id,
+            message_id=message_id,
+            session_id=session_id,
+            collection_id=collection_id,
+            question=question,
+            inference_mode=inference_mode,
+            attempts_json=json.dumps(attempts),
+            rewritten_queries_json=json.dumps(rewritten_queries),
+            reranker_candidates_json=json.dumps(reranker_candidates),
+            grader_verdict=grader_verdict,
+            ttft_ms=ttft_ms,
+            total_latency_ms=total_latency_ms,
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+            cache_hit_tokens=cache_hit_tokens,
+            refusal_triggered=refusal_triggered,
+            citation_count=citation_count,
+        )
+        async with self._session_factory() as session:
+            session.add(row)
+            await session.commit()
+            await session.refresh(row)
+        return self._to_execution_trace_read(row)
+
+    async def list_execution_traces(
+        self,
+        *,
+        session_id: str | None = None,
+        limit: int = 50,
+    ) -> list[ExecutionTraceRead]:
+        async with self._session_factory() as session:
+            stmt = select(ExecutionTraceORM)
+            if session_id:
+                stmt = stmt.where(ExecutionTraceORM.session_id == session_id)
+            stmt = stmt.order_by(ExecutionTraceORM.created_at.desc()).limit(limit)
+            rows = (await session.execute(stmt)).scalars().all()
+        return [self._to_execution_trace_read(row) for row in rows]
+
+    async def upsert_message_feedback(
+        self,
+        *,
+        message_id: str,
+        rating: str,
+        comment: str = "",
+    ) -> MessageFeedbackRead:
+        async with self._session_factory() as session:
+            msg = await session.get(ChatMessageORM, message_id)
+            if msg is None:
+                raise MessageNotFoundError(message_id)
+
+            stmt = select(MessageFeedbackORM).where(MessageFeedbackORM.message_id == message_id)
+            existing = (await session.execute(stmt)).scalar_one_or_none()
+            if existing is not None:
+                existing.rating = rating
+                existing.comment = comment
+                existing.created_at = _utc_now()
+                await session.commit()
+                await session.refresh(existing)
+                return MessageFeedbackRead.model_validate(existing)
+
+            row = MessageFeedbackORM(
+                feedback_id=f"fb_{uuid4().hex[:12]}",
+                message_id=message_id,
+                session_id=msg.session_id,
+                rating=rating,
+                comment=comment,
+            )
+            session.add(row)
+            await session.commit()
+            await session.refresh(row)
+            return MessageFeedbackRead.model_validate(row)
+
+    async def list_feedback_with_context(self, limit: int = 100) -> list[FeedbackExportItem]:
+        """Return thumbs up/down feedback paired with user question & assistant answer."""
+        async with self._session_factory() as session:
+            stmt = (
+                select(MessageFeedbackORM, ChatMessageORM, ChatSessionORM)
+                .join(ChatMessageORM, MessageFeedbackORM.message_id == ChatMessageORM.message_id)
+                .join(ChatSessionORM, ChatMessageORM.session_id == ChatSessionORM.session_id)
+                .order_by(MessageFeedbackORM.created_at.desc())
+                .limit(limit)
+            )
+            joined = (await session.execute(stmt)).all()
+
+            results: list[FeedbackExportItem] = []
+            for fb, asst_msg, chat_sess in joined:
+                # Find the immediately preceding user message in the same session
+                q_stmt = (
+                    select(ChatMessageORM)
+                    .where(
+                        ChatMessageORM.session_id == asst_msg.session_id,
+                        ChatMessageORM.role == "user",
+                        ChatMessageORM.created_at <= asst_msg.created_at,
+                    )
+                    .order_by(ChatMessageORM.created_at.desc())
+                    .limit(1)
+                )
+                user_msg = (await session.execute(q_stmt)).scalar_one_or_none()
+                results.append(
+                    FeedbackExportItem(
+                        feedback_id=fb.feedback_id,
+                        message_id=fb.message_id,
+                        session_id=fb.session_id,
+                        collection_id=chat_sess.collection_id,
+                        rating=fb.rating,  # type: ignore[arg-type]
+                        comment=fb.comment,
+                        question=user_msg.content if user_msg is not None else "",
+                        answer=asst_msg.content,
+                        citations=json.loads(asst_msg.citations_json),
+                        inference_mode=asst_msg.inference_mode,
+                        created_at=fb.created_at,
+                    )
+                )
+        return results
+
+    @staticmethod
+    def _to_execution_trace_read(row: ExecutionTraceORM) -> ExecutionTraceRead:
+        return ExecutionTraceRead(
+            trace_id=row.trace_id,
+            message_id=row.message_id,
+            session_id=row.session_id,
+            collection_id=row.collection_id,
+            question=row.question,
+            inference_mode=row.inference_mode,
+            attempts=json.loads(row.attempts_json),
+            rewritten_queries=json.loads(row.rewritten_queries_json),
+            reranker_candidates=json.loads(row.reranker_candidates_json),
+            grader_verdict=row.grader_verdict,
+            ttft_ms=row.ttft_ms,
+            total_latency_ms=row.total_latency_ms,
+            prompt_tokens=row.prompt_tokens,
+            completion_tokens=row.completion_tokens,
+            cache_hit_tokens=row.cache_hit_tokens,
+            refusal_triggered=row.refusal_triggered,
+            citation_count=row.citation_count,
+            created_at=row.created_at,
+        )
 
     @staticmethod
     def _to_document_read(row: DocumentORM) -> DocumentRead:

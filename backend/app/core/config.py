@@ -20,7 +20,7 @@ class Settings(BaseSettings):
     )
 
     app_name: str = "sovereign-agentic-rag"
-    app_version: str = "0.1.0"
+    app_version: str = "3.1.0"
 
     default_inference_mode: Literal["LOCAL_ONPREM", "CLOUD_API"] = "LOCAL_ONPREM"
 
@@ -28,17 +28,26 @@ class Settings(BaseSettings):
     local_llm_base_url: str = "http://localhost:11434/v1"
     local_llm_model: str = "hf.co/empero-ai/Qwen3.8-4B-Distill-GGUF:Q4_K_M"
     local_llm_api_key: str = "ollama"
+    local_llm_timeout_seconds: float = 180.0
 
     # CLOUD_API (DeepSeek Prefix Context Caching)
     deepseek_api_base_url: str = "https://api.deepseek.com"
     deepseek_api_key: str = ""
-    deepseek_model: str = "deepseek-chat"
+    deepseek_model: str = "deepseek-flash"
+
+    # Evaluation / TypeSafe JEV (OpenRouter System-1 Judge)
+    openrouter_api_key: str = ""
+    jev_model_id: str = "typesafe/jev-1.14"
 
     # Local ONNX FastEmbed models
     embedding_dense_model: str = "BAAI/bge-m3"
     embedding_sparse_model: str = "Qdrant/bm25"
     embedding_dense_dim: int = 1024
     reranker_model: str = "BAAI/bge-reranker-v2-m3"
+
+    # Cross-Encoder confidence gate thresholds (normalized [0, 1] scores)
+    reranker_tau_high: float = 0.65
+    reranker_tau_low: float = 0.25
 
     # Persistence endpoints
     qdrant_url: str = "http://localhost:6333"
@@ -47,6 +56,10 @@ class Settings(BaseSettings):
     fastembed_cache_dir: str = "F:/.cache/fastembed"
     sqlite_url: str = "sqlite+aiosqlite:///./sovereign_rag.db"
     seed_collections_dir: str = ""
+    eval_reports_dir: str = ""
+
+    # Studio optional lightweight Dev PIN (empty = 1-click access)
+    studio_dev_pin: str = ""
 
     # Bounded agent loop invariant
     max_retries: int = 2

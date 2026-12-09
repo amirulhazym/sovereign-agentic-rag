@@ -14,6 +14,7 @@ from app.api.v1.routers.chat import router as chat_router
 from app.api.v1.routers.collections import router as collections_router
 from app.api.v1.routers.documents import router as documents_router
 from app.api.v1.routers.health import router as health_router
+from app.api.v1.routers.studio import router as studio_router
 from app.core.config import Settings
 from app.core.exceptions import register_exception_handlers
 from app.providers.base import LLMProvider
@@ -92,7 +93,12 @@ def create_app(
         else:
             local_client = httpx.AsyncClient(
                 base_url=resolved_settings.local_llm_base_url,
-                timeout=120.0,
+                timeout=httpx.Timeout(
+                    connect=10.0,
+                    read=resolved_settings.local_llm_timeout_seconds,
+                    write=30.0,
+                    pool=10.0,
+                ),
             )
             cloud_client = httpx.AsyncClient(
                 base_url=resolved_settings.deepseek_api_base_url,
@@ -137,6 +143,8 @@ def create_app(
             llm_providers=resolved_llms,
             default_inference_mode=resolved_settings.default_inference_mode,
             max_retries=resolved_settings.max_retries,
+            reranker_tau_high=resolved_settings.reranker_tau_high,
+            reranker_tau_low=resolved_settings.reranker_tau_low,
         )
 
         try:
@@ -182,6 +190,7 @@ def create_app(
     app.include_router(collections_router)
     app.include_router(documents_router)
     app.include_router(chat_router)
+    app.include_router(studio_router)
     return app
 
 

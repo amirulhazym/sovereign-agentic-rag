@@ -51,7 +51,7 @@ class RAGOutput(BaseModel):
 
 
 class JudgeVerdict(BaseModel):
-    """Standardized verdict produced by every BaseJudgeEvaluator."""
+    """Standardized verdict produced by every BaseJudgeEvaluator (v3.1 3-Judge + Cascade)."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -60,8 +60,14 @@ class JudgeVerdict(BaseModel):
     faithfulness: float = Field(ge=0.0, le=1.0)
     answer_relevancy: float = Field(ge=0.0, le=1.0)
     context_recall: float = Field(ge=0.0, le=1.0)
+    context_precision: float | None = Field(default=None, ge=0.0, le=1.0)
+    refusal_accuracy: float | None = Field(default=None, ge=0.0, le=1.0)
     composite_score: float = Field(ge=0.0, le=1.0)
     decision: Literal["PASS", "FAIL"]
+    confidence: float = Field(default=1.0, ge=0.0, le=1.0)
+    escalated: bool = False
+    stage1_judge: str | None = None
+    stage2_judge: str | None = None
     latency_ms: float = Field(ge=0.0)
     input_tokens: int = Field(default=0, ge=0)
     output_tokens: int = Field(default=0, ge=0)

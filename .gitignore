@@ -64,6 +64,8 @@ uploads/
 .cache_st/
 eval/reports/*.json
 !eval/reports/.gitkeep
+!eval/reports/benchmark_report_v31.json
+!eval/reports/benchmark_report_v31_local.json
 
 # --- OS & IDE ---
 .DS_Store

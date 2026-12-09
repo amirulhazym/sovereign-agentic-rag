@@ -1,6 +1,6 @@
 """Pydantic v2 contracts for chat SSE streaming, readiness probes, and telemetry."""
 
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -30,6 +30,7 @@ class NodeStatusEventPayload(BaseModel):
     attempt: int
     latency_ms: int
     detail: str = ""
+    metadata: dict[str, Any] = Field(default_factory=dict)
 
 
 class TokenEventPayload(BaseModel):
@@ -46,6 +47,7 @@ class CitationsEventPayload(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     sources: list[CitationItem]
+    citation_mode: Literal["inline", "retrieved_reference", "none"] = "inline"
 
 
 class DoneEventPayload(BaseModel):
@@ -60,6 +62,14 @@ class DoneEventPayload(BaseModel):
     cache_hit_tokens: int
     total_latency_ms: int
     refusal_triggered: bool = False
+    trace_id: str = ""
+    ttft_ms: int = 0
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    routed_collection_id: str = ""
+    routed_collection_name: str = ""
+    citation_mode: Literal["inline", "retrieved_reference", "none"] = "inline"
+    attempts: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class ErrorEventPayload(BaseModel):

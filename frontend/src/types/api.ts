@@ -1,6 +1,6 @@
 /**
  * Strict TypeScript domain contracts mirroring FastAPI Pydantic v2 responses
- * and typed SSE wire events from `POST /api/v1/chat/stream`.
+ * and typed SSE wire events from `POST /api/v1/chat/stream` (v3.1).
  */
 
 export type InferenceMode = "LOCAL_ONPREM" | "CLOUD_API";
@@ -10,6 +10,8 @@ export type DocumentStatus = "PENDING" | "INDEXING" | "READY" | "FAILED";
 export type LanguageCode = "en" | "ms" | "mixed";
 
 export type DocType = "pdf" | "md" | "txt";
+
+export type CitationMode = "inline" | "retrieved_reference" | "none";
 
 export interface CollectionRead {
   id: string;
@@ -47,6 +49,48 @@ export interface UploadDispatchResult {
   deduplicated: boolean;
 }
 
+export interface DeleteResourceResponse {
+  deleted: boolean;
+  resource_id: string;
+}
+
+export interface ParentChunkRecord {
+  parent_id: string;
+  doc_id: string;
+  collection_id: string;
+  filename: string;
+  page_number: number;
+  section_header: string;
+  breadcrumb: string;
+  content: string;
+  token_count: number;
+}
+
+export interface ChildChunkRecord {
+  child_id: string;
+  parent_id: string;
+  doc_id: string;
+  collection_id: string;
+  filename: string;
+  page_number: number;
+  language: LanguageCode;
+  doc_type: DocType;
+  breadcrumb: string;
+  content: string;
+}
+
+export interface DocumentChunkView {
+  parent: ParentChunkRecord;
+  children: ChildChunkRecord[];
+}
+
+export interface DocumentChunksResponse {
+  document: DocumentRead;
+  parent_count: number;
+  child_count: number;
+  chunks: DocumentChunkView[];
+}
+
 export interface SeedReport {
   collections_created: number;
   documents_ingested: number;
@@ -62,6 +106,28 @@ export interface CitationItem {
   score: number;
   breadcrumb: string;
   snippet: string;
+  content?: string;
+  citation_mode?: "inline" | "retrieved_reference";
+}
+
+export interface RerankerCandidateTrace {
+  parent_id: string;
+  doc_id: string;
+  filename: string;
+  page: number;
+  score: number;
+  used: boolean;
+  breadcrumb?: string;
+}
+
+export interface AttemptTraceRecord {
+  attempt: number;
+  rewritten_queries: string[];
+  retrieved_count: number;
+  reranker_candidates: RerankerCandidateTrace[];
+  grader_decision: string;
+  grader_reason: string;
+  grader_bypassed: boolean;
 }
 
 export interface ChatStreamRequest {
@@ -79,6 +145,7 @@ export interface NodeStatusEventPayload {
   attempt: number;
   latency_ms: number;
   detail: string;
+  metadata?: Record<string, unknown>;
 }
 
 export interface TokenEventPayload {
@@ -87,6 +154,7 @@ export interface TokenEventPayload {
 
 export interface CitationsEventPayload {
   sources: CitationItem[];
+  citation_mode?: CitationMode;
 }
 
 export interface DoneEventPayload {
@@ -97,6 +165,14 @@ export interface DoneEventPayload {
   cache_hit_tokens: number;
   total_latency_ms: number;
   refusal_triggered: boolean;
+  trace_id?: string;
+  ttft_ms?: number;
+  prompt_tokens?: number;
+  completion_tokens?: number;
+  routed_collection_id?: string;
+  routed_collection_name?: string;
+  citation_mode?: CitationMode;
+  attempts?: AttemptTraceRecord[];
 }
 
 export interface ErrorEventPayload {
@@ -130,6 +206,125 @@ export interface ChatMessageRead {
   cache_hit_tokens: number;
   latency_ms: number;
   created_at: string;
+}
+
+export interface MessageFeedbackRead {
+  feedback_id: string;
+  message_id: string;
+  session_id: string;
+  rating: "up" | "down";
+  comment: string;
+  created_at: string;
+}
+
+export interface FeedbackExportItem {
+  feedback_id: string;
+  message_id: string;
+  session_id: string;
+  collection_id: string;
+  rating: "up" | "down";
+  comment: string;
+  question: string;
+  answer: string;
+  citations: CitationItem[];
+  inference_mode: string;
+  created_at: string;
+}
+
+export interface ExecutionTraceRead {
+  trace_id: string;
+  message_id: string;
+  session_id: string;
+  collection_id: string;
+  question: string;
+  inference_mode: string;
+  attempts: AttemptTraceRecord[];
+  rewritten_queries: string[];
+  reranker_candidates: RerankerCandidateTrace[];
+  grader_verdict: string;
+  ttft_ms: number;
+  total_latency_ms: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+  cache_hit_tokens: number;
+  refusal_triggered: boolean;
+  citation_count: number;
+  created_at: string;
+}
+
+export interface EvalJudgeSummary {
+  judge_name: string;
+  sample_count: number;
+  runs_per_sample: number;
+  mean_faithfulness: number;
+  mean_answer_relevancy: number;
+  mean_context_recall: number;
+  mean_context_precision?: number;
+  mean_refusal_accuracy?: number;
+  mean_composite_score: number;
+  pass_rate: number;
+  escalation_rate?: number | null;
+  mean_latency_ms: number;
+  p50_latency_ms: number;
+  p95_latency_ms: number;
+  total_cost_usd: number;
+  total_input_tokens: number;
+  total_output_tokens: number;
+  mean_score_stddev: number;
+}
+
+export interface EvalReportPayload {
+  report_file?: string;
+  generated_at: string;
+  dataset_path: string;
+  sample_count: number;
+  runs_per_sample: number;
+  pass_threshold: number;
+  judge_summaries: EvalJudgeSummary[];
+  raw_agreement_rate: number | null;
+  cohens_kappa: number | null;
+  pairwise_kappa?: Record<string, { raw_agreement: number; cohens_kappa: number }>;
+  cascade_stats?: {
+    escalation_rate: number;
+    cost_savings_pct: number;
+    latency_speedup_x: number;
+    kappa_vs_system2?: number | null;
+  } | null;
+  disagreements: Array<Record<string, unknown>>;
+}
+
+export interface StudioEvalReportsResponse {
+  reports_dir: string;
+  reports: EvalReportPayload[];
+}
+
+export interface StudioHealthResponse {
+  status: string;
+  app_version: string;
+  default_inference_mode: string;
+  checks: Record<string, string>;
+  runtime: {
+    local_llm_model: string;
+    local_llm_base_url: string;
+    deepseek_model: string;
+    deepseek_configured: boolean;
+    openrouter_jev_configured: boolean;
+    jev_model_id: string;
+    embedding_dense_model: string;
+    embedding_sparse_model: string;
+    reranker_model: string;
+    reranker_tau_high: number;
+    reranker_tau_low: number;
+    qdrant_mode: string;
+    qdrant_endpoint: string;
+    max_retries: number;
+    studio_pin_enabled: boolean;
+  };
+}
+
+export interface StudioPinVerifyResponse {
+  pin_required: boolean;
+  authorized: boolean;
 }
 
 export interface ReadinessResponse {

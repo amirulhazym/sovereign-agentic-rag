@@ -1,14 +1,21 @@
-"""REST & SSE streaming routers for Agentic RAG chat and session history."""
+"""REST & SSE streaming routers for Agentic RAG chat, session CRUD, and message feedback."""
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import StreamingResponse
 
 from app.core.dependencies import get_chat_service, get_sqlite_repo
 from app.repositories.sqlite_repo import SQLiteRepository
 from app.schemas.chat import ChatStreamRequest
-from app.schemas.workspace import ChatMessageRead, ChatSessionRead
+from app.schemas.workspace import (
+    ChatMessageRead,
+    ChatSessionRead,
+    DeleteResourceResponse,
+    MessageFeedbackCreate,
+    MessageFeedbackRead,
+    SessionRenameRequest,
+)
 from app.services.chat_service import ChatService
 
 router = APIRouter(prefix="/api/v1", tags=["chat"])
@@ -23,7 +30,7 @@ async def stream_chat(
     request: Request,
     chat_service: Annotated[ChatService, Depends(get_chat_service)],
 ) -> StreamingResponse:
-    """Validate workspace before opening SSE stream; emit typed frames & monitor disconnect."""
+    """Validate/auto-route workspace before opening SSE stream and monitor disconnect."""
     collection, session_id, chat_history, mode = await chat_service.prepare_stream(payload)
     return StreamingResponse(
         chat_service.stream_events(
@@ -44,6 +51,19 @@ async def stream_chat(
 
 
 @router.get(
+    "/sessions",
+    response_model=list[ChatSessionRead],
+    summary="List recent chat sessions across all collections",
+)
+async def list_all_sessions(
+    sqlite_repo: Annotated[SQLiteRepository, Depends(get_sqlite_repo)],
+    limit: Annotated[int, Query(ge=1, le=200)] = 100,
+) -> list[ChatSessionRead]:
+    """Return recent conversation threads across every collection for the /chat sidebar."""
+    return await sqlite_repo.list_all_sessions(limit=limit)
+
+
+@router.get(
     "/collections/{collection_id}/sessions",
     response_model=list[ChatSessionRead],
     summary="List chat sessions inside a collection",
@@ -54,6 +74,34 @@ async def list_collection_sessions(
 ) -> list[ChatSessionRead]:
     """Return all conversation threads belonging to `collection_id`."""
     return await sqlite_repo.list_collection_sessions(collection_id)
+
+
+@router.patch(
+    "/sessions/{session_id}",
+    response_model=ChatSessionRead,
+    summary="Rename a chat session",
+)
+async def rename_session(
+    session_id: str,
+    payload: SessionRenameRequest,
+    sqlite_repo: Annotated[SQLiteRepository, Depends(get_sqlite_repo)],
+) -> ChatSessionRead:
+    """Update the display title of a persisted conversation session."""
+    return await sqlite_repo.rename_session(session_id, payload.title)
+
+
+@router.delete(
+    "/sessions/{session_id}",
+    response_model=DeleteResourceResponse,
+    summary="Delete a chat session and all its messages",
+)
+async def delete_session(
+    session_id: str,
+    sqlite_repo: Annotated[SQLiteRepository, Depends(get_sqlite_repo)],
+) -> DeleteResourceResponse:
+    """Cascade-delete a chat session and its persisted turns."""
+    await sqlite_repo.delete_session(session_id)
+    return DeleteResourceResponse(deleted=True, resource_id=session_id)
 
 
 @router.get(
@@ -67,3 +115,21 @@ async def list_session_messages(
 ) -> list[ChatMessageRead]:
     """Return chronological chat turns including citations and cache telemetry."""
     return await sqlite_repo.list_session_messages(session_id)
+
+
+@router.post(
+    "/messages/{message_id}/feedback",
+    response_model=MessageFeedbackRead,
+    summary="Record thumbs up/down feedback on an assistant message",
+)
+async def submit_message_feedback(
+    message_id: str,
+    payload: MessageFeedbackCreate,
+    sqlite_repo: Annotated[SQLiteRepository, Depends(get_sqlite_repo)],
+) -> MessageFeedbackRead:
+    """Store or update user 👍/👎 feedback for eval calibration and golden-dataset export."""
+    return await sqlite_repo.upsert_message_feedback(
+        message_id=message_id,
+        rating=payload.rating,
+        comment=payload.comment,
+    )

@@ -51,7 +51,7 @@ flowchart TD
 
     subgraph Inference_Seam["5. Dual-Mode Inference Provider Seam ($0 Infra)"]
         LocalLLM["LOCAL_ONPREM (Air-Gapped 16GB RAM)<br/>Ollama GGUF: empero-ai/Qwen3.8-4B-Distill (2.78GB)<br/>or empero-ai/Qwen3.8-9B-Distill (5.78GB)"]
-        CloudLLM["CLOUD_API (Cache-Optimized)<br/>DeepSeek API (deepseek-chat)<br/>Prefix Context Cache Hit"]
+        CloudLLM["CLOUD_API (Cache-Optimized)<br/>DeepSeek API (deepseek-flash)<br/>Prefix Context Cache Hit"]
     end
 
     subgraph Eval_Tier["6. Decoupled Standalone Evaluation Harness (eval/ CLI)"]
@@ -108,7 +108,7 @@ flowchart TD
 │            ▼                                                                                                          │
 │  [6. GroundedGenerator] ──► Static Prefix (>=1,024 tok) + History + Sorted Parents + Question                         │
 │       ├─ LOCAL_ONPREM: Ollama GGUF (empero-ai/Qwen3.8-4B-Distill:Q4_K_M or Qwen3.8-9B-Distill:Q4_K_M) + <think> strip │
-│       └─ CLOUD_API:    DeepSeek API (deepseek-chat, Prefix Context Caching)                                           │
+│       └─ CLOUD_API:    DeepSeek API (deepseek-flash, Prefix Context Caching)                                          │
 │            ▼  streams `event: token` + runs regex `CitationValidator` ([doc_id:pX])                                   │
 └───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
    │
@@ -343,7 +343,7 @@ data: {"code": "OLLAMA_UNAVAILABLE", "message": "Local Ollama daemon unreachable
 1. **16GB RAM Budget (`LOCAL_ONPREM` OOM Prevention):**
    - Budget breakdown on 16GB edge workstation: OS/Docker/Qdrant/Next.js (~5.5 GB) + FastEmbed ONNX (`BAAI/bge-m3` + `Qdrant/bm25`, <0.5 GB) + ONNX Cross-Encoder (<0.6 GB) = ~6.6 GB baseline. Default local model is **`hf.co/empero-ai/Qwen3.8-4B-Distill-GGUF:Q4_K_M` (`2.783 GB`, Apache-2.0, full distillation of `Qwen3.8 2.4T A95B`)** bringing total RAM to **~9.4 GB** with ample headroom; **`hf.co/empero-ai/Qwen3.8-9B-Distill-GGUF:Q4_K_M` (`5.780 GB`)** serves as the high-precision option via `LOCAL_LLM_MODEL`. Requires `ollama/ollama:latest` (recent `llama.cpp` Gated DeltaNet support), configured with `OLLAMA_KEEP_ALIVE=5m` and `OLLAMA_NUM_PARALLEL=1`. `eval/` runs in a separate CLI process so `JEVJudge` weights never occupy `backend/` RAM.
 2. **Disabling & Stripping `<think>` Overhead:**
-   - Because `empero-ai/Qwen3.8-*-Distill-GGUF` models are reasoning models that open responses with a `<think>...</think>` span, `LocalOnPremLLMAdapter` enforces `temperature=0.0` + `/no_think` / bounded token budget + automatic `<think>...</think>` regex/stream stripping on `QueryRouter`, `QueryRewriter`, and `RelevanceGrader`, while streaming clean post-`<think>` answer tokens at `temperature=0.6, top_p=0.95, top_k=20` on `GroundedGenerator` (`deepseek-chat` uses `temperature=0.0` + JSON mode for control nodes).
+   - Because `empero-ai/Qwen3.8-*-Distill-GGUF` models are reasoning models that open responses with a `<think>...</think>` span, `LocalOnPremLLMAdapter` enforces native Ollama `/api/chat` with `"think": false`, `temperature=0.0` + bounded token budget + automatic `<think>...</think>` regex/stream stripping on `QueryRouter`, `QueryRewriter`, and `RelevanceGrader`, while streaming clean post-`<think>` answer tokens at `temperature=0.6, top_p=0.95, top_k=20` on `GroundedGenerator` (`deepseek-flash` uses `temperature=0.0` + JSON mode for control nodes).
 3. **DeepSeek Prefix Context Caching (`CLOUD_API`):**
    - Messages are ordered strictly **static-to-dynamic**:
      1. Static System Instruction + Citation Syntax Rules + Bilingual Few-Shot Examples ($\ge 1,024$ tokens, byte-identical across requests).

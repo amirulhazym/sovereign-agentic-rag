@@ -1,11 +1,11 @@
-"""Tests for the bounded 6-node LangGraph Agentic RAG state machine (max_retries=2)."""
+"""Tests for the adaptive confidence-gated LangGraph Agentic RAG state machine (max_retries=2)."""
 
 from pathlib import Path
 
 from app.agents.graph import AgenticRAGWorkflow, WorkflowEvent
-from app.agents.state import GraderOutput, RewriterOutput, RouterOutput
+from app.agents.state import GraderOutput, RewriterOutput
 from app.providers.base import FakeLLMProvider
-from app.providers.embeddings import FakeEmbeddingProvider, FakeRerankerProvider
+from app.providers.embeddings import FakeEmbeddingProvider, FakeRerankerProvider, ScoredParent
 from app.repositories.qdrant_repo import (
     InMemoryVectorRepository,
     VectorChunkUpsert,
@@ -101,13 +101,15 @@ async def _collect_events(
     return events
 
 
-async def test_workflow_direct_route_bypasses_retrieval(tmp_path: Path) -> None:
-    """Verify greetings routed as 'direct' skip retrieval and stream tokens directly."""
+async def test_workflow_direct_route_bypasses_retrieval_with_zero_control_llm_calls(
+    tmp_path: Path,
+) -> None:
+    """Verify deterministic QueryRouter routes greetings as direct with 0 control LLM calls."""
     sqlite_repo = SQLiteRepository(f"sqlite+aiosqlite:///{(tmp_path / 'wf1.db').as_posix()}")
     await sqlite_repo.init_schema()
     try:
         llm = FakeLLMProvider(
-            structured_responses=[RouterOutput(route="direct", detected_language="ms")],
+            structured_responses=[],  # Zero control-node LLM calls needed!
             stream_tokens=["Salam! ", "Ada apa yang boleh saya bantu?"],
         )
         workflow = AgenticRAGWorkflow(
@@ -126,6 +128,7 @@ async def test_workflow_direct_route_bypasses_retrieval(tmp_path: Path) -> None:
         assert "QueryRouter" in node_names
         assert "GroundedGenerator" in node_names
         assert "HybridRetriever" not in node_names
+        assert len(llm.calls) == 1  # Only streaming generator was invoked
 
         done = next(e for e in events if e.event_type == "done")
         assert done.retries_used == 0
@@ -135,28 +138,87 @@ async def test_workflow_direct_route_bypasses_retrieval(tmp_path: Path) -> None:
         await sqlite_repo.close()
 
 
-async def test_workflow_retries_once_then_succeeds_with_validated_citations(
+async def test_workflow_high_confidence_reranker_bypasses_rewriter_and_grader(
     tmp_path: Path,
 ) -> None:
-    """Verify RelevanceGrader rejection triggers retry loop and CitationValidator cleans output."""
+    """Verify Attempt-0 fast-path + tau_high confidence gate runs only 1 LLM call (Generator)."""
+    sqlite_repo = SQLiteRepository(f"sqlite+aiosqlite:///{(tmp_path / 'wf_fast.db').as_posix()}")
+    await sqlite_repo.init_schema()
+    vector_repo = InMemoryVectorRepository()
+    embedder = FakeEmbeddingProvider(dense_dim=16)
+    await _seed_policy_doc(sqlite_repo, vector_repo, embedder)
+
+    class _HighConfidenceReranker:
+        async def rerank(self, query: str, parents: list[ParentChunkRecord], top_k: int = 5):
+            return [ScoredParent(parent=p, score=0.92) for p in parents[:top_k]]
+
+    try:
+        llm = FakeLLMProvider(
+            structured_responses=[],  # Neither Router, Rewriter, nor Grader calls LLM!
+            stream_tokens=["Pekerja layak menuntut bayaran 2.0x gaji sejam ", "[1]."],
+            cache_hit_tokens=1024,
+        )
+        workflow = AgenticRAGWorkflow(
+            sqlite_repo=sqlite_repo,
+            vector_repo=vector_repo,
+            embedding_provider=embedder,
+            reranker_provider=_HighConfidenceReranker(),
+            llm_provider=llm,
+            max_retries=2,
+            reranker_tau_high=0.65,
+            reranker_tau_low=0.25,
+        )
+
+        events = await _collect_events(
+            workflow,
+            question="Apa prosedur tuntutan OT kalau kerja public holiday?",
+            collection_id="malaysian_enterprise_policy",
+        )
+        node_names = [e.node for e in events if e.event_type == "node_status"]
+        assert "QueryRewriter" not in node_names
+        assert len(llm.calls) == 1  # Single LLM call total!
+
+        # Verify pre-emit StreamingCitationGuard converted [1] -> [hr_policy_my:p12] in live tokens!
+        streamed = "".join(e.delta for e in events if e.event_type == "token")
+        assert "[hr_policy_my:p12]" in streamed
+        assert "[1]" not in streamed
+
+        citations_event = next(e for e in events if e.event_type == "citations")
+        assert [c.citation_key for c in citations_event.citations] == ["[hr_policy_my:p12]"]
+        assert citations_event.citation_mode == "inline"
+
+        done = next(e for e in events if e.event_type == "done")
+        assert done.retries_used == 0
+        assert done.attempt_traces[0].grader_bypassed is True
+        assert done.attempt_traces[0].grader_decision == "approved_fast_gate"
+    finally:
+        await sqlite_repo.close()
+
+
+async def test_workflow_retries_once_in_mid_band_then_succeeds_with_validated_citations(
+    tmp_path: Path,
+) -> None:
+    """Verify mid-band reranker invokes Grader, retries via QueryRewriter, and cleans cites."""
     sqlite_repo = SQLiteRepository(f"sqlite+aiosqlite:///{(tmp_path / 'wf2.db').as_posix()}")
     await sqlite_repo.init_schema()
     vector_repo = InMemoryVectorRepository()
     embedder = FakeEmbeddingProvider(dense_dim=16)
     await _seed_policy_doc(sqlite_repo, vector_repo, embedder)
 
+    class _MidBandReranker:
+        async def rerank(self, query: str, parents: list[ParentChunkRecord], top_k: int = 5):
+            return [ScoredParent(parent=p, score=0.45) for p in parents[:top_k]]
+
     try:
         llm = FakeLLMProvider(
             structured_responses=[
-                RouterOutput(route="single_collection", detected_language="mixed"),
-                # Attempt 0 rewrite -> Grader rejects
-                RewriterOutput(queries=["OT rules"], reasoning="initial"),
+                # Attempt 0: mid-band score -> Grader rejects
                 GraderOutput(
                     is_sufficient=False,
                     approved_parent_ids=[],
                     reason="Need BM holiday terminology",
                 ),
-                # Attempt 1 rewrite -> Grader approves
+                # Attempt 1: QueryRewriter expands -> Grader approves
                 RewriterOutput(
                     queries=["kerja lebih masa overtime public holiday hari kelepasan am"],
                     reasoning="expanded BM terms",
@@ -178,7 +240,7 @@ async def test_workflow_retries_once_then_succeeds_with_validated_citations(
             sqlite_repo=sqlite_repo,
             vector_repo=vector_repo,
             embedding_provider=embedder,
-            reranker_provider=FakeRerankerProvider(),
+            reranker_provider=_MidBandReranker(),
             llm_provider=llm,
             max_retries=2,
         )
@@ -198,13 +260,22 @@ async def test_workflow_retries_once_then_succeeds_with_validated_citations(
                 and e.status == "completed"
             )
         ]
-        assert len(rewriter_events) == 2
+        # Skipped on Attempt 0, ran once on Retry 1
+        assert len(rewriter_events) == 1
+
+        # Pre-emit guard must strip [phantom_doc:p99] before it ever emits as a token!
+        streamed = "".join(e.delta for e in events if e.event_type == "token")
+        assert "[phantom_doc:p99]" not in streamed
+        assert "[hr_policy_my:p12]" in streamed
 
         citations_event = next(e for e in events if e.event_type == "citations")
         assert [c.citation_key for c in citations_event.citations] == ["[hr_policy_my:p12]"]
 
         done = next(e for e in events if e.event_type == "done")
         assert done.retries_used == 1
+        assert len(done.attempt_traces) == 2  # Attempt 0 and Attempt 1 preserved!
+        assert done.attempt_traces[0].attempt == 0
+        assert done.attempt_traces[1].attempt == 1
         assert done.cache_hit_tokens == 1024
         assert done.refusal_triggered is False
         assert "[hr_policy_my:p12]" in done.answer
@@ -226,14 +297,9 @@ async def test_workflow_caps_at_max_retries_2_and_emits_graceful_refusal(
     try:
         llm = FakeLLMProvider(
             structured_responses=[
-                RouterOutput(route="single_collection", detected_language="ms"),
-                # Initial (attempt 0) + Retry 1 + Retry 2 = 3 retrieval cycles total
-                RewriterOutput(queries=["kata laluan wifi"], reasoning="attempt 0"),
-                GraderOutput(is_sufficient=False, approved_parent_ids=[], reason="irrelevant"),
+                # Attempt 0 low score (< tau_low) -> Retry 1 rewrite -> Retry 2 rewrite -> Refusal
                 RewriterOutput(queries=["password guest wifi"], reasoning="retry 1"),
-                GraderOutput(is_sufficient=False, approved_parent_ids=[], reason="irrelevant"),
                 RewriterOutput(queries=["akses rangkaian tetamu"], reasoning="retry 2"),
-                GraderOutput(is_sufficient=False, approved_parent_ids=[], reason="irrelevant"),
             ],
             stream_tokens=["MUST NOT BE CALLED"],
         )
@@ -252,23 +318,24 @@ async def test_workflow_caps_at_max_retries_2_and_emits_graceful_refusal(
             collection_id="malaysian_enterprise_policy",
         )
 
-        rewriter_completed = [
+        retriever_completed = [
             e
             for e in events
             if (
                 e.event_type == "node_status"
-                and e.node == "QueryRewriter"
+                and e.node == "HybridRetriever"
                 and e.status == "completed"
             )
         ]
         # Exactly 3 retrieval cycles (attempt 0, retry 1, retry 2)
-        assert len(rewriter_completed) == 3
+        assert len(retriever_completed) == 3
 
         citations_event = next(e for e in events if e.event_type == "citations")
         assert citations_event.citations == []
 
         done = next(e for e in events if e.event_type == "done")
         assert done.retries_used == 2
+        assert len(done.attempt_traces) == 3
         assert done.refusal_triggered is True
         assert "maaf" in done.answer.lower()
         assert "MUST NOT BE CALLED" not in done.answer
@@ -290,8 +357,6 @@ async def test_workflow_enforces_strict_collection_isolation(tmp_path: Path) -> 
     try:
         llm = FakeLLMProvider(
             structured_responses=[
-                RouterOutput(route="single_collection", detected_language="en"),
-                RewriterOutput(queries=["overtime policy"], reasoning="attempt 0"),
                 RewriterOutput(queries=["public holiday claim"], reasoning="retry 1"),
                 RewriterOutput(queries=["Klausa 4.2"], reasoning="retry 2"),
             ]

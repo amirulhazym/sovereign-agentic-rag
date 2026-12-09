@@ -45,9 +45,9 @@ class _SSEAccumulator:
                 if key:
                     self.citations.append(key)
                 context_text = str(
-                    source.get("snippet")
+                    source.get("content")
                     or source.get("excerpt")
-                    or source.get("content")
+                    or source.get("snippet")
                     or ""
                 ).strip()
                 if context_text:
@@ -88,7 +88,7 @@ class HTTPTargetAdapter(RAGTargetAdapter):
         *,
         base_url: str = "http://localhost:8000",
         inference_mode: Literal["LOCAL_ONPREM", "CLOUD_API"] | None = None,
-        timeout_seconds: float = 120.0,
+        timeout_seconds: float = 180.0,
         http_client: httpx.AsyncClient | None = None,
     ) -> None:
         self._base_url = base_url.rstrip("/")
