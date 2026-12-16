@@ -31,7 +31,9 @@ async def stream_chat(
     chat_service: Annotated[ChatService, Depends(get_chat_service)],
 ) -> StreamingResponse:
     """Validate/auto-route workspace before opening SSE stream and monitor disconnect."""
-    collection, session_id, chat_history, mode = await chat_service.prepare_stream(payload)
+    collection, session_id, chat_history, mode, prior_ctx = (
+        await chat_service.prepare_stream_with_context(payload)
+    )
     return StreamingResponse(
         chat_service.stream_events(
             request=payload,
@@ -39,6 +41,7 @@ async def stream_chat(
             session_id=session_id,
             chat_history=chat_history,
             mode=mode,
+            prior_ctx=prior_ctx,
             is_disconnected=request.is_disconnected,
         ),
         media_type="text/event-stream",

@@ -162,7 +162,6 @@ class ChatService:
         self._max_retries = max_retries
         self._tau_high = reranker_tau_high
         self._tau_low = reranker_tau_low
-        self._pending_prior_context: dict[str, PriorTurnContext] = {}
 
     async def _build_prior_turn_context(
         self,
@@ -265,10 +264,16 @@ class ChatService:
             prior_turn_failed_or_refused=prior_failed_or_refused,
         )
 
-    async def prepare_stream(
+    async def prepare_stream_with_context(
         self, request: ChatStreamRequest
-    ) -> tuple[CollectionRead, str, list[ChatMessage], Literal["LOCAL_ONPREM", "CLOUD_API"]]:
-        """Validate/auto-route collection & provider, sanitize history, and record user turn."""
+    ) -> tuple[
+        CollectionRead,
+        str,
+        list[ChatMessage],
+        Literal["LOCAL_ONPREM", "CLOUD_API"],
+        PriorTurnContext,
+    ]:
+        """Validate/auto-route collection & provider, sanitize history, and return prior context."""
         if request.collection_id in {"auto", "all"}:
             collections = await self._sqlite.list_collections()
             if not collections:
@@ -301,7 +306,6 @@ class ChatService:
         # Load prior turns BEFORE inserting the current user question to avoid duplicate tail
         prior_records = await self._sqlite.list_session_messages(session_id)
         prior_ctx = await self._build_prior_turn_context(prior_records, collection.id)
-        self._pending_prior_context[session_id] = prior_ctx
 
         raw_history = [
             ChatMessage(role=msg.role, content=msg.content) for msg in prior_records
@@ -315,6 +319,15 @@ class ChatService:
             content=request.question,
             inference_mode=mode,
         )
+        return collection, session_id, chat_history, mode, prior_ctx
+
+    async def prepare_stream(
+        self, request: ChatStreamRequest
+    ) -> tuple[CollectionRead, str, list[ChatMessage], Literal["LOCAL_ONPREM", "CLOUD_API"]]:
+        """Validate/auto-route collection & provider, sanitize history, and record user turn."""
+        collection, session_id, chat_history, mode, _ = (
+            await self.prepare_stream_with_context(request)
+        )
         return collection, session_id, chat_history, mode
 
     async def stream_events(
@@ -325,6 +338,7 @@ class ChatService:
         session_id: str,
         chat_history: list[ChatMessage],
         mode: Literal["LOCAL_ONPREM", "CLOUD_API"],
+        prior_ctx: PriorTurnContext | None = None,
         is_disconnected: Callable[[], Awaitable[bool]] | None = None,
     ) -> AsyncIterator[str]:
         """Execute AgenticRAGWorkflow, persist rich execution traces, and yield typed SSE frames."""
@@ -341,7 +355,17 @@ class ChatService:
         )
         agent_trace: list[dict[str, Any]] = []
         was_auto_routed = request.collection_id in {"auto", "all"}
-        prior_ctx = self._pending_prior_context.pop(session_id, None) or PriorTurnContext()
+        if prior_ctx is None:
+            persisted_records = await self._sqlite.list_session_messages(session_id)
+            if (
+                persisted_records
+                and persisted_records[-1].role == "user"
+                and persisted_records[-1].content == request.question
+            ):
+                persisted_records = persisted_records[:-1]
+            prior_ctx = await self._build_prior_turn_context(
+                persisted_records, collection.id
+            )
         effective_scope = "auto" if was_auto_routed else collection.id
 
         try:

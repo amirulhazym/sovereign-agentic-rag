@@ -160,7 +160,7 @@ def create_app(
         title="Sovereign Agentic RAG API",
         version=resolved_settings.app_version,
         description=(
-            "Zero-cost, dual-mode (LOCAL_ONPREM Qwen3.8 / CLOUD_API DeepSeek) "
+            "Local-first, cost-optimized, dual-mode (LOCAL_ONPREM Qwen3.8 / CLOUD_API DeepSeek) "
             "Agentic RAG platform with Qdrant Hybrid RRF and typed SSE streaming."
         ),
         lifespan=lifespan,

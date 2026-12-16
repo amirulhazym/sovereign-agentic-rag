@@ -2,7 +2,7 @@
 
 **A zero-infrastructure-cost (`$0`), containerized, bilingual (EN / BM / BM-EN Code-Switching) Agentic RAG platform built for air-gapped on-premises sovereignty, DeepSeek V4 prefix-cached cloud inference, dual-audience `/chat` + `/studio` UX, and 3-Judge Hybrid Confidence-Cascading evaluation.**
 
-> **Project Status (`v3.1` Production Release):** Complete end-to-end across **Backend (`backend/`)**, **Dual-Surface Next.js UI (`frontend/` — `/chat` Executive Workspace + `/studio` Developer Glass-Box Console)**, **3-Judge Hybrid Evaluation & Confidence Cascade Harness (`eval/`)**, and **Multi-Stage Docker Compose + Zero-Docker Workstation Launcher**.
+> **Project Status (`v3.1` Production Release):** Complete end-to-end across **Backend (`backend/`)**, **Dual-Surface Next.js UI (`frontend/`: `/chat` Executive Workspace + `/studio` Developer Glass-Box Console)**, **3-Judge Hybrid Evaluation & Confidence Cascade Pipeline (`eval/`)**, and **Multi-Stage Docker Compose + Zero-Docker Workstation Launcher**.
 
 ---
 
@@ -35,6 +35,7 @@ Measured live via `python -m eval_harness.runner` across **12 stratified samples
 | **`ConfidenceCascade` (`LocalNLI -> ollama @ 0.85`)** | **`0.9790`** | **`0.9720`** | **`0.9825`** | **`1.000 / 0.982`** | **`1.000`** | **`100.0%`** | **`58.3%`** | **`1.80x` speedup** | **`$0.000000`** (`-41.7%` compute) | **`0.000000`** |
 
 - **Inter-Judge Agreement (Cohen's Kappa):** **`1.0000`** (`100.00%` raw `PASS`/`FAIL` agreement across all judge pairs).
+- **Metric Implementation Scope (`v3.1`):** `Faithfulness`, `Answer Relevancy`, `Context Precision`, and `Refusal Accuracy` are computed via direct structured-JSON prompts (`DeepSeekLLMJudge`, `LocalNLIVerifier`, `TypeSafeJEVEvaluator`) rather than importing the upstream `ragas` Python library (see `Known Limitations & Production Roadmap` below for technical rationale and planned adapter).
 - **TypeSafe JEV (`typesafe/jev-1.14` via OpenRouter):** First-class `TypeSafeJEVEvaluator` implemented and unit-tested (`--judges all_cloud` when `OPENROUTER_API_KEY` is configured).
 
 ---
@@ -134,7 +135,7 @@ flowchart TD
         CloudLLM["CLOUD_API (Cache-Optimized)<br/>DeepSeek V4 (deepseek-flash)<br/>Static >=1,024-tok Prefix Context Caching"]
     end
 
-    subgraph Eval_Tier["6. Decoupled 3-Judge Hybrid Evaluation Harness (eval/ CLI)"]
+    subgraph Eval_Tier["6. Decoupled 3-Judge Hybrid Evaluation Pipeline (eval/ CLI)"]
         EvalRunner["golden_dataset.jsonl (36 EN/BM/Mixed + Refusal Traps)<br/>LocalNLIVerifier ($0 ONNX) | TypeSafeJEV (OpenRouter)<br/>DeepSeekLLMJudge (deepseek-flash/Ollama) | ConfidenceCascade"]
     end
 
@@ -202,7 +203,7 @@ To enable **`CLOUD_API`** (DeepSeek V4 `deepseek-flash` with Prefix Context Cach
 - **[System Architecture & Reverse-Engineering Guide (`docs/Architecture.md`)](docs/Architecture.md)** — Component seams, SQLite & Qdrant schemas, LangGraph workflow, SSE contract, and *"Under the Hood"* deep dives.
 - **[Design System (`docs/Design-System.md`)](docs/Design-System.md)** — UI tokens, dual-surface layout, Agent Execution Stepper, and Evidence Drawer specs.
 - **[Evaluation Sub-Project (`docs/Eval-Subproject.md`)](docs/Eval-Subproject.md)** — `BaseJudgeEvaluator` seam, 3-Judge Hybrid scoring algorithms, Confidence Cascade, and Cohen's Kappa reporting.
-- **[Standalone Evaluation Harness Guide (`eval/README.md`)](eval/README.md)** — Setup and CLI benchmark commands (`--judges all_local`, `local_nli,deepseek,cascade`, `all_cloud`).
+- **[Standalone Evaluation Pipeline Guide (`eval/README.md`)](eval/README.md)** - Setup and CLI benchmark commands (`--judges all_local`, `local_nli,deepseek,cascade`, `all_cloud`).
 - **[Next.js Frontend Workspace Guide (`frontend/README.md`)](frontend/README.md)** — `/chat` + `/studio` components, typed `ReadableStream` SSE client, and Vitest/build commands.
 - **[Domain & Architecture Glossary (`GLOSSARY.md`)](GLOSSARY.md)** — Canonical project vocabulary.
 - **[Agent Engineering Rules (`AGENTS.md`)](AGENTS.md)** — Architectural invariants, TDD discipline, and verification commands.
@@ -212,10 +213,10 @@ To enable **`CLOUD_API`** (DeepSeek V4 `deepseek-flash` with Prefix Context Cach
 ## Verified Test Suites & Evaluation Commands
 
 ```bash
-# Backend unit, ingestion, LangGraph, v3.1 Studio & SSE contract tests (48 tests, ruff clean)
+# Backend unit, ingestion, LangGraph, v3.1 Studio & SSE contract tests (62 tests, ruff clean)
 cd backend && .venv/Scripts/ruff.exe check app tests && .venv/Scripts/pytest.exe tests -v
 
-# Standalone 3-Judge Hybrid eval harness tests & lint (21 tests, ruff clean)
+# Standalone 3-Judge Hybrid evaluation pipeline tests & lint (21 tests, ruff clean)
 cd eval && .venv/Scripts/ruff.exe check eval_harness tests && .venv/Scripts/pytest.exe tests -v
 
 # Run 3-way air-gapped local benchmark (LocalNLI vs Ollama vs Cascade)
@@ -231,12 +232,25 @@ cd eval && .venv/Scripts/python.exe -m eval_harness.runner \
   --llm-backend deepseek --llm-model deepseek-flash --jev-backend onnx \
   --report-name benchmark_report_v31
 
-# Next.js workspace typecheck, ESLint, Vitest (12 tests) & production build (exFAT-safe on Windows)
+# Next.js workspace typecheck, ESLint, Vitest (16 tests) & production build (exFAT-safe on Windows)
 cd frontend && npm run typecheck && npm run lint && npm test -- --run && npm run build
 ```
 
 ---
 
+## Known Limitations & Production Roadmap
+
+This `v3.1` release prioritizes local-first sovereignty, deterministic retrieval/citation verification, and clean modular seams on single-node hardware. Known operational boundaries and planned production upgrades:
+
+- **Single-Tenant Local Auth Scope:** `collection_id` payload isolation is enforced strictly at the Qdrant query layer, while multi-tenant JWT/RBAC authentication and `/studio` admin role separation are planned for enterprise multi-user deployment.
+- **Native PDF Extraction (No OCR Yet):** `PyMuPDF4LLM` preserves headings, tables, and page numbers cleanly on text-based PDFs; scanned image-only PDFs require a dedicated OCR preprocessing stage (e.g., PaddleOCR / Tesseract / Cloud Vision) before chunking.
+- **Benchmark Suite Scope & Live Judge Coverage:** Live `v3.1` metrics are measured on `N=12` stratified EN/BM/BM-EN queries (`10` answerable + `2` unanswerable traps) running live `LocalNLIVerifier` -> `DeepSeekLLMJudge` (`deepseek-flash` / local Ollama), while `TypeSafeJEVEvaluator` (`typesafe/jev-1.14` via OpenRouter) is unit-tested and ready for live `--judges all_cloud` runs once `OPENROUTER_API_KEY` is configured.
+- **Provider-Agnostic Evaluator Interfaces (Planned):** Refactor vendor-specific judge class names (`DeepSeekLLMJudge`, `TypeSafeJEVEvaluator`) into provider-agnostic **`LLM-as-a-Judge` (`LLMAsAJudge`)** and **`DecisionModel-as-a-Judge` (`DecisionModelAsJudge`)** interfaces so evaluator backends (such as JEV 1.14, SubQ Snap 1.3, Gemini Decision 2, or open-source LLMs) can be swapped via configuration without vendor lock-in.
+- **Upstream `ragas` Adapter Integration (Planned):** `v3.1` implements custom RAGAs-style metrics (`Faithfulness`, `Answer Relevancy`, `Context Precision`, `Refusal Accuracy`) via direct structured-JSON prompts rather than importing the upstream `ragas` package. In the 2025 RAG pipeline (`malay-qa-bot-rag`), running upstream `ragas` across full knowledge bases on free-tier APIs hit RPM/TPM rate limits across both generator and evaluator calls alongside unthrottled batch setup constraints, causing partial call failures that surfaced as `NaN` scores and `IndexError` on empty parsed lists. Direct structured-JSON scoring was prioritized first in `v3.1` for deterministic schema control and rate-limit resilience, with a rate-limited, retry-aware upstream `ragas` adapter planned next for standardized cross-framework comparison.
+- **Single-Node Persistence & Background Workers:** SQLite WAL + FastAPI `BackgroundTasks` ingestion is tailored for single-workstation deployment; multi-replica production scaling transitions to PostgreSQL + Redis/ARQ background queues and distributed Qdrant.
+
+---
+
 ## Author
 
-**Amirulhazym** — [GitHub](https://github.com/amirulhazym) · [Previous Prototype (`malay-qa-bot-rag`)](https://github.com/amirulhazym/malay-qa-bot-rag)
+**Amirulhazym** | [GitHub](https://github.com/amirulhazym) · [Previous Prototype (`malay-qa-bot-rag`)](https://github.com/amirulhazym/malay-qa-bot-rag)

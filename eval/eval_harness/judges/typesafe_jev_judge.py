@@ -109,7 +109,7 @@ class TypeSafeJEVEvaluator(BaseJudgeEvaluator):
         headers = {
             "Content-Type": "application/json",
             "HTTP-Referer": "https://github.com/amirulhazym/sovereign-agentic-rag",
-            "X-Title": "Sovereign Agentic RAG Eval Harness",
+            "X-Title": "Sovereign Agentic RAG Evaluation Pipeline",
         }
         if self._api_key:
             headers["Authorization"] = f"Bearer {self._api_key}"
