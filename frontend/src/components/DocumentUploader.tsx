@@ -125,7 +125,7 @@ export function DocumentUploader({
           ref={inputRef}
           data-testid="document-file-input"
           type="file"
-          accept=".pdf,.md,.txt"
+          accept=".pdf,.md,.txt,.docx,.xlsx,.csv,.png,.jpg,.jpeg"
           multiple
           className="sr-only"
           onChange={(e) => void handleFiles(e.target.files)}
@@ -138,10 +138,10 @@ export function DocumentUploader({
         >
           <UploadCloud className="h-4 w-4 text-sovereign" aria-hidden="true" />
           <span className="font-medium text-textPrimary">
-            {isUploading ? "Uploading..." : "Upload .pdf / .md / .txt"}
+            {isUploading ? "Uploading..." : "Upload PDF, DOCX, XLSX, CSV, MD, TXT, PNG/JPG"}
           </span>
           <span className="text-[11px] text-textSecondary">
-            Drag &amp; drop or click (async SHA-256)
+            Drag &amp; drop or click (Docling + RapidOCR + Tabular SQL)
           </span>
         </button>
       </div>

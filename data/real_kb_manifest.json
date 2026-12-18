@@ -1,0 +1,233 @@
+{
+  "manifest_version": "3.2.0",
+  "description": "21 curated real public multi-format knowledge base documents with verified official HTTPS source URLs and licenses (zero synthetic or AI-generated documents).",
+  "collections": [
+    {
+      "id": "my_regulatory_employment",
+      "name": "Malaysian Regulatory & Employment",
+      "description": "Official Malaysian public federal statutes from AGC LOM covering Employment Act 1955 (Act 265), OSHA 1994 (Act 514), Computer Crimes Act 1997 (Act 563), and Electronic Commerce Act 2006 (Act 658)."
+    },
+    {
+      "id": "ai_engineering_reference",
+      "name": "AI & Engineering Technical Reference",
+      "description": "Primary research papers (RAG, CRAG, Self-RAG, IBM Docling, TypeSafe JEV), IETF RFC 8259, OWASP LLM Top 10, Qdrant/FastAPI specs, and DOCX technical samples."
+    },
+    {
+      "id": "structured_data_visual_ocr",
+      "name": "Structured Data & Visual OCR Docs",
+      "description": "Official Malaysian DOSM / data.gov.my open CSV economic datasets, multi-sheet XLSX workbooks, and real PNG/JPG OCR reference images."
+    }
+  ],
+  "documents": [
+    {
+      "id": "malaysia_employment_act_1955_act265",
+      "collection_id": "my_regulatory_employment",
+      "filename": "malaysia_employment_act_1955_act265.pdf",
+      "format": "pdf",
+      "language": "en",
+      "source_org": "Attorney General's Chambers of Malaysia (LOM)",
+      "source_url": "https://lom.agc.gov.my/ilims/upload/portal/akta/LOM/EN/Act%20265.pdf",
+      "license": "Public Malaysian Federal Legislation"
+    },
+    {
+      "id": "malaysia_osha_1994_act514",
+      "collection_id": "my_regulatory_employment",
+      "filename": "malaysia_osha_1994_act514.pdf",
+      "format": "pdf",
+      "language": "en",
+      "source_org": "Attorney General's Chambers of Malaysia (LOM)",
+      "source_url": "https://lom.agc.gov.my/ilims/upload/portal/akta/LOM/EN/Act%20514.pdf",
+      "license": "Public Malaysian Federal Legislation"
+    },
+    {
+      "id": "malaysia_computer_crimes_1997_act563",
+      "collection_id": "my_regulatory_employment",
+      "filename": "malaysia_computer_crimes_1997_act563.pdf",
+      "format": "pdf",
+      "language": "en",
+      "source_org": "Attorney General's Chambers of Malaysia (LOM)",
+      "source_url": "https://lom.agc.gov.my/ilims/upload/portal/akta/LOM/EN/Act%20563.pdf",
+      "license": "Public Malaysian Federal Legislation"
+    },
+    {
+      "id": "malaysia_electronic_commerce_2006_act658",
+      "collection_id": "my_regulatory_employment",
+      "filename": "malaysia_electronic_commerce_2006_act658.pdf",
+      "format": "pdf",
+      "language": "en",
+      "source_org": "Attorney General's Chambers of Malaysia (LOM)",
+      "source_url": "https://lom.agc.gov.my/ilims/upload/portal/akta/LOM/EN/Act%20658.pdf",
+      "license": "Public Malaysian Federal Legislation"
+    },
+    {
+      "id": "arxiv_2005_11401_rag",
+      "collection_id": "ai_engineering_reference",
+      "filename": "arxiv_2005_11401_rag.pdf",
+      "format": "pdf",
+      "language": "en",
+      "source_org": "arXiv (Lewis et al., 2020)",
+      "source_url": "https://arxiv.org/pdf/2005.11401.pdf",
+      "license": "arXiv.org perpetual non-exclusive license"
+    },
+    {
+      "id": "arxiv_2401_15884_crag",
+      "collection_id": "ai_engineering_reference",
+      "filename": "arxiv_2401_15884_crag.pdf",
+      "format": "pdf",
+      "language": "en",
+      "source_org": "arXiv (Yan et al., 2024 - Corrective RAG)",
+      "source_url": "https://arxiv.org/pdf/2401.15884.pdf",
+      "license": "arXiv.org perpetual non-exclusive license"
+    },
+    {
+      "id": "arxiv_2310_11511_self_rag",
+      "collection_id": "ai_engineering_reference",
+      "filename": "arxiv_2310_11511_self_rag.pdf",
+      "format": "pdf",
+      "language": "en",
+      "source_org": "arXiv (Asai et al., 2023 - Self-RAG)",
+      "source_url": "https://arxiv.org/pdf/2310.11511.pdf",
+      "license": "arXiv.org perpetual non-exclusive license"
+    },
+    {
+      "id": "arxiv_2408_09869_docling",
+      "collection_id": "ai_engineering_reference",
+      "filename": "arxiv_2408_09869_docling.pdf",
+      "format": "pdf",
+      "language": "en",
+      "source_org": "IBM Research / arXiv (Docling Technical Report)",
+      "source_url": "https://arxiv.org/pdf/2408.09869.pdf",
+      "license": "CC BY 4.0 / arXiv"
+    },
+    {
+      "id": "arxiv_2609_26550_jev_judge",
+      "collection_id": "ai_engineering_reference",
+      "filename": "arxiv_2609_26550_jev_judge.pdf",
+      "format": "pdf",
+      "language": "en",
+      "source_org": "TypeSafe AI / arXiv (JEV-as-a-Judge)",
+      "source_url": "https://arxiv.org/pdf/2609.26550.pdf",
+      "license": "arXiv.org perpetual non-exclusive license"
+    },
+    {
+      "id": "ietf_rfc8259_json",
+      "collection_id": "ai_engineering_reference",
+      "filename": "ietf_rfc8259_json.txt",
+      "format": "txt",
+      "language": "en",
+      "source_org": "IETF RFC Editor",
+      "source_url": "https://www.rfc-editor.org/rfc/rfc8259.txt",
+      "license": "IETF Trust Legal Provisions"
+    },
+    {
+      "id": "owasp_llm_top10_readme",
+      "collection_id": "ai_engineering_reference",
+      "filename": "owasp_llm_top10_readme.md",
+      "format": "md",
+      "language": "en",
+      "source_org": "OWASP Foundation",
+      "source_url": "https://raw.githubusercontent.com/OWASP/www-project-top-10-for-large-language-model-applications/main/README.md",
+      "license": "CC BY-SA 4.0"
+    },
+    {
+      "id": "qdrant_architecture_readme",
+      "collection_id": "ai_engineering_reference",
+      "filename": "qdrant_architecture_readme.md",
+      "format": "md",
+      "language": "en",
+      "source_org": "Qdrant",
+      "source_url": "https://raw.githubusercontent.com/qdrant/qdrant/master/README.md",
+      "license": "Apache-2.0"
+    },
+    {
+      "id": "fastapi_framework_readme",
+      "collection_id": "ai_engineering_reference",
+      "filename": "fastapi_framework_readme.md",
+      "format": "md",
+      "language": "en",
+      "source_org": "FastAPI",
+      "source_url": "https://raw.githubusercontent.com/fastapi/fastapi/master/README.md",
+      "license": "MIT"
+    },
+    {
+      "id": "docling_code_blocks_sample",
+      "collection_id": "ai_engineering_reference",
+      "filename": "docling_code_blocks_sample.docx",
+      "format": "docx",
+      "language": "en",
+      "source_org": "IBM Docling Project",
+      "source_url": "https://raw.githubusercontent.com/docling-project/docling/main/tests/data/docx/sources/docx_code_blocks.docx",
+      "license": "MIT"
+    },
+    {
+      "id": "dosm_gdp_quarterly_real",
+      "collection_id": "structured_data_visual_ocr",
+      "filename": "dosm_gdp_quarterly_real.csv",
+      "format": "csv",
+      "language": "en",
+      "source_org": "Department of Statistics Malaysia (OpenDOSM)",
+      "source_url": "https://storage.dosm.gov.my/gdp/gdp_qtr_real.csv",
+      "license": "CC BY 4.0 (Malaysia Open Data)"
+    },
+    {
+      "id": "dosm_labour_force_monthly",
+      "collection_id": "structured_data_visual_ocr",
+      "filename": "dosm_labour_force_monthly.csv",
+      "format": "csv",
+      "language": "en",
+      "source_org": "Department of Statistics Malaysia (OpenDOSM)",
+      "source_url": "https://storage.dosm.gov.my/labour/lfs_month.csv",
+      "license": "CC BY 4.0 (Malaysia Open Data)"
+    },
+    {
+      "id": "dosm_household_income",
+      "collection_id": "structured_data_visual_ocr",
+      "filename": "dosm_household_income.csv",
+      "format": "csv",
+      "language": "en",
+      "source_org": "Department of Statistics Malaysia (OpenDOSM)",
+      "source_url": "https://storage.dosm.gov.my/hies/hh_income.csv",
+      "license": "CC BY 4.0 (Malaysia Open Data)"
+    },
+    {
+      "id": "datagov_malaysia_fuelprice",
+      "collection_id": "structured_data_visual_ocr",
+      "filename": "datagov_malaysia_fuelprice.csv",
+      "format": "csv",
+      "language": "en",
+      "source_org": "Malaysia Open Data Portal (data.gov.my)",
+      "source_url": "https://storage.data.gov.my/commodities/fuelprice.csv",
+      "license": "CC BY 4.0 (Malaysia Open Data)"
+    },
+    {
+      "id": "docling_tabular_workbook_01",
+      "collection_id": "structured_data_visual_ocr",
+      "filename": "docling_tabular_workbook_01.xlsx",
+      "format": "xlsx",
+      "language": "en",
+      "source_org": "IBM Docling Project",
+      "source_url": "https://raw.githubusercontent.com/docling-project/docling/main/tests/data/xlsx/sources/xlsx_01.xlsx",
+      "license": "MIT"
+    },
+    {
+      "id": "rapidocr_transparent_text_sample",
+      "collection_id": "structured_data_visual_ocr",
+      "filename": "rapidocr_transparent_text_sample.png",
+      "format": "png",
+      "language": "en",
+      "source_org": "RapidOCR Official Test Suite",
+      "source_url": "https://raw.githubusercontent.com/RapidAI/RapidOCR/main/python/tests/test_files/black_font_color_transparent.png",
+      "license": "Apache-2.0"
+    },
+    {
+      "id": "rapidocr_english_doc_sample",
+      "collection_id": "structured_data_visual_ocr",
+      "filename": "rapidocr_english_doc_sample.jpg",
+      "format": "jpg",
+      "language": "en",
+      "source_org": "RapidOCR Official Test Suite",
+      "source_url": "https://raw.githubusercontent.com/RapidAI/RapidOCR/main/python/tests/test_files/en.jpg",
+      "license": "Apache-2.0"
+    }
+  ]
+}

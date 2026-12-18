@@ -857,8 +857,13 @@ export function StudioApp() {
                       >
                         <option value="">Any</option>
                         <option value="pdf">pdf</option>
+                        <option value="docx">docx</option>
+                        <option value="xlsx">xlsx</option>
+                        <option value="csv">csv</option>
                         <option value="md">md</option>
                         <option value="txt">txt</option>
+                        <option value="png">png (OCR)</option>
+                        <option value="jpg">jpg (OCR)</option>
                       </select>
                     </div>
                   </div>
@@ -1216,9 +1221,26 @@ export function StudioApp() {
                             aria-hidden="true"
                           />
                           <div className="min-w-0">
-                            <p className="truncate text-xs font-medium text-textPrimary">
-                              {doc.filename}
-                            </p>
+                            <div className="flex items-center gap-1.5">
+                              <span
+                                className={`shrink-0 rounded px-1.5 py-0.5 font-mono text-[9px] font-semibold uppercase ${
+                                  doc.doc_type === "xlsx" || doc.doc_type === "csv"
+                                    ? "bg-amber-500/15 text-amber-300"
+                                    : doc.doc_type === "png" || doc.doc_type === "jpg"
+                                      ? "bg-sky-500/15 text-sky-300"
+                                      : doc.doc_type === "docx"
+                                        ? "bg-indigo-500/15 text-indigo-300"
+                                        : "bg-sovereign/15 text-sovereign"
+                                }`}
+                              >
+                                {doc.doc_type === "png" || doc.doc_type === "jpg"
+                                  ? `${doc.doc_type}/OCR`
+                                  : doc.doc_type}
+                              </span>
+                              <p className="truncate text-xs font-medium text-textPrimary">
+                                {doc.filename}
+                              </p>
+                            </div>
                             <p className="font-mono text-[10px] text-textSecondary">
                               {doc.status} · {doc.language.toUpperCase()} · {doc.page_count}p ·{" "}
                               {doc.chunk_count} chunks
@@ -1242,7 +1264,7 @@ export function StudioApp() {
               {/* Right Column: Live ParentChunk & ChildChunk + Breadcrumb Inspector */}
               <div className="rounded-xl border border-borderSubtle bg-surface p-4 lg:col-span-7">
                 <h2 className="mb-3 font-mono text-xs font-semibold uppercase tracking-wider text-textSecondary">
-                  PyMuPDF4LLM ParentChunk &amp; ChildChunk Inspector
+                  Docling + RapidOCR ParentChunk &amp; ChildChunk Inspector
                 </h2>
                 {loadingChunks ? (
                   <p className="py-10 text-center font-mono text-xs text-textSecondary">

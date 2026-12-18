@@ -6,6 +6,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.services.parsers.base import SupportedDocType
+
 
 class DocumentStatus(StrEnum):
     """Ingestion lifecycle states persisted in SQLite and polled by Next.js."""
@@ -48,7 +50,7 @@ class DocumentCreate(BaseModel):
     doc_id: str
     collection_id: str
     filename: str
-    doc_type: Literal["pdf", "md", "txt"]
+    doc_type: SupportedDocType
     language: Literal["en", "ms", "mixed"] = "mixed"
     content_hash: str
 
@@ -61,7 +63,7 @@ class DocumentRead(BaseModel):
     doc_id: str
     collection_id: str
     filename: str
-    doc_type: Literal["pdf", "md", "txt"]
+    doc_type: SupportedDocType
     language: Literal["en", "ms", "mixed"]
     content_hash: str
     page_count: int = 0
@@ -100,9 +102,23 @@ class ChildChunkRecord(BaseModel):
     filename: str
     page_number: int
     language: Literal["en", "ms", "mixed"]
-    doc_type: Literal["pdf", "md", "txt"]
+    doc_type: SupportedDocType
     breadcrumb: str
     content: str
+
+
+class TabularDatasetRecord(BaseModel):
+    """Persisted structured sheet/CSV dataset enabling zero-hallucination numeric queries."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    table_id: str
+    doc_id: str
+    collection_id: str
+    table_name: str
+    columns: list[str]
+    rows: list[dict[str, Any]] = Field(default_factory=list)
+    row_count: int = 0
 
 
 class ChatSessionRead(BaseModel):

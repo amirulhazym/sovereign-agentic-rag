@@ -1,0 +1,4 @@
+# Optional full IBM Docling + TableFormer engine for Docker / HF Spaces / local CPU workstations.
+# Install with CPU PyTorch wheels to avoid 2.5GB CUDA downloads on CPU-only machines:
+#   uv pip install --extra-index-url https://download.pytorch.org/whl/cpu -r requirements-ocr.txt
+docling>=2.15.0

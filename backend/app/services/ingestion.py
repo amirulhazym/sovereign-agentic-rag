@@ -10,13 +10,19 @@ from pydantic import BaseModel, ConfigDict
 from app.providers.embeddings import EmbeddingProvider
 from app.repositories.qdrant_repo import VectorChunkUpsert, VectorRepository
 from app.repositories.sqlite_repo import SQLiteRepository
-from app.schemas.workspace import DocumentCreate, DocumentRead, DocumentStatus
+from app.schemas.workspace import (
+    DocumentCreate,
+    DocumentRead,
+    DocumentStatus,
+    TabularDatasetRecord,
+)
 from app.services.chunking import (
     HierarchicalChunker,
     detect_doc_type,
     detect_language,
-    extract_pages,
 )
+from app.services.parsers.base import DocumentParser
+from app.services.parsers.docling_parser import DoclingRapidOCRParser
 
 logger = logging.getLogger(__name__)
 
@@ -40,11 +46,13 @@ class DocumentIngestionService:
         vector_repo: VectorRepository,
         embedding_provider: EmbeddingProvider,
         chunker: HierarchicalChunker | None = None,
+        parser: DocumentParser | None = None,
     ) -> None:
         self._sqlite = sqlite_repo
         self._vectors = vector_repo
         self._embedder = embedding_provider
         self._chunker = chunker or HierarchicalChunker()
+        self._parser = parser or DoclingRapidOCRParser()
 
     async def prepare_upload(
         self,
@@ -95,7 +103,7 @@ class DocumentIngestionService:
         await self._sqlite.update_document_status(doc_id, DocumentStatus.INDEXING)
         try:
             doc_type = detect_doc_type(filename)
-            pages, parents, children, detected_lang = await asyncio.to_thread(
+            pages, parents, children, tables, detected_lang = await asyncio.to_thread(
                 self._extract_and_chunk_sync,
                 file_bytes,
                 filename,
@@ -106,6 +114,8 @@ class DocumentIngestionService:
 
             await self._vectors.ensure_collection()
             await self._sqlite.upsert_parent_chunks(parents)
+            if tables:
+                await self._sqlite.upsert_tabular_datasets(tables)
 
             child_texts = [c.content for c in children]
             dense_vecs, sparse_vecs = await asyncio.gather(
@@ -147,7 +157,8 @@ class DocumentIngestionService:
         collection_id: str,
         doc_type: str,
     ):
-        pages = extract_pages(file_bytes, filename)
+        parsed = self._parser.parse(file_bytes, filename)
+        pages = parsed.pages
         if not pages:
             raise ValueError(f"No readable text extracted from '{filename}'.")
         combined_text = "\n".join(page.markdown for page in pages)
@@ -160,4 +171,16 @@ class DocumentIngestionService:
             doc_type=doc_type,  # type: ignore[arg-type]
             language=language,
         )
-        return pages, parents, children, language
+        tabular_records = [
+            TabularDatasetRecord(
+                table_id=f"{doc_id}_tbl_{idx}",
+                doc_id=doc_id,
+                collection_id=collection_id,
+                table_name=tbl.table_name,
+                columns=tbl.columns,
+                rows=tbl.rows,
+                row_count=tbl.row_count,
+            )
+            for idx, tbl in enumerate(parsed.tables)
+        ]
+        return pages, parents, children, tabular_records, language

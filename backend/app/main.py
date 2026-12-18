@@ -36,6 +36,7 @@ from app.repositories.qdrant_repo import QdrantHybridRepository, VectorRepositor
 from app.repositories.sqlite_repo import SQLiteRepository
 from app.services.chat_service import ChatService
 from app.services.ingestion import DocumentIngestionService
+from app.services.parsers.registry import DocumentParserRegistry
 from app.services.seeder import SeederService, resolve_seed_dir
 
 logger = logging.getLogger(__name__)
@@ -187,10 +188,14 @@ def create_app(
         app.state.llm_registry = llm_registry
         app.state.rate_limiter = rate_limiter
 
+        parser_registry = DocumentParserRegistry()
+        app.state.parser_registry = parser_registry
+
         ingestion_service = DocumentIngestionService(
             sqlite_repo=db_repo,
             vector_repo=resolved_vector_repo,
             embedding_provider=resolved_embedder,
+            parser=parser_registry.get_parser(),
         )
         app.state.ingestion_service = ingestion_service
         app.state.seeder_service = SeederService(

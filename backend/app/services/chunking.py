@@ -8,17 +8,12 @@ import re
 from dataclasses import dataclass
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict
-
-from app.core.exceptions import UnsupportedDocumentTypeError
 from app.schemas.workspace import ChildChunkRecord, ParentChunkRecord
-
-_SUPPORTED_EXTENSIONS: dict[str, Literal["pdf", "md", "txt"]] = {
-    ".pdf": "pdf",
-    ".md": "md",
-    ".markdown": "md",
-    ".txt": "txt",
-}
+from app.services.parsers.base import ExtractedPage, SupportedDocType
+from app.services.parsers.docling_parser import (
+    DoclingRapidOCRParser,
+    detect_supported_doc_type,
+)
 
 _BM_WORDS = frozenset(
     {
@@ -110,22 +105,9 @@ _EN_WORDS = frozenset(
 )
 
 
-class ExtractedPage(BaseModel):
-    """Single document page normalized to Markdown text."""
-
-    model_config = ConfigDict(frozen=True)
-
-    page_number: int
-    markdown: str
-
-
-def detect_doc_type(filename: str) -> Literal["pdf", "md", "txt"]:
+def detect_doc_type(filename: str) -> SupportedDocType:
     """Validate and resolve canonical doc_type from filename extension."""
-    lowered = filename.lower().strip()
-    for ext, doc_type in _SUPPORTED_EXTENSIONS.items():
-        if lowered.endswith(ext):
-            return doc_type
-    raise UnsupportedDocumentTypeError(filename)
+    return detect_supported_doc_type(filename)
 
 
 def detect_language(text: str) -> Literal["en", "ms", "mixed"]:
@@ -149,62 +131,10 @@ def detect_language(text: str) -> Literal["en", "ms", "mixed"]:
     return "mixed"
 
 
-def _extract_pdf_pages(file_bytes: bytes) -> list[ExtractedPage]:
-    """Extract PDF pages to Markdown via lazy PyMuPDF4LLM import."""
-    import pymupdf
-    import pymupdf4llm
-
-    pages: list[ExtractedPage] = []
-    with pymupdf.open(stream=file_bytes, filetype="pdf") as pdf_doc:
-        page_chunks = pymupdf4llm.to_markdown(pdf_doc, page_chunks=True)
-        for idx, chunk in enumerate(page_chunks, start=1):
-            raw_text = str(chunk.get("text", "")).strip()
-            if not raw_text:
-                continue
-            meta = chunk.get("metadata") or {}
-            page_num = int(meta.get("page", idx)) if isinstance(meta, dict) else idx
-            pages.append(ExtractedPage(page_number=page_num, markdown=raw_text))
-    return pages
-
-
-def _extract_text_pages(file_bytes: bytes) -> list[ExtractedPage]:
-    """Split .md / .txt bytes by explicit `<!-- page: N -->` markers or form-feed."""
-    decoded = file_bytes.decode("utf-8", errors="replace").strip()
-    if not decoded:
-        return []
-
-    marker_pattern = re.compile(r"<!--\s*page:\s*(\d+)\s*-->", flags=re.IGNORECASE)
-    matches = list(marker_pattern.finditer(decoded))
-    if matches:
-        pages: list[ExtractedPage] = []
-        first_chunk = decoded[: matches[0].start()].strip()
-        if first_chunk:
-            pages.append(ExtractedPage(page_number=1, markdown=first_chunk))
-        for i, match in enumerate(matches):
-            page_num = int(match.group(1))
-            start = match.end()
-            end = matches[i + 1].start() if i + 1 < len(matches) else len(decoded)
-            body = decoded[start:end].strip()
-            if body:
-                pages.append(ExtractedPage(page_number=page_num, markdown=body))
-        return pages
-
-    if "\f" in decoded:
-        return [
-            ExtractedPage(page_number=idx, markdown=part.strip())
-            for idx, part in enumerate(decoded.split("\f"), start=1)
-            if part.strip()
-        ]
-
-    return [ExtractedPage(page_number=1, markdown=decoded)]
-
-
 def extract_pages(file_bytes: bytes, filename: str) -> list[ExtractedPage]:
-    """Parse uploaded .pdf, .md, or .txt bytes into structured Markdown pages."""
-    doc_type = detect_doc_type(filename)
-    if doc_type == "pdf":
-        return _extract_pdf_pages(file_bytes)
-    return _extract_text_pages(file_bytes)
+    """Parse uploaded enterprise documents into structured Markdown pages via DocumentParser."""
+    parser = DoclingRapidOCRParser(prefer_docling=False)
+    return parser.parse(file_bytes, filename).pages
 
 
 @dataclass(frozen=True)
@@ -298,7 +228,7 @@ class HierarchicalChunker:
         doc_id: str,
         collection_id: str,
         filename: str,
-        doc_type: Literal["pdf", "md", "txt"],
+        doc_type: SupportedDocType,
         language: Literal["en", "ms", "mixed"],
     ) -> tuple[list[ParentChunkRecord], list[ChildChunkRecord]]:
         """Produce linked ParentChunkRecords and Breadcrumb-prefixed ChildChunkRecords."""
@@ -340,7 +270,7 @@ class HierarchicalChunker:
         self,
         *,
         parent: ParentChunkRecord,
-        doc_type: Literal["pdf", "md", "txt"],
+        doc_type: SupportedDocType,
         language: Literal["en", "ms", "mixed"],
     ) -> list[ChildChunkRecord]:
         words = parent.content.split()

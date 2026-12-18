@@ -51,6 +51,7 @@ from app.schemas.workspace import (
     FeedbackExportItem,
     MessageFeedbackRead,
     ParentChunkRecord,
+    TabularDatasetRecord,
 )
 
 
@@ -110,6 +111,21 @@ class ParentChunkORM(Base):
     breadcrumb: Mapped[str] = mapped_column(String(512), nullable=False)
     content: Mapped[str] = mapped_column(Text, nullable=False)
     token_count: Mapped[int] = mapped_column(Integer, nullable=False)
+
+
+class TabularDatasetORM(Base):
+    __tablename__ = "tabular_datasets"
+
+    table_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    doc_id: Mapped[str] = mapped_column(
+        String(128), ForeignKey("documents.doc_id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    collection_id: Mapped[str] = mapped_column(String(64), index=True, nullable=False)
+    table_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    columns_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
+    rows_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
+    row_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utc_now)
 
 
 class ChatSessionORM(Base):
@@ -413,6 +429,69 @@ class SQLiteRepository:
         records = [ParentChunkRecord.model_validate(row) for row in rows]
         records.sort(key=lambda r: (r.doc_id, r.page_number, r.parent_id))
         return records
+
+    async def upsert_tabular_datasets(self, datasets: list[TabularDatasetRecord]) -> None:
+        """Persist structured spreadsheet/CSV sheets linked to their parent document."""
+        if not datasets:
+            return
+        async with self._session_factory() as session:
+            for item in datasets:
+                await session.merge(
+                    TabularDatasetORM(
+                        table_id=item.table_id,
+                        doc_id=item.doc_id,
+                        collection_id=item.collection_id,
+                        table_name=item.table_name,
+                        columns_json=json.dumps(item.columns),
+                        rows_json=json.dumps(item.rows),
+                        row_count=item.row_count,
+                    )
+                )
+            await session.commit()
+
+    async def list_document_tables(self, doc_id: str) -> list[TabularDatasetRecord]:
+        """List all structured tabular datasets extracted from a document."""
+        async with self._session_factory() as session:
+            stmt = (
+                select(TabularDatasetORM)
+                .where(TabularDatasetORM.doc_id == doc_id)
+                .order_by(TabularDatasetORM.table_id.asc())
+            )
+            rows = (await session.execute(stmt)).scalars().all()
+        return [
+            TabularDatasetRecord(
+                table_id=r.table_id,
+                doc_id=r.doc_id,
+                collection_id=r.collection_id,
+                table_name=r.table_name,
+                columns=json.loads(r.columns_json or "[]"),
+                rows=json.loads(r.rows_json or "[]"),
+                row_count=r.row_count,
+            )
+            for r in rows
+        ]
+
+    async def list_collection_tables(self, collection_id: str) -> list[TabularDatasetRecord]:
+        """List all structured tabular datasets stored within a Collection."""
+        async with self._session_factory() as session:
+            stmt = (
+                select(TabularDatasetORM)
+                .where(TabularDatasetORM.collection_id == collection_id)
+                .order_by(TabularDatasetORM.doc_id.asc(), TabularDatasetORM.table_id.asc())
+            )
+            rows = (await session.execute(stmt)).scalars().all()
+        return [
+            TabularDatasetRecord(
+                table_id=r.table_id,
+                doc_id=r.doc_id,
+                collection_id=r.collection_id,
+                table_name=r.table_name,
+                columns=json.loads(r.columns_json or "[]"),
+                rows=json.loads(r.rows_json or "[]"),
+                row_count=r.row_count,
+            )
+            for r in rows
+        ]
 
     async def get_parent_chunks_by_doc_pages(
         self, doc_pages: list[tuple[str, int]]

@@ -59,6 +59,7 @@ ollama_models/
 *.sqlite
 *.sqlite3
 uploads/
+data/real_kb/
 .fastembed_cache/
 .cache/
 .cache_st/

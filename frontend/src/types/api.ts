@@ -9,7 +9,7 @@ export type DocumentStatus = "PENDING" | "INDEXING" | "READY" | "FAILED";
 
 export type LanguageCode = "en" | "ms" | "mixed";
 
-export type DocType = "pdf" | "md" | "txt";
+export type DocType = "pdf" | "md" | "txt" | "docx" | "xlsx" | "csv" | "png" | "jpg";
 
 export type CitationMode = "inline" | "retrieved_reference" | "none";
 

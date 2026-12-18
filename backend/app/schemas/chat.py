@@ -5,6 +5,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.agents.validators import CitationItem
+from app.services.parsers.base import SupportedDocType
 
 
 class ChatStreamRequest(BaseModel):
@@ -17,7 +18,7 @@ class ChatStreamRequest(BaseModel):
     session_id: str | None = None
     inference_mode: Literal["LOCAL_ONPREM", "CLOUD_API"] | None = None
     language_filter: Literal["en", "ms", "mixed"] | None = None
-    doc_type_filter: Literal["pdf", "md", "txt"] | None = None
+    doc_type_filter: SupportedDocType | None = None
 
 
 class NodeStatusEventPayload(BaseModel):

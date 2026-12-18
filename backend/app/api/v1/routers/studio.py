@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict
 from app.core.config import Settings
 from app.core.dependencies import (
     get_llm_providers,
+    get_parser_registry,
     get_settings,
     get_sqlite_repo,
     get_vector_repo,
@@ -18,6 +19,7 @@ from app.providers.base import LLMProvider
 from app.repositories.qdrant_repo import VectorRepository
 from app.repositories.sqlite_repo import SQLiteRepository
 from app.schemas.workspace import ExecutionTraceRead, FeedbackExportItem
+from app.services.parsers.registry import DocumentParserRegistry
 
 router = APIRouter(prefix="/api/v1/studio", tags=["studio"])
 
@@ -143,6 +145,7 @@ async def get_studio_health(
     sqlite_repo: Annotated[SQLiteRepository, Depends(get_sqlite_repo)],
     vector_repo: Annotated[VectorRepository, Depends(get_vector_repo)],
     llm_providers: Annotated[dict[str, LLMProvider], Depends(get_llm_providers)],
+    parser_registry: Annotated[DocumentParserRegistry, Depends(get_parser_registry)],
 ) -> StudioHealthResponse:
     """Inspect SQLite, Qdrant, Ollama, DeepSeek, and OpenRouter JEV configuration live."""
     sqlite_ok = False
@@ -197,6 +200,7 @@ async def get_studio_health(
             "qdrant_endpoint": settings.qdrant_local_path or settings.qdrant_url,
             "max_retries": settings.max_retries,
             "studio_pin_enabled": bool(settings.studio_dev_pin.strip()),
+            "parser_engines": parser_registry.list_engines(),
         },
     )
 

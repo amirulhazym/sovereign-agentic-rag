@@ -11,6 +11,7 @@ from app.repositories.qdrant_repo import VectorRepository
 from app.repositories.sqlite_repo import SQLiteRepository
 from app.services.chat_service import ChatService
 from app.services.ingestion import DocumentIngestionService
+from app.services.parsers.registry import DocumentParserRegistry
 from app.services.seeder import SeederService
 
 
@@ -67,3 +68,8 @@ def get_seeder_service(request: Request) -> SeederService:
 def get_chat_service(request: Request) -> ChatService:
     """Return ChatService from app.state."""
     return request.app.state.chat_service
+
+
+def get_parser_registry(request: Request) -> DocumentParserRegistry:
+    """Return DocumentParserRegistry from app.state."""
+    return request.app.state.parser_registry

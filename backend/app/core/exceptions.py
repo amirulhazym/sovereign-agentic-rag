@@ -94,12 +94,15 @@ class TraceNotFoundError(AppError):
 
 
 class UnsupportedDocumentTypeError(AppError):
-    """Raised when an uploaded file extension is outside (.pdf, .md, .txt)."""
+    """Raised when an uploaded file extension is outside supported enterprise formats."""
 
     def __init__(self, filename: str) -> None:
         super().__init__(
             code="UNSUPPORTED_MEDIA_TYPE",
-            message=f"Unsupported file type for '{filename}'. Allowed: .pdf, .md, .txt.",
+            message=(
+                f"Unsupported file type for '{filename}'. "
+                "Allowed: .pdf, .md, .txt, .docx, .xlsx, .csv, .png, .jpg."
+            ),
             status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
         )
 
