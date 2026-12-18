@@ -8,7 +8,12 @@ from typing import Literal
 
 from eval_harness.judges.base import BaseJudgeEvaluator
 from eval_harness.judges.cascade_judge import ConfidenceCascadeEvaluator
+from eval_harness.judges.decision_model_judge import (
+    DEFAULT_OPENROUTER_DECISION_MODEL,
+    DecisionModelAsJudge,
+)
 from eval_harness.judges.deepseek_llm_judge import DeepSeekLLMJudge
+from eval_harness.judges.llm_as_judge import LLMAsAJudge
 from eval_harness.judges.llm_judge import LLMJudgeEvaluator
 from eval_harness.judges.local_nli_verifier import (
     DEFAULT_NLI_MODEL_REPO,
@@ -205,9 +210,20 @@ def build_cli_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--llm-backend",
-        choices=["ollama", "deepseek"],
+        choices=["ollama", "deepseek", "openai_compatible", "anthropic", "gemini"],
         default="ollama",
-        help="Generative System-2 LLMJudge backend.",
+        help="Generative System-2 LLMAsAJudge backend.",
+    )
+    parser.add_argument(
+        "--decision-backend",
+        choices=["openrouter_decisions", "gemini_decisions", "local_nli"],
+        default="openrouter_decisions",
+        help="System-1 DecisionModelAsJudge backend (default: openrouter_decisions).",
+    )
+    parser.add_argument(
+        "--decision-model",
+        default=os.getenv("JEV_MODEL_ID", DEFAULT_OPENROUTER_DECISION_MODEL),
+        help="Decision model ID (e.g. typesafe/jev-1.16 or gemini-decision-2).",
     )
     parser.add_argument(
         "--llm-model",
@@ -264,15 +280,24 @@ def _build_local_nli(args: argparse.Namespace) -> LocalNLIVerifier:
     return LocalNLIVerifier(scorer=scorer, name=nli_name)
 
 
-def _build_system2(args: argparse.Namespace) -> DeepSeekLLMJudge:
-    backend: Literal["ollama", "deepseek"] = args.llm_backend
+def _build_system2(args: argparse.Namespace) -> BaseJudgeEvaluator:
+    backend = str(args.llm_backend)
+    if backend in {"openai_compatible", "anthropic", "gemini"}:
+        return LLMAsAJudge(
+            provider_type=backend,  # type: ignore[arg-type]
+            model=args.llm_model or None,
+            base_url=args.llm_base_url or None,
+        )
+    resolved_backend: Literal["ollama", "deepseek"] = (
+        "deepseek" if backend == "deepseek" else "ollama"
+    )
     default_model = (
         os.getenv("LOCAL_LLM_MODEL", "hf.co/empero-ai/Qwen3.8-4B-Distill-GGUF:Q4_K_M")
-        if backend == "ollama"
+        if resolved_backend == "ollama"
         else os.getenv("DEEPSEEK_MODEL", "deepseek-flash")
     )
     return DeepSeekLLMJudge(
-        backend=backend,
+        backend=resolved_backend,
         model=args.llm_model or default_model,
         base_url=args.llm_base_url or None,
         api_key=os.getenv("DEEPSEEK_API_KEY", ""),
@@ -338,7 +363,17 @@ def _build_judges_from_args(args: argparse.Namespace) -> list[BaseJudgeEvaluator
         elif tok == "typesafe_jev":
             jev_cached = jev_cached or TypeSafeJEVEvaluator(model_id=args.jev_model_id)
             judges.append(jev_cached)
-        elif tok in {"deepseek", "llm"}:
+        elif tok in {"decision_model", "openrouter_decisions", "gemini_decisions"}:
+            dec_backend = (
+                args.decision_backend if tok == "decision_model" else tok
+            )
+            judges.append(
+                DecisionModelAsJudge(
+                    backend=dec_backend,  # type: ignore[arg-type]
+                    model=args.decision_model or None,
+                )
+            )
+        elif tok in {"deepseek", "llm", "llm_as_judge"}:
             sys2_cached = sys2_cached or _build_system2(args)
             judges.append(sys2_cached)
         elif tok == "cascade":

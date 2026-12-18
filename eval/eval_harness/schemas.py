@@ -21,11 +21,13 @@ class EvalSample(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     id: str = Field(min_length=1)
-    collection: Literal["it_infra_sops", "malaysian_enterprise_policy"]
+    collection: str = Field(min_length=2)
     language: Literal["en", "ms", "mixed"]
     query_type: Literal[
         "factual",
         "table_lookup",
+        "tabular_numeric",
+        "ocr_visual",
         "multi_doc_compare",
         "acronym_clause",
         "unanswerable_refusal",
