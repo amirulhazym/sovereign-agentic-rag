@@ -25,6 +25,7 @@ from app.core.exceptions import (
 )
 from app.providers.base import ChatMessage, LLMProvider
 from app.providers.embeddings import EmbeddingProvider, RerankerProvider, ScoredParent
+from app.providers.registry import BYOKProviderOverride, LLMProviderRegistry
 from app.repositories.qdrant_repo import VectorRepository
 from app.repositories.sqlite_repo import SQLiteRepository
 from app.schemas.chat import (
@@ -148,6 +149,7 @@ class ChatService:
         embedding_provider: EmbeddingProvider,
         reranker_provider: RerankerProvider,
         llm_providers: dict[str, LLMProvider],
+        llm_registry: LLMProviderRegistry | None = None,
         default_inference_mode: Literal["LOCAL_ONPREM", "CLOUD_API"] = "LOCAL_ONPREM",
         max_retries: int = 2,
         reranker_tau_high: float = 0.65,
@@ -158,6 +160,7 @@ class ChatService:
         self._embedder = embedding_provider
         self._reranker = reranker_provider
         self._llm_providers = llm_providers
+        self._llm_registry = llm_registry or LLMProviderRegistry(default_providers=llm_providers)
         self._default_mode = default_inference_mode
         self._max_retries = max_retries
         self._tau_high = reranker_tau_high
@@ -265,7 +268,10 @@ class ChatService:
         )
 
     async def prepare_stream_with_context(
-        self, request: ChatStreamRequest
+        self,
+        request: ChatStreamRequest,
+        *,
+        byok_override: BYOKProviderOverride | None = None,
     ) -> tuple[
         CollectionRead,
         str,
@@ -290,7 +296,10 @@ class ChatService:
         mode: Literal["LOCAL_ONPREM", "CLOUD_API"] = (
             request.inference_mode or self._default_mode
         )
-        if mode not in self._llm_providers:
+        if byok_override is not None:
+            # Validate custom BYOK provider config before opening SSE stream (never persisted)
+            self._llm_registry.resolve_override_config(byok_override)
+        elif mode not in self._llm_providers:
             raise ProviderUnavailableError(
                 "PROVIDER_NOT_CONFIGURED",
                 f"Inference mode '{mode}' is not configured on this server.",
@@ -339,10 +348,18 @@ class ChatService:
         chat_history: list[ChatMessage],
         mode: Literal["LOCAL_ONPREM", "CLOUD_API"],
         prior_ctx: PriorTurnContext | None = None,
+        byok_override: BYOKProviderOverride | None = None,
         is_disconnected: Callable[[], Awaitable[bool]] | None = None,
     ) -> AsyncIterator[str]:
         """Execute AgenticRAGWorkflow, persist rich execution traces, and yield typed SSE frames."""
-        llm_provider = self._llm_providers[mode]
+        ephemeral_client = None
+        if byok_override is not None:
+            override_cfg = self._llm_registry.resolve_override_config(byok_override)
+            llm_provider, ephemeral_client = self._llm_registry.build_ephemeral_adapter(
+                override_cfg
+            )
+        else:
+            llm_provider = self._llm_providers[mode]
         workflow = AgenticRAGWorkflow(
             sqlite_repo=self._sqlite,
             vector_repo=self._vectors,
@@ -537,3 +554,6 @@ class ChatService:
                     recoverable=False,
                 ),
             )
+        finally:
+            if ephemeral_client is not None:
+                await ephemeral_client.aclose()

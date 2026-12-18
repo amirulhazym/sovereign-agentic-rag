@@ -30,10 +30,23 @@ class Settings(BaseSettings):
     local_llm_api_key: str = "ollama"
     local_llm_timeout_seconds: float = 180.0
 
-    # CLOUD_API (DeepSeek Prefix Context Caching)
+    # CLOUD_API (provider-agnostic default; falls back to DeepSeek vars if generic vars unset)
+    cloud_llm_provider_type: Literal["openai_compatible", "anthropic", "gemini"] = (
+        "openai_compatible"
+    )
+    cloud_llm_base_url: str = ""
+    cloud_llm_api_key: str = ""
+    cloud_llm_model: str = ""
     deepseek_api_base_url: str = "https://api.deepseek.com"
     deepseek_api_key: str = ""
     deepseek_model: str = "deepseek-flash"
+    anthropic_api_key: str = ""
+    gemini_api_key: str = ""
+
+    # Global per-IP demo rate limits across ANY server-hosted LLM (bypassed by session BYOK)
+    rate_limit_enabled: bool = True
+    rate_limit_queries_per_hour: int = 10
+    rate_limit_queries_per_day: int = 25
 
     # Evaluation / TypeSafe JEV (OpenRouter System-1 Judge)
     openrouter_api_key: str = ""
@@ -53,7 +66,7 @@ class Settings(BaseSettings):
     qdrant_url: str = "http://localhost:6333"
     qdrant_local_path: str = ""
     qdrant_collection_name: str = "sovereign_rag_chunks"
-    fastembed_cache_dir: str = "F:/.cache/fastembed"
+    fastembed_cache_dir: str = ""
     sqlite_url: str = "sqlite+aiosqlite:///./sovereign_rag.db"
     seed_collections_dir: str = ""
     eval_reports_dir: str = ""

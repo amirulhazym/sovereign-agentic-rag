@@ -20,6 +20,8 @@ export interface StreamChatOptions {
   fetchFn?: typeof fetch;
   /** Optional inactivity timeout (ms) guarding hung sockets without breaking local CPU runs. */
   idleTimeoutMs?: number;
+  /** Optional session-only BYOK provider headers (never persisted to storage). */
+  extraHeaders?: Record<string, string>;
 }
 
 export function parseSseFrame(block: string): SSEEvent | null {
@@ -65,6 +67,7 @@ export async function streamChatEvents({
   baseUrl = DEFAULT_API_BASE_URL,
   fetchFn = fetch,
   idleTimeoutMs = 190_000,
+  extraHeaders,
 }: StreamChatOptions): Promise<void> {
   if (signal?.aborted) {
     return;
@@ -75,6 +78,7 @@ export async function streamChatEvents({
     headers: {
       "Content-Type": "application/json",
       Accept: "text/event-stream",
+      ...(extraHeaders ?? {}),
     },
     body: JSON.stringify(payload),
     signal,

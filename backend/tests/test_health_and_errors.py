@@ -15,7 +15,7 @@ def test_settings_defaults_enforce_qwen3_8_and_bounded_retries() -> None:
     assert settings.default_inference_mode == "LOCAL_ONPREM"
     assert settings.qdrant_collection_name == "sovereign_rag_chunks"
     assert settings.qdrant_local_path == ""
-    assert settings.fastembed_cache_dir == "F:/.cache/fastembed"
+    assert settings.fastembed_cache_dir == ""
 
 
 def test_app_boots_with_local_qdrant_path_and_ensures_collection(tmp_path) -> None:

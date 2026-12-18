@@ -14,9 +14,12 @@ from app.api.v1.routers.chat import router as chat_router
 from app.api.v1.routers.collections import router as collections_router
 from app.api.v1.routers.documents import router as documents_router
 from app.api.v1.routers.health import router as health_router
+from app.api.v1.routers.providers import router as providers_router
 from app.api.v1.routers.studio import router as studio_router
 from app.core.config import Settings
 from app.core.exceptions import register_exception_handlers
+from app.core.rate_limiter import InMemoryIPRateLimiter
+from app.providers.anthropic_adapter import AnthropicLLMAdapter
 from app.providers.base import LLMProvider
 from app.providers.cloud_deepseek import CloudDeepSeekLLMAdapter
 from app.providers.embeddings import (
@@ -25,7 +28,10 @@ from app.providers.embeddings import (
     ONNXRerankerProvider,
     RerankerProvider,
 )
+from app.providers.gemini_adapter import GeminiLLMAdapter
 from app.providers.local_onprem import LocalOnPremLLMAdapter
+from app.providers.openai_compatible import OpenAICompatibleLLMAdapter
+from app.providers.registry import LLMProviderRegistry
 from app.repositories.qdrant_repo import QdrantHybridRepository, VectorRepository
 from app.repositories.sqlite_repo import SQLiteRepository
 from app.services.chat_service import ChatService
@@ -100,10 +106,62 @@ def create_app(
                     pool=10.0,
                 ),
             )
-            cloud_client = httpx.AsyncClient(
-                base_url=resolved_settings.deepseek_api_base_url,
-                timeout=120.0,
-            )
+            cloud_type = resolved_settings.cloud_llm_provider_type
+            if cloud_type == "anthropic":
+                cloud_base = resolved_settings.cloud_llm_base_url or "https://api.anthropic.com"
+                cloud_key = (
+                    resolved_settings.cloud_llm_api_key or resolved_settings.anthropic_api_key
+                )
+                cloud_model = resolved_settings.cloud_llm_model or "claude-3-5-haiku-latest"
+                cloud_client = httpx.AsyncClient(base_url=cloud_base, timeout=120.0)
+                cloud_adapter: LLMProvider = AnthropicLLMAdapter(
+                    client=cloud_client,
+                    api_key=cloud_key,
+                    model=cloud_model,
+                )
+            elif cloud_type == "gemini":
+                cloud_base = (
+                    resolved_settings.cloud_llm_base_url
+                    or "https://generativelanguage.googleapis.com"
+                )
+                cloud_key = (
+                    resolved_settings.cloud_llm_api_key or resolved_settings.gemini_api_key
+                )
+                cloud_model = resolved_settings.cloud_llm_model or "gemini-2.5-flash"
+                cloud_client = httpx.AsyncClient(base_url=cloud_base, timeout=120.0)
+                cloud_adapter = GeminiLLMAdapter(
+                    client=cloud_client,
+                    api_key=cloud_key,
+                    model=cloud_model,
+                )
+            elif resolved_settings.cloud_llm_base_url or resolved_settings.cloud_llm_api_key:
+                cloud_base = (
+                    resolved_settings.cloud_llm_base_url
+                    or resolved_settings.deepseek_api_base_url
+                )
+                cloud_key = (
+                    resolved_settings.cloud_llm_api_key or resolved_settings.deepseek_api_key
+                )
+                cloud_model = (
+                    resolved_settings.cloud_llm_model or resolved_settings.deepseek_model
+                )
+                cloud_client = httpx.AsyncClient(base_url=cloud_base, timeout=120.0)
+                cloud_adapter = OpenAICompatibleLLMAdapter(
+                    client=cloud_client,
+                    api_key=cloud_key,
+                    model=cloud_model,
+                    provider_id="cloud_openai_compatible",
+                )
+            else:
+                cloud_client = httpx.AsyncClient(
+                    base_url=resolved_settings.deepseek_api_base_url,
+                    timeout=120.0,
+                )
+                cloud_adapter = CloudDeepSeekLLMAdapter(
+                    client=cloud_client,
+                    api_key=resolved_settings.deepseek_api_key,
+                    model=resolved_settings.deepseek_model,
+                )
             http_clients.extend([local_client, cloud_client])
             resolved_llms = {
                 "LOCAL_ONPREM": LocalOnPremLLMAdapter(
@@ -111,18 +169,23 @@ def create_app(
                     model=resolved_settings.local_llm_model,
                     api_key=resolved_settings.local_llm_api_key,
                 ),
-                "CLOUD_API": CloudDeepSeekLLMAdapter(
-                    client=cloud_client,
-                    api_key=resolved_settings.deepseek_api_key,
-                    model=resolved_settings.deepseek_model,
-                ),
+                "CLOUD_API": cloud_adapter,
             }
+
+        llm_registry = LLMProviderRegistry(default_providers=resolved_llms)
+        rate_limiter = InMemoryIPRateLimiter(
+            hourly_limit=resolved_settings.rate_limit_queries_per_hour,
+            daily_limit=resolved_settings.rate_limit_queries_per_day,
+            enabled=resolved_settings.rate_limit_enabled,
+        )
 
         app.state.sqlite_repo = db_repo
         app.state.vector_repo = resolved_vector_repo
         app.state.embedding_provider = resolved_embedder
         app.state.reranker_provider = resolved_reranker
         app.state.llm_providers = resolved_llms
+        app.state.llm_registry = llm_registry
+        app.state.rate_limiter = rate_limiter
 
         ingestion_service = DocumentIngestionService(
             sqlite_repo=db_repo,
@@ -141,6 +204,7 @@ def create_app(
             embedding_provider=resolved_embedder,
             reranker_provider=resolved_reranker,
             llm_providers=resolved_llms,
+            llm_registry=llm_registry,
             default_inference_mode=resolved_settings.default_inference_mode,
             max_retries=resolved_settings.max_retries,
             reranker_tau_high=resolved_settings.reranker_tau_high,
@@ -187,6 +251,7 @@ def create_app(
 
     register_exception_handlers(app)
     app.include_router(health_router)
+    app.include_router(providers_router)
     app.include_router(collections_router)
     app.include_router(documents_router)
     app.include_router(chat_router)

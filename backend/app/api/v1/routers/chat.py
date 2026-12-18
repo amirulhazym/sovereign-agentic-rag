@@ -5,7 +5,9 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import StreamingResponse
 
-from app.core.dependencies import get_chat_service, get_sqlite_repo
+from app.core.dependencies import get_chat_service, get_rate_limiter, get_sqlite_repo
+from app.core.rate_limiter import InMemoryIPRateLimiter, extract_client_ip
+from app.providers.registry import BYOKProviderOverride
 from app.repositories.sqlite_repo import SQLiteRepository
 from app.schemas.chat import ChatStreamRequest
 from app.schemas.workspace import (
@@ -29,10 +31,33 @@ async def stream_chat(
     payload: ChatStreamRequest,
     request: Request,
     chat_service: Annotated[ChatService, Depends(get_chat_service)],
+    rate_limiter: Annotated[InMemoryIPRateLimiter, Depends(get_rate_limiter)],
 ) -> StreamingResponse:
-    """Validate/auto-route workspace before opening SSE stream and monitor disconnect."""
+    """Enforce global hosted rate limit (or BYOK bypass), validate workspace, and stream SSE."""
+    byok_key = request.headers.get("X-LLM-API-Key", "").strip()
+    byok_provider = request.headers.get("X-LLM-Provider", "").strip()
+    byok_base_url = request.headers.get("X-LLM-Base-URL", "").strip()
+    byok_model = request.headers.get("X-LLM-Model", "").strip()
+    has_byok_override = bool(byok_key or byok_provider or byok_base_url or byok_model)
+    byok_override = (
+        BYOKProviderOverride(
+            api_key=byok_key,
+            provider=byok_provider,
+            base_url=byok_base_url,
+            model=byok_model,
+        )
+        if has_byok_override
+        else None
+    )
+
+    client_ip = extract_client_ip(request)
+    quota = rate_limiter.consume(client_ip, has_byok_key=bool(byok_key))
+
     collection, session_id, chat_history, mode, prior_ctx = (
-        await chat_service.prepare_stream_with_context(payload)
+        await chat_service.prepare_stream_with_context(
+            payload,
+            byok_override=byok_override,
+        )
     )
     return StreamingResponse(
         chat_service.stream_events(
@@ -42,6 +67,7 @@ async def stream_chat(
             chat_history=chat_history,
             mode=mode,
             prior_ctx=prior_ctx,
+            byok_override=byok_override,
             is_disconnected=request.is_disconnected,
         ),
         media_type="text/event-stream",
@@ -49,6 +75,11 @@ async def stream_chat(
             "Cache-Control": "no-cache, no-transform",
             "X-Accel-Buffering": "no",
             "Connection": "keep-alive",
+            "X-RateLimit-Limit-Hour": str(quota.hourly_limit),
+            "X-RateLimit-Remaining-Hour": str(quota.hourly_remaining),
+            "X-RateLimit-Limit-Day": str(quota.daily_limit),
+            "X-RateLimit-Remaining-Day": str(quota.daily_remaining),
+            "X-RateLimit-BYOK": "true" if quota.bypassed_byok else "false",
         },
     )
 

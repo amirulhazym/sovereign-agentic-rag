@@ -1,0 +1,160 @@
+"""Provider-agnostic per-IP sliding-window rate limiter with session-only BYOK bypass."""
+
+import threading
+import time
+from collections import deque
+from collections.abc import Callable
+
+from fastapi import Request
+from pydantic import BaseModel, ConfigDict
+
+from app.core.exceptions import RateLimitExceededError
+
+_HOUR_SECONDS = 3600.0
+_DAY_SECONDS = 86400.0
+
+
+class RateLimitQuotaStatus(BaseModel):
+    """Current quota telemetry exposed via HTTP headers and GET /api/v1/providers/quota."""
+
+    model_config = ConfigDict(frozen=True)
+
+    enabled: bool = True
+    hourly_limit: int
+    daily_limit: int
+    hourly_used: int
+    daily_used: int
+    hourly_remaining: int
+    daily_remaining: int
+    bypassed_byok: bool = False
+    retry_after_seconds: int = 0
+
+
+def extract_client_ip(request: Request) -> str:
+    """Resolve client IP honoring reverse-proxy forwarding headers cleanly."""
+    forwarded = request.headers.get("X-Forwarded-For", "").strip()
+    if forwarded:
+        first_hop = forwarded.split(",")[0].strip()
+        if first_hop:
+            return first_hop
+    real_ip = request.headers.get("X-Real-IP", "").strip()
+    if real_ip:
+        return real_ip
+    if request.client and request.client.host:
+        return request.client.host
+    return "unknown"
+
+
+class InMemoryIPRateLimiter:
+    """Thread-safe sliding-window limiter enforcing hourly and daily caps per IP.
+
+    Applies uniformly to ANY server-hosted LLM (`LOCAL_ONPREM`, `CLOUD_API`, or custom
+    hosted presets) and is bypassed ONLY when the caller supplies a session-only BYOK key.
+    """
+
+    def __init__(
+        self,
+        *,
+        hourly_limit: int = 10,
+        daily_limit: int = 25,
+        enabled: bool = True,
+        clock: Callable[[], float] = time.time,
+    ) -> None:
+        self._hourly_limit = max(hourly_limit, 1)
+        self._daily_limit = max(daily_limit, 1)
+        self._enabled = enabled
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._buckets: dict[str, deque[float]] = {}
+
+    def _prune(self, bucket: deque[float], now: float) -> None:
+        cutoff = now - _DAY_SECONDS
+        while bucket and bucket[0] <= cutoff:
+            bucket.popleft()
+
+    def _counts(self, bucket: deque[float], now: float) -> tuple[int, int]:
+        hour_cutoff = now - _HOUR_SECONDS
+        hourly_used = sum(1 for ts in bucket if ts > hour_cutoff)
+        daily_used = len(bucket)
+        return hourly_used, daily_used
+
+    def inspect(self, client_ip: str, *, has_byok_key: bool = False) -> RateLimitQuotaStatus:
+        """Read remaining quota without consuming a request slot."""
+        now = self._clock()
+        with self._lock:
+            bucket = self._buckets.get(client_ip)
+            if bucket is not None:
+                self._prune(bucket, now)
+                hourly_used, daily_used = self._counts(bucket, now)
+            else:
+                hourly_used, daily_used = 0, 0
+
+        return RateLimitQuotaStatus(
+            enabled=self._enabled,
+            hourly_limit=self._hourly_limit,
+            daily_limit=self._daily_limit,
+            hourly_used=hourly_used,
+            daily_used=daily_used,
+            hourly_remaining=max(self._hourly_limit - hourly_used, 0),
+            daily_remaining=max(self._daily_limit - daily_used, 0),
+            bypassed_byok=has_byok_key,
+            retry_after_seconds=0,
+        )
+
+    def consume(self, client_ip: str, *, has_byok_key: bool = False) -> RateLimitQuotaStatus:
+        """Validate and record one hosted query, or bypass cleanly for BYOK keys."""
+        if not self._enabled or has_byok_key:
+            return self.inspect(client_ip, has_byok_key=has_byok_key)
+
+        now = self._clock()
+        with self._lock:
+            bucket = self._buckets.setdefault(client_ip, deque())
+            self._prune(bucket, now)
+            hourly_used, daily_used = self._counts(bucket, now)
+
+            if hourly_used >= self._hourly_limit:
+                hour_cutoff = now - _HOUR_SECONDS
+                oldest_in_hour = next((ts for ts in bucket if ts > hour_cutoff), now)
+                retry_after = max(int((oldest_in_hour + _HOUR_SECONDS) - now) + 1, 1)
+                raise RateLimitExceededError(
+                    message=(
+                        f"Hourly hosted demo quota reached ({self._hourly_limit} queries/hour). "
+                        "Provide your own session API key in Provider Settings (BYOK) or wait."
+                    ),
+                    hourly_limit=self._hourly_limit,
+                    daily_limit=self._daily_limit,
+                    hourly_remaining=0,
+                    daily_remaining=max(self._daily_limit - daily_used, 0),
+                    retry_after_seconds=retry_after,
+                )
+
+            if daily_used >= self._daily_limit:
+                oldest_in_day = bucket[0] if bucket else now
+                retry_after = max(int((oldest_in_day + _DAY_SECONDS) - now) + 1, 1)
+                raise RateLimitExceededError(
+                    message=(
+                        f"Daily hosted demo quota reached ({self._daily_limit} queries/day). "
+                        "Provide your own session API key in Provider Settings (BYOK) or wait."
+                    ),
+                    hourly_limit=self._hourly_limit,
+                    daily_limit=self._daily_limit,
+                    hourly_remaining=max(self._hourly_limit - hourly_used, 0),
+                    daily_remaining=0,
+                    retry_after_seconds=retry_after,
+                )
+
+            bucket.append(now)
+            hourly_used += 1
+            daily_used += 1
+
+        return RateLimitQuotaStatus(
+            enabled=True,
+            hourly_limit=self._hourly_limit,
+            daily_limit=self._daily_limit,
+            hourly_used=hourly_used,
+            daily_used=daily_used,
+            hourly_remaining=max(self._hourly_limit - hourly_used, 0),
+            daily_remaining=max(self._daily_limit - daily_used, 0),
+            bypassed_byok=False,
+            retry_after_seconds=0,
+        )

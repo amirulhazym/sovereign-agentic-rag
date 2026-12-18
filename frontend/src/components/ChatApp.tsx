@@ -25,6 +25,7 @@ import {
   Send,
   Shield,
   ShieldCheck,
+  Sliders,
   Sparkles,
   Square,
   Terminal,
@@ -39,11 +40,14 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AutoHideEvidenceDrawer } from "@/components/AutoHideEvidenceDrawer";
 import { DocumentUploader } from "@/components/DocumentUploader";
 import { formatFriendlyDocLabel, MarkdownAnswer } from "@/components/MarkdownAnswer";
+import { ProviderSettingsDrawer } from "@/components/ProviderSettingsDrawer";
 import {
+  buildByokHeaders,
   deleteSession,
   fetchAllSessions,
   fetchCollectionDocuments,
   fetchCollections,
+  fetchProviderQuota,
   fetchSessionMessages,
   renameSession,
   seedCollections,
@@ -68,6 +72,8 @@ import type {
   IntentRoute,
   LanguageCode,
   NodeStatusEventPayload,
+  RateLimitQuotaStatus,
+  SessionBYOKConfig,
   StreamTurnStatus,
 } from "@/types/api";
 
@@ -415,6 +421,9 @@ export function ChatApp() {
   const [uploadDocs, setUploadDocs] = useState<DocumentRead[]>([]);
   const [isSeeding, setIsSeeding] = useState(false);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
+  const [showProviderDrawer, setShowProviderDrawer] = useState(false);
+  const [byokConfig, setByokConfig] = useState<SessionBYOKConfig | null>(null);
+  const [quotaStatus, setQuotaStatus] = useState<RateLimitQuotaStatus | null>(null);
 
   const [slashIndex, setSlashIndex] = useState(0);
   const abortControllerRef = useRef<AbortController | null>(null);
@@ -555,13 +564,26 @@ export function ChatApp() {
     }
   }, [loadSessionMessages]);
 
+  const refreshQuota = useCallback((cfg: SessionBYOKConfig | null) => {
+    void fetchProviderQuota(cfg)
+      .then((q) => {
+        if (q && typeof q.hourly_limit === "number") {
+          setQuotaStatus(q);
+        }
+      })
+      .catch(() => {
+        // Non-fatal if quota endpoint is mocked out in minimal unit tests
+      });
+  }, []);
+
   useEffect(() => {
     const savedMode = readPersistedInferenceMode();
     if (savedMode) {
       setInferenceMode(savedMode);
     }
     void refreshBootstrap();
-  }, [refreshBootstrap]);
+    refreshQuota(null);
+  }, [refreshBootstrap, refreshQuota]);
 
   // Live cross-tab sync from `/studio` -> `/chat` (mode & KB updates)
   useEffect(() => {
@@ -807,6 +829,7 @@ export function ChatApp() {
           session_id: activeSessionId,
           inference_mode: modeToUse,
         },
+        extraHeaders: buildByokHeaders(byokConfig),
         signal: controller.signal,
         onEvent: (event) => {
           if (event.type === "node_status") {
@@ -884,6 +907,7 @@ export function ChatApp() {
               source: "chat",
             });
             void fetchAllSessions(100).then(setSessions).catch(() => {});
+            refreshQuota(byokConfig);
           } else if (event.type === "error") {
             receivedError = true;
             setMessages((prev) =>
@@ -1359,7 +1383,7 @@ export function ChatApp() {
             </div>
           </div>
 
-          <div className="flex items-center gap-2.5">
+          <div className="flex items-center gap-2">
             {statusNotice && (
               <span
                 role="status"
@@ -1368,6 +1392,28 @@ export function ChatApp() {
                 {statusNotice}
               </span>
             )}
+            {byokConfig?.enabled ? (
+              <span className="hidden items-center gap-1 rounded-full border border-sovereign/40 bg-sovereign/15 px-2.5 py-1 font-mono text-[10px] font-medium text-sovereign sm:inline-flex">
+                BYOK Active · {byokConfig.provider}
+              </span>
+            ) : quotaStatus ? (
+              <span
+                title="Hosted free demo quota per IP (bypassed when BYOK key is set)"
+                className="hidden items-center gap-1 rounded-full border border-borderSubtle bg-surface px-2.5 py-1 font-mono text-[10px] text-textSecondary sm:inline-flex"
+              >
+                Quota: {quotaStatus.hourly_remaining}/{quotaStatus.hourly_limit} hr ·{" "}
+                {quotaStatus.daily_remaining}/{quotaStatus.daily_limit} day
+              </span>
+            ) : null}
+            <button
+              type="button"
+              aria-label="Provider Settings"
+              onClick={() => setShowProviderDrawer(true)}
+              className="inline-flex items-center gap-1 rounded-full border border-borderSubtle bg-surface px-2.5 py-1 text-[11px] font-medium text-textSecondary transition hover:border-sovereign/50 hover:text-textPrimary"
+            >
+              <Sliders className="h-3 w-3 text-sovereign" aria-hidden="true" />
+              <span className="hidden md:inline">Provider / BYOK</span>
+            </button>
             <span
               className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium ${
                 inferenceMode === "LOCAL_ONPREM"
@@ -1872,6 +1918,23 @@ export function ChatApp() {
         citation={selectedCitation}
         onClose={() => setSelectedCitation(null)}
         showTechnicalIds={false}
+      />
+
+      {/* Custom Provider & Session-Only BYOK Drawer */}
+      <ProviderSettingsDrawer
+        open={showProviderDrawer}
+        onClose={() => setShowProviderDrawer(false)}
+        currentConfig={byokConfig}
+        quotaStatus={quotaStatus}
+        onApply={(cfg) => {
+          setByokConfig(cfg);
+          refreshQuota(cfg);
+          flashNotice(
+            cfg?.enabled
+              ? `Session BYOK active (${cfg.provider}: ${cfg.model})`
+              : "Reset to server default provider.",
+          );
+        }}
       />
 
       {/* Clean Upload Documents Modal */}

@@ -16,6 +16,7 @@ import {
   Play,
   RefreshCw,
   Shield,
+  Sliders,
   Sparkles,
   Square,
   Terminal,
@@ -30,12 +31,15 @@ import { AutoHideEvidenceDrawer } from "@/components/AutoHideEvidenceDrawer";
 import { DocumentUploader } from "@/components/DocumentUploader";
 import { InferenceModeSwitch } from "@/components/InferenceModeSwitch";
 import { MarkdownAnswer } from "@/components/MarkdownAnswer";
+import { ProviderSettingsDrawer } from "@/components/ProviderSettingsDrawer";
 import {
+  buildByokHeaders,
   createCollection,
   deleteDocument,
   fetchCollectionDocuments,
   fetchCollections,
   fetchDocumentChunks,
+  fetchProviderQuota,
   fetchStudioEvalReports,
   fetchStudioFeedback,
   fetchStudioHealth,
@@ -65,6 +69,8 @@ import type {
   InferenceMode,
   LanguageCode,
   NodeStatusEventPayload,
+  RateLimitQuotaStatus,
+  SessionBYOKConfig,
   SSEEvent,
   StudioHealthResponse,
 } from "@/types/api";
@@ -295,6 +301,9 @@ export function StudioApp() {
   // Tab 4: Runtime Health
   const [health, setHealth] = useState<StudioHealthResponse | null>(null);
   const [loadingHealth, setLoadingHealth] = useState(false);
+  const [showProviderDrawer, setShowProviderDrawer] = useState(false);
+  const [byokConfig, setByokConfig] = useState<SessionBYOKConfig | null>(null);
+  const [quotaStatus, setQuotaStatus] = useState<RateLimitQuotaStatus | null>(null);
 
   const setStudioModePersisted = useCallback((mode: InferenceMode) => {
     setInferenceMode(mode);
@@ -411,6 +420,13 @@ export function StudioApp() {
       setInferenceMode(savedMode);
     }
     void loadBootstrap();
+    void fetchProviderQuota(null)
+      .then((q) => {
+        if (q && typeof q.hourly_limit === "number") {
+          setQuotaStatus(q);
+        }
+      })
+      .catch(() => {});
   }, [loadBootstrap]);
 
   useEffect(() => {
@@ -527,6 +543,7 @@ export function StudioApp() {
           language_filter: pgLangFilter || null,
           doc_type_filter: pgDocTypeFilter || null,
         },
+        extraHeaders: buildByokHeaders(byokConfig),
         signal: controller.signal,
         onEvent: (event) => {
           setPgRawLog((prev) => [...prev, event]);
@@ -698,17 +715,31 @@ export function StudioApp() {
               <Terminal className="h-4 w-4 text-sovereign" aria-hidden="true" />
               <span className="font-mono text-sm font-semibold">Developer Studio</span>
               <span className="hidden rounded bg-sovereign/15 px-1.5 py-0.5 font-mono text-[10px] text-sovereign sm:inline">
-                v3.1.1 Glass-Box
+                v3.2 Glass-Box
               </span>
             </div>
             <p className="hidden text-[11px] text-textSecondary md:block">
-              Live Observability, KB &amp; Eval Console — automatically synced with{" "}
+              Live Observability, KB &amp; Eval Console - automatically synced with{" "}
               <code className="font-mono text-sovereign">/chat</code> sessions.
             </p>
           </div>
         </div>
 
         <div className="flex items-center gap-2.5">
+          <button
+            type="button"
+            aria-label="Provider Settings"
+            onClick={() => setShowProviderDrawer(true)}
+            className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 font-mono text-[11px] font-medium transition ${
+              byokConfig?.enabled
+                ? "border-sovereign/40 bg-sovereign/15 text-sovereign"
+                : "border-borderSubtle bg-canvas text-textSecondary hover:border-sovereign/50 hover:text-textPrimary"
+            }`}
+          >
+            <Sliders className="h-3 w-3 text-sovereign" aria-hidden="true" />
+            <span>{byokConfig?.enabled ? `BYOK: ${byokConfig.provider}` : "Provider / BYOK"}</span>
+          </button>
+
           <button
             type="button"
             onClick={() => setLiveSyncEnabled((v) => !v)}
@@ -1550,6 +1581,23 @@ export function StudioApp() {
           showTechnicalIds={true}
         />
       </div>
+
+      <ProviderSettingsDrawer
+        open={showProviderDrawer}
+        onClose={() => setShowProviderDrawer(false)}
+        currentConfig={byokConfig}
+        quotaStatus={quotaStatus}
+        onApply={(cfg) => {
+          setByokConfig(cfg);
+          void fetchProviderQuota(cfg)
+            .then((q) => {
+              if (q && typeof q.hourly_limit === "number") {
+                setQuotaStatus(q);
+              }
+            })
+            .catch(() => {});
+        }}
+      />
     </div>
   );
 }

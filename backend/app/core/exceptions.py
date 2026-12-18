@@ -107,11 +107,75 @@ class UnsupportedDocumentTypeError(AppError):
 class ProviderUnavailableError(AppError):
     """Raised when an upstream LLM or vector provider cannot be reached."""
 
-    def __init__(self, code: str, message: str) -> None:
+    def __init__(
+        self,
+        code: str,
+        message: str,
+        *,
+        status_code: int = status.HTTP_503_SERVICE_UNAVAILABLE,
+        detail: Any | None = None,
+    ) -> None:
         super().__init__(
             code=code,
             message=message,
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            status_code=status_code,
+            detail=detail,
+        )
+
+
+class ProviderError(ProviderUnavailableError):
+    """Uniform provider failure carrying provider_type, model, and upstream HTTP status."""
+
+    def __init__(
+        self,
+        *,
+        code: str,
+        message: str,
+        provider_type: str,
+        model: str = "",
+        upstream_status: int | None = None,
+        status_code: int = status.HTTP_503_SERVICE_UNAVAILABLE,
+    ) -> None:
+        self.provider_type = provider_type
+        self.model = model
+        self.upstream_status = upstream_status
+        super().__init__(
+            code=code,
+            message=message,
+            status_code=status_code,
+            detail={
+                "provider": provider_type,
+                "model": model,
+                "upstream_status": upstream_status,
+            },
+        )
+
+
+class RateLimitExceededError(AppError):
+    """Raised when a client IP exhausts global hosted hourly/daily query quotas."""
+
+    def __init__(
+        self,
+        *,
+        message: str,
+        hourly_limit: int,
+        daily_limit: int,
+        hourly_remaining: int,
+        daily_remaining: int,
+        retry_after_seconds: int,
+    ) -> None:
+        self.retry_after_seconds = max(int(retry_after_seconds), 1)
+        super().__init__(
+            code="RATE_LIMIT_EXCEEDED",
+            message=message,
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail={
+                "hourly_limit": hourly_limit,
+                "daily_limit": daily_limit,
+                "hourly_remaining": hourly_remaining,
+                "daily_remaining": daily_remaining,
+                "retry_after_seconds": self.retry_after_seconds,
+            },
         )
 
 
@@ -147,13 +211,16 @@ def register_exception_handlers(app: FastAPI) -> None:
 
     @app.exception_handler(AppError)
     async def handle_app_error(request: Request, exc: AppError) -> JSONResponse:
-        return _envelope_response(
+        response = _envelope_response(
             request=request,
             status_code=exc.status_code,
             code=exc.code,
             message=exc.message,
             detail=exc.detail,
         )
+        if isinstance(exc, RateLimitExceededError):
+            response.headers["Retry-After"] = str(exc.retry_after_seconds)
+        return response
 
     @app.exception_handler(StarletteHTTPException)
     async def handle_http_exception(

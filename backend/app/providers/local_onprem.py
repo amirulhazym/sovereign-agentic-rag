@@ -13,7 +13,7 @@ from typing import TypeVar
 import httpx
 from pydantic import BaseModel
 
-from app.core.exceptions import ProviderUnavailableError
+from app.core.exceptions import ProviderError
 from app.providers.base import (
     ChatMessage,
     StreamChunk,
@@ -183,9 +183,15 @@ class LocalOnPremLLMAdapter:
             )
             resp.raise_for_status()
         except httpx.HTTPError as exc:
-            raise ProviderUnavailableError(
-                "OLLAMA_UNAVAILABLE",
-                f"Local Ollama inference error: {exc}",
+            upstream_status = (
+                exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None
+            )
+            raise ProviderError(
+                code="OLLAMA_UNAVAILABLE",
+                message=f"Local Ollama inference error: {exc}",
+                provider_type="ollama",
+                model=self._model,
+                upstream_status=upstream_status,
             ) from exc
 
         data = resp.json()
@@ -247,18 +253,27 @@ class LocalOnPremLLMAdapter:
                         prompt_tokens = int(event.get("prompt_eval_count", 0) or 0)
                         completion_tokens = int(event.get("eval_count", 0) or 0)
         except httpx.HTTPError as exc:
-            raise ProviderUnavailableError(
-                "OLLAMA_UNAVAILABLE",
-                f"Local Ollama streaming error: {exc}",
+            upstream_status = (
+                exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None
+            )
+            raise ProviderError(
+                code="OLLAMA_UNAVAILABLE",
+                message=f"Local Ollama streaming error: {exc}",
+                provider_type="ollama",
+                model=self._model,
+                upstream_status=upstream_status,
             ) from exc
 
         tail = think_filter.flush()
         if tail:
-            yield StreamChunk(delta=tail)
+            yield StreamChunk(delta=tail, provider="ollama", model=self._model)
         yield StreamChunk(
             delta="",
             is_final=True,
             cache_hit_tokens=0,
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
+            estimated_cost_usd=0.0,
+            provider="ollama",
+            model=self._model,
         )

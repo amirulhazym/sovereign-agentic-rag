@@ -21,12 +21,15 @@ $env:OLLAMA_MODELS = "F:\Ollama\models"
 $env:OLLAMA_HOST = "127.0.0.1:11434"
 $env:OLLAMA_KEEP_ALIVE = "5m"
 $env:OLLAMA_NUM_PARALLEL = "1"
-$env:HF_HOME = "F:\.cache\huggingface"
-$env:FASTEMBED_CACHE_PATH = "F:\.cache\fastembed"
-$env:FASTEMBED_CACHE_DIR = "F:/.cache/fastembed"
-$env:PIP_CACHE_DIR = "F:\pip\cache"
-$env:UV_CACHE_DIR = "F:\.cache\uv"
-$env:npm_config_cache = "F:\npm-cache"
+$env:HF_HOME = "F:\AI Prep\.cache\huggingface"
+$env:TORCH_HOME = "F:\AI Prep\.cache\torch"
+$env:DOCLING_ARTIFACTS_PATH = "F:\AI Prep\.cache\docling"
+$env:FASTEMBED_CACHE_PATH = "F:\AI Prep\.cache\fastembed"
+$env:FASTEMBED_CACHE_DIR = "F:/AI Prep/.cache/fastembed"
+$env:PIP_CACHE_DIR = "F:\AI Prep\.cache\pip"
+$env:UV_CACHE_DIR = "F:\AI Prep\.cache\uv"
+$env:npm_config_cache = "F:\AI Prep\.cache\npm"
+$env:NPM_CONFIG_CACHE = "F:\AI Prep\.cache\npm"
 $env:TEMP = "F:\Temp\opencode"
 $env:TMP = "F:\Temp\opencode"
 
@@ -37,7 +40,18 @@ $env:QDRANT_LOCAL_PATH = $QdrantDir -replace "\\", "/"
 $env:SQLITE_URL = "sqlite+aiosqlite:///$SqliteFile"
 $env:NEXT_PUBLIC_API_URL = "http://localhost:8000"
 
-foreach ($dir in @($env:OLLAMA_MODELS, $env:HF_HOME, $env:FASTEMBED_CACHE_PATH, $QdrantDir, $env:TEMP)) {
+foreach ($dir in @(
+    $env:OLLAMA_MODELS,
+    $env:HF_HOME,
+    $env:TORCH_HOME,
+    $env:DOCLING_ARTIFACTS_PATH,
+    $env:FASTEMBED_CACHE_PATH,
+    $env:PIP_CACHE_DIR,
+    $env:UV_CACHE_DIR,
+    $env:NPM_CONFIG_CACHE,
+    $QdrantDir,
+    $env:TEMP
+)) {
     New-Item -ItemType Directory -Force -Path $dir | Out-Null
 }
 

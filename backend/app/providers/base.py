@@ -1,14 +1,76 @@
-"""LLMProvider seam, message contracts, shared SSE parser, and deterministic fake."""
+"""Provider-agnostic LLMProvider seam, retry policy, cost estimator, and deterministic fake."""
 
+import asyncio
 import json
 import re
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any, Literal, Protocol, TypeVar
 
 import httpx
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 TModel = TypeVar("TModel", bound=BaseModel)
+
+LLMProviderType = Literal["openai_compatible", "anthropic", "gemini", "ollama"]
+
+_TRANSIENT_HTTP_STATUSES = frozenset({429, 500, 502, 503, 504})
+
+# Indicative 2026 per-1M token pricing (input_uncached, input_cached, output) in USD
+_MODEL_PRICING_PER_1M: tuple[tuple[str, tuple[float, float, float]], ...] = (
+    ("deepseek-flash", (0.14, 0.014, 0.28)),
+    ("deepseek-chat", (0.27, 0.027, 1.10)),
+    ("deepseek-reasoner", (0.55, 0.14, 2.19)),
+    ("gpt-4o-mini", (0.15, 0.075, 0.60)),
+    ("gpt-4o", (2.50, 1.25, 10.00)),
+    ("gpt-4.1-mini", (0.40, 0.10, 1.60)),
+    ("claude-3-5-haiku", (0.80, 0.08, 4.00)),
+    ("claude-3-5-sonnet", (3.00, 0.30, 15.00)),
+    ("claude-sonnet-4", (3.00, 0.30, 15.00)),
+    ("gemini-2.5-flash", (0.15, 0.0375, 0.60)),
+    ("gemini-2.0-flash", (0.10, 0.025, 0.40)),
+    ("llama-3.3-70b", (0.59, 0.59, 0.79)),
+)
+
+
+def estimate_llm_cost_usd(
+    *,
+    model: str,
+    prompt_tokens: int,
+    completion_tokens: int,
+    cache_hit_tokens: int = 0,
+    provider_type: str = "",
+) -> float:
+    """Estimate USD inference cost from normalized token usage (returns 0.0 for local models)."""
+    if provider_type == "ollama" or prompt_tokens <= 0 and completion_tokens <= 0:
+        return 0.0
+    lowered = model.lower()
+    for prefix, (in_rate, cached_rate, out_rate) in _MODEL_PRICING_PER_1M:
+        if prefix in lowered:
+            cached = min(max(cache_hit_tokens, 0), max(prompt_tokens, 0))
+            uncached = max(prompt_tokens - cached, 0)
+            cost = (
+                (uncached / 1_000_000.0) * in_rate
+                + (cached / 1_000_000.0) * cached_rate
+                + (max(completion_tokens, 0) / 1_000_000.0) * out_rate
+            )
+            return round(cost, 8)
+    return 0.0
+
+
+class LLMProviderConfig(BaseModel):
+    """Typed configuration for constructing any pluggable LLM adapter."""
+
+    model_config = ConfigDict(frozen=True)
+
+    provider_type: LLMProviderType
+    provider_id: str = ""
+    base_url: str
+    model: str
+    api_key: str = Field(default="", repr=False)
+    timeout_seconds: float = 120.0
+    max_retries: int = 2
+    temperature: float = 0.2
+    extra_headers: dict[str, str] = Field(default_factory=dict)
 
 
 class ChatMessage(BaseModel):
@@ -16,24 +78,40 @@ class ChatMessage(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
-    role: Literal["system", "user", "assistant"]
+    role: Literal["system", "user", "assistant", "tool"]
     content: str
+    tool_call_id: str | None = None
+    name: str | None = None
+
+
+class ToolCallChunk(BaseModel):
+    """Uniform tool invocation descriptor yielded across OpenAI, Anthropic, and Gemini."""
+
+    model_config = ConfigDict(frozen=True)
+
+    id: str = ""
+    name: str = ""
+    arguments_json: str = ""
 
 
 class StreamChunk(BaseModel):
-    """Incremental text delta or final usage telemetry yielded by LLMProvider."""
+    """Incremental text/tool delta or final usage telemetry yielded by LLMProvider."""
 
     model_config = ConfigDict(frozen=True)
 
     delta: str = ""
+    tool_calls: list[ToolCallChunk] = Field(default_factory=list)
     is_final: bool = False
     cache_hit_tokens: int = 0
     prompt_tokens: int = 0
     completion_tokens: int = 0
+    estimated_cost_usd: float = 0.0
+    provider: str = ""
+    model: str = ""
 
 
 class LLMProvider(Protocol):
-    """Seam swapping LOCAL_ONPREM (Ollama Qwen3.8) and CLOUD_API (DeepSeek)."""
+    """Provider-agnostic seam swapping Ollama, OpenAI-compatible, Anthropic, and Gemini."""
 
     async def ping(self) -> bool: ...
 
@@ -47,6 +125,33 @@ class LLMProvider(Protocol):
         self,
         messages: list[ChatMessage],
     ) -> AsyncIterator[StreamChunk]: ...
+
+
+async def request_with_retry(
+    send: Callable[[], Awaitable[httpx.Response]],
+    *,
+    max_retries: int = 2,
+    base_delay_seconds: float = 0.25,
+) -> httpx.Response:
+    """Execute an httpx request with bounded exponential backoff on transient network/5xx errors."""
+    last_exc: Exception | None = None
+    for attempt in range(max_retries + 1):
+        try:
+            response = await send()
+            if response.status_code in _TRANSIENT_HTTP_STATUSES and attempt < max_retries:
+                if base_delay_seconds > 0:
+                    await asyncio.sleep(base_delay_seconds * (2**attempt))
+                continue
+            return response
+        except (httpx.ConnectError, httpx.ReadTimeout, httpx.RemoteProtocolError) as exc:
+            last_exc = exc
+            if attempt >= max_retries:
+                raise
+            if base_delay_seconds > 0:
+                await asyncio.sleep(base_delay_seconds * (2**attempt))
+    if last_exc is not None:
+        raise last_exc
+    raise RuntimeError("request_with_retry exited unexpectedly")
 
 
 def extract_json_object(raw_text: str) -> dict[str, Any]:
@@ -133,6 +238,8 @@ class FakeLLMProvider:
     async def stream_answer(
         self,
         messages: list[ChatMessage],
+        *,
+        tools: list[dict[str, Any]] | None = None,
     ) -> AsyncIterator[StreamChunk]:
         self.calls.append(messages)
         for token in self._stream_tokens:
@@ -143,4 +250,6 @@ class FakeLLMProvider:
             cache_hit_tokens=self._cache_hit_tokens,
             prompt_tokens=self._prompt_tokens,
             completion_tokens=self._completion_tokens,
+            provider="fake",
+            model="fake",
         )

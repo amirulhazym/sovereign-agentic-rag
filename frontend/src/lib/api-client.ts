@@ -10,8 +10,12 @@ import type {
   ExecutionTraceRead,
   FeedbackExportItem,
   MessageFeedbackRead,
+  ProviderPresetsResponse,
+  ProviderTestResponse,
+  RateLimitQuotaStatus,
   ReadinessResponse,
   SeedReport,
+  SessionBYOKConfig,
   StudioEvalReportsResponse,
   StudioHealthResponse,
   StudioPinVerifyResponse,
@@ -337,6 +341,74 @@ export function verifyStudioPin(
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ pin }),
+    },
+    baseUrl,
+    fetchFn,
+  );
+}
+
+export function buildByokHeaders(
+  config: SessionBYOKConfig | null | undefined,
+): Record<string, string> {
+  if (!config || !config.enabled) {
+    return {};
+  }
+  const headers: Record<string, string> = {};
+  if (config.apiKey.trim()) {
+    headers["X-LLM-API-Key"] = config.apiKey.trim();
+  }
+  if (config.provider.trim()) {
+    headers["X-LLM-Provider"] = config.provider.trim();
+  }
+  if (config.baseUrl.trim()) {
+    headers["X-LLM-Base-URL"] = config.baseUrl.trim();
+  }
+  if (config.model.trim()) {
+    headers["X-LLM-Model"] = config.model.trim();
+  }
+  return headers;
+}
+
+export function fetchProviderPresets(
+  baseUrl?: string,
+  fetchFn?: typeof fetch,
+): Promise<ProviderPresetsResponse> {
+  return requestJson<ProviderPresetsResponse>("/api/v1/providers/presets", {}, baseUrl, fetchFn);
+}
+
+export function fetchProviderQuota(
+  byokConfig?: SessionBYOKConfig | null,
+  baseUrl?: string,
+  fetchFn?: typeof fetch,
+): Promise<RateLimitQuotaStatus> {
+  const headers = buildByokHeaders(byokConfig);
+  return requestJson<RateLimitQuotaStatus>(
+    "/api/v1/providers/quota",
+    { headers },
+    baseUrl,
+    fetchFn,
+  );
+}
+
+export function testCustomProvider(
+  config: SessionBYOKConfig,
+  baseUrl?: string,
+  fetchFn?: typeof fetch,
+): Promise<ProviderTestResponse> {
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    ...buildByokHeaders({ ...config, enabled: true }),
+  };
+  return requestJson<ProviderTestResponse>(
+    "/api/v1/providers/test",
+    {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        provider: config.provider,
+        base_url: config.baseUrl,
+        model: config.model,
+      }),
     },
     baseUrl,
     fetchFn,

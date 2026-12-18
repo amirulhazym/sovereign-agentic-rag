@@ -3,8 +3,10 @@
 from fastapi import Request
 
 from app.core.config import Settings
+from app.core.rate_limiter import InMemoryIPRateLimiter
 from app.providers.base import LLMProvider
 from app.providers.embeddings import EmbeddingProvider, RerankerProvider
+from app.providers.registry import LLMProviderRegistry
 from app.repositories.qdrant_repo import VectorRepository
 from app.repositories.sqlite_repo import SQLiteRepository
 from app.services.chat_service import ChatService
@@ -40,6 +42,16 @@ def get_reranker_provider(request: Request) -> RerankerProvider:
 def get_llm_providers(request: Request) -> dict[str, LLMProvider]:
     """Return dual-mode LLMProvider map (`LOCAL_ONPREM` & `CLOUD_API`)."""
     return request.app.state.llm_providers
+
+
+def get_llm_registry(request: Request) -> LLMProviderRegistry:
+    """Return provider-agnostic LLMProviderRegistry from app.state."""
+    return request.app.state.llm_registry
+
+
+def get_rate_limiter(request: Request) -> InMemoryIPRateLimiter:
+    """Return global per-IP hosted LLM rate limiter from app.state."""
+    return request.app.state.rate_limiter
 
 
 def get_ingestion_service(request: Request) -> DocumentIngestionService:

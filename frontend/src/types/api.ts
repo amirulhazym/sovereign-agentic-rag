@@ -368,3 +368,49 @@ export interface ApiErrorDetail {
 export interface ApiErrorEnvelope {
   error: ApiErrorDetail;
 }
+
+export type LLMProviderType = "openai_compatible" | "anthropic" | "gemini" | "ollama";
+
+export interface ProviderPreset {
+  id: string;
+  label: string;
+  provider_type: LLMProviderType;
+  default_base_url: string;
+  default_model: string;
+  requires_api_key: boolean;
+  supports_tool_calling: boolean;
+}
+
+export interface ProviderPresetsResponse {
+  default_inference_mode: string;
+  server_cloud_provider: string;
+  server_cloud_configured: boolean;
+  presets: ProviderPreset[];
+}
+
+export interface RateLimitQuotaStatus {
+  enabled: boolean;
+  hourly_limit: number;
+  daily_limit: number;
+  hourly_used: number;
+  daily_used: number;
+  hourly_remaining: number;
+  daily_remaining: number;
+  bypassed_byok: boolean;
+  retry_after_seconds: number;
+}
+
+export interface ProviderTestResponse {
+  ok: boolean;
+  provider: string;
+  model: string;
+  detail: string;
+}
+
+export interface SessionBYOKConfig {
+  enabled: boolean;
+  provider: string;
+  baseUrl: string;
+  model: string;
+  apiKey: string;
+}
