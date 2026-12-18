@@ -16,6 +16,7 @@ IntentRoute = Literal[
     "followup_lookup",
     "single_collection",
     "multi_doc_compare",
+    "agentic_tools",
 ]
 
 

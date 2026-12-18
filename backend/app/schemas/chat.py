@@ -17,6 +17,7 @@ class ChatStreamRequest(BaseModel):
     question: str = Field(min_length=1, max_length=4000)
     session_id: str | None = None
     inference_mode: Literal["LOCAL_ONPREM", "CLOUD_API"] | None = None
+    rag_mode: Literal["fast", "agentic"] = "fast"
     language_filter: Literal["en", "ms", "mixed"] | None = None
     doc_type_filter: SupportedDocType | None = None
 
@@ -59,6 +60,7 @@ class DoneEventPayload(BaseModel):
     message_id: str
     session_id: str
     mode: Literal["LOCAL_ONPREM", "CLOUD_API"]
+    rag_mode: Literal["fast", "agentic"] = "fast"
     retries_used: int
     cache_hit_tokens: int
     total_latency_ms: int

@@ -69,6 +69,7 @@ import type {
   InferenceMode,
   LanguageCode,
   NodeStatusEventPayload,
+  RagMode,
   RateLimitQuotaStatus,
   SessionBYOKConfig,
   SSEEvent,
@@ -262,6 +263,7 @@ export function StudioApp() {
 
   // Tab 1: Playground & Trace Inspector
   const [pgScope, setPgScope] = useState<string>("auto");
+  const [pgRagMode, setPgRagMode] = useState<RagMode>("fast");
   const [pgLangFilter, setPgLangFilter] = useState<"" | LanguageCode>("");
   const [pgDocTypeFilter, setPgDocTypeFilter] = useState<"" | DocType>("");
   const [pgPrompt, setPgPrompt] = useState(
@@ -540,6 +542,7 @@ export function StudioApp() {
           collection_id: pgScope,
           question: pgPrompt.trim(),
           inference_mode: inferenceMode,
+          rag_mode: pgRagMode,
           language_filter: pgLangFilter || null,
           doc_type_filter: pgDocTypeFilter || null,
         },
@@ -810,7 +813,21 @@ export function StudioApp() {
               <div className="space-y-4 lg:col-span-8">
                 {/* Query & Filter Bar */}
                 <div className="rounded-xl border border-borderSubtle bg-surface p-4 space-y-3">
-                  <div className="grid gap-2.5 sm:grid-cols-3">
+                  <div className="grid gap-2.5 sm:grid-cols-4">
+                    <div>
+                      <label className="mb-1 block font-mono text-[10px] uppercase text-textSecondary">
+                        rag_mode
+                      </label>
+                      <select
+                        aria-label="Playground RAG mode"
+                        value={pgRagMode}
+                        onChange={(e) => setPgRagMode(e.target.value as RagMode)}
+                        className="w-full rounded-lg border border-borderSubtle bg-canvas px-2.5 py-1.5 text-xs text-textPrimary"
+                      >
+                        <option value="fast">fast (Fast RAG)</option>
+                        <option value="agentic">agentic (Agentic Tools)</option>
+                      </select>
+                    </div>
                     <div>
                       <label className="mb-1 block font-mono text-[10px] uppercase text-textSecondary">
                         Collection Scope

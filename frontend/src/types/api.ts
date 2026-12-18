@@ -5,6 +5,8 @@
 
 export type InferenceMode = "LOCAL_ONPREM" | "CLOUD_API";
 
+export type RagMode = "fast" | "agentic";
+
 export type DocumentStatus = "PENDING" | "INDEXING" | "READY" | "FAILED";
 
 export type LanguageCode = "en" | "ms" | "mixed";
@@ -19,7 +21,8 @@ export type IntentRoute =
   | "retry_previous"
   | "followup_lookup"
   | "single_collection"
-  | "multi_doc_compare";
+  | "multi_doc_compare"
+  | "agentic_tools";
 
 export type StreamTurnStatus =
   | "routing"
@@ -153,6 +156,7 @@ export interface ChatStreamRequest {
   question: string;
   session_id?: string | null;
   inference_mode?: InferenceMode | null;
+  rag_mode?: RagMode;
   language_filter?: LanguageCode | null;
   doc_type_filter?: DocType | null;
 }
@@ -179,6 +183,7 @@ export interface DoneEventPayload {
   message_id: string;
   session_id: string;
   mode: InferenceMode;
+  rag_mode?: RagMode;
   retries_used: number;
   cache_hit_tokens: number;
   total_latency_ms: number;

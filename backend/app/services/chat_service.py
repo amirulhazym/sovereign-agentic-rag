@@ -9,6 +9,7 @@ from uuid import uuid4
 
 from pydantic import BaseModel
 
+from app.agents.agentic_runner import AgenticToolRunner
 from app.agents.graph import AgenticRAGWorkflow
 from app.agents.nodes import (
     _looks_like_refusal,
@@ -386,21 +387,44 @@ class ChatService:
         effective_scope = "auto" if was_auto_routed else collection.id
 
         try:
-            async for event in workflow.astream_run(
-                question=request.question,
-                collection_id="auto" if was_auto_routed else collection.id,
-                requested_scope=effective_scope,
-                collection_name=friendly_collection_name(collection.id, collection.name),
-                collection_description=collection.description,
-                chat_history=chat_history,
-                prior_grounded_answer=prior_ctx.prior_grounded_answer,
-                prior_grounded_parents=prior_ctx.prior_grounded_parents,
-                prior_substantive_question=prior_ctx.prior_substantive_question,
-                prior_turn_failed_or_refused=prior_ctx.prior_turn_failed_or_refused,
-                inference_mode=mode,
-                language_filter=request.language_filter,
-                doc_type_filter=request.doc_type_filter,
-            ):
+            if request.rag_mode == "agentic":
+                runner = AgenticToolRunner(
+                    sqlite_repo=self._sqlite,
+                    vector_repo=self._vectors,
+                    embedding_provider=self._embedder,
+                    reranker_provider=self._reranker,
+                    llm_provider=llm_provider,
+                    max_steps=5,
+                )
+                event_stream = runner.astream_run(
+                    question=request.question,
+                    collection_id="auto" if was_auto_routed else collection.id,
+                    requested_scope=effective_scope,
+                    collection_name=friendly_collection_name(collection.id, collection.name),
+                    collection_description=collection.description,
+                    chat_history=chat_history,
+                    inference_mode=mode,
+                    language_filter=request.language_filter,
+                    doc_type_filter=request.doc_type_filter,
+                )
+            else:
+                event_stream = workflow.astream_run(
+                    question=request.question,
+                    collection_id="auto" if was_auto_routed else collection.id,
+                    requested_scope=effective_scope,
+                    collection_name=friendly_collection_name(collection.id, collection.name),
+                    collection_description=collection.description,
+                    chat_history=chat_history,
+                    prior_grounded_answer=prior_ctx.prior_grounded_answer,
+                    prior_grounded_parents=prior_ctx.prior_grounded_parents,
+                    prior_substantive_question=prior_ctx.prior_substantive_question,
+                    prior_turn_failed_or_refused=prior_ctx.prior_turn_failed_or_refused,
+                    inference_mode=mode,
+                    language_filter=request.language_filter,
+                    doc_type_filter=request.doc_type_filter,
+                )
+
+            async for event in event_stream:
                 if is_disconnected is not None and await is_disconnected():
                     logger.info("SSE client disconnected for session_id=%s", session_id)
                     break
@@ -516,6 +540,7 @@ class ChatService:
                             message_id=message_id,
                             session_id=session_id,
                             mode=mode,
+                            rag_mode=request.rag_mode,
                             retries_used=event.retries_used,
                             cache_hit_tokens=event.cache_hit_tokens,
                             total_latency_ms=event.latency_ms,

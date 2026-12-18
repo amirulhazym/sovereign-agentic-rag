@@ -72,6 +72,7 @@ import type {
   IntentRoute,
   LanguageCode,
   NodeStatusEventPayload,
+  RagMode,
   RateLimitQuotaStatus,
   SessionBYOKConfig,
   StreamTurnStatus,
@@ -214,6 +215,13 @@ function translateNodeToFriendlyStatus(
       ? latest.metadata.routed_collection_name
       : activeScopeLabel;
 
+  if (key.startsWith("tool:")) {
+    const toolName = latest.node.slice(5);
+    return `Running tool: ${toolName}...`;
+  }
+  if (key.includes("agentplanner")) {
+    return "Planning next research tool step...";
+  }
   if (key.includes("router")) {
     if (latest.metadata?.route === "explain_previous") {
       return "Reviewing your previous verified answer...";
@@ -399,6 +407,7 @@ export function ChatApp() {
   const [collections, setCollections] = useState<CollectionRead[]>([]);
   const [activeScope, setActiveScope] = useState<string>("auto");
   const [inferenceMode, setInferenceMode] = useState<InferenceMode>("LOCAL_ONPREM");
+  const [ragMode, setRagMode] = useState<RagMode>("fast");
 
   const [sessions, setSessions] = useState<ChatSessionRead[]>([]);
   const [sessionSearch, setSessionSearch] = useState("");
@@ -828,6 +837,7 @@ export function ChatApp() {
           question,
           session_id: activeSessionId,
           inference_mode: modeToUse,
+          rag_mode: ragMode,
         },
         extraHeaders: buildByokHeaders(byokConfig),
         signal: controller.signal,
@@ -1605,6 +1615,34 @@ export function ChatApp() {
                                 {rewrittenQueries.join(" | ")}
                               </p>
                             )}
+                            {turn.agentTrace &&
+                              turn.agentTrace.some((s) => s.node.startsWith("Tool:")) && (
+                                <div className="mt-2 space-y-1 border-t border-borderSubtle/60 pt-2">
+                                  <p className="font-mono text-[10px] font-semibold uppercase text-textPrimary">
+                                    Agentic Tool Calls
+                                  </p>
+                                  {turn.agentTrace
+                                    .filter((s) => s.node.startsWith("Tool:"))
+                                    .map((step, sIdx) => (
+                                      <div
+                                        key={`${step.node}-${step.attempt}-${sIdx}`}
+                                        className="flex flex-wrap items-center justify-between gap-2 rounded border border-borderSubtle/60 bg-canvas/70 px-2 py-1 font-mono text-[10px]"
+                                      >
+                                        <span className="font-semibold text-sovereign">
+                                          Step {step.attempt}: {step.node.slice(5)}
+                                        </span>
+                                        <span className="truncate text-textSecondary">
+                                          {step.metadata?.arguments
+                                            ? JSON.stringify(step.metadata.arguments)
+                                            : step.detail}
+                                        </span>
+                                        <span className="text-textSecondary">
+                                          {step.latency_ms}ms
+                                        </span>
+                                      </div>
+                                    ))}
+                                </div>
+                              )}
                           </div>
                         )}
                       </div>
@@ -1867,6 +1905,46 @@ export function ChatApp() {
                 ))}
               </div>
             )}
+
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+              <div
+                role="group"
+                aria-label="Retrieval mode"
+                className="inline-flex items-center rounded-lg border border-borderSubtle bg-surface p-0.5 text-[11px]"
+              >
+                <button
+                  type="button"
+                  disabled={isStreaming}
+                  aria-pressed={ragMode === "fast"}
+                  onClick={() => setRagMode("fast")}
+                  className={`rounded-md px-2.5 py-1 font-medium transition ${
+                    ragMode === "fast"
+                      ? "bg-sovereign/20 text-sovereign"
+                      : "text-textSecondary hover:text-textPrimary"
+                  }`}
+                >
+                  Fast RAG
+                </button>
+                <button
+                  type="button"
+                  disabled={isStreaming}
+                  aria-pressed={ragMode === "agentic"}
+                  onClick={() => setRagMode("agentic")}
+                  className={`rounded-md px-2.5 py-1 font-medium transition ${
+                    ragMode === "agentic"
+                      ? "bg-indigo-500/20 text-indigo-300"
+                      : "text-textSecondary hover:text-textPrimary"
+                  }`}
+                >
+                  Agentic Tools
+                </button>
+              </div>
+              <span className="text-[11px] text-textSecondary">
+                {ragMode === "agentic"
+                  ? "Multi-step tool calling (max 5 steps, hybrid search + tabular SQL)"
+                  : "Bounded adaptive LangGraph pipeline (fast single-pass default)"}
+              </span>
+            </div>
 
             <div className="flex items-end gap-2 rounded-2xl border border-borderSubtle bg-surface p-2 focus-within:border-sovereign/70">
               <textarea
