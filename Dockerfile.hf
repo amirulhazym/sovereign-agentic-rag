@@ -1,0 +1,58 @@
+# syntax=docker/dockerfile:1
+# Hugging Face Spaces Free Tier (16 GB RAM, 2 vCPU, Docker SDK, port 7860)
+
+FROM python:3.11-slim AS builder
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1
+
+WORKDIR /build
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN python -m venv /opt/venv
+ENV PATH="/opt/venv/bin:$PATH"
+
+COPY backend/requirements.txt ./requirements.txt
+RUN pip install --upgrade pip && pip install -r requirements.txt
+
+
+FROM python:3.11-slim AS runtime
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PATH="/opt/venv/bin:$PATH" \
+    HOME="/home/user" \
+    FASTEMBED_CACHE_PATH="/home/user/.cache/fastembed" \
+    HF_HOME="/home/user/.cache/huggingface" \
+    PORT=7860
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libgl1 \
+    libglib2.0-0 \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN useradd -m -u 1000 user
+
+WORKDIR /app
+
+COPY --from=builder /opt/venv /opt/venv
+COPY backend/app /app/app
+COPY data/seed_collections /app/data/seed_collections
+COPY data/real_kb_manifest.json /app/data/real_kb_manifest.json
+COPY scripts/curate_real_kb.py /app/scripts/curate_real_kb.py
+
+RUN mkdir -p /app/storage /home/user/.cache/fastembed /home/user/.cache/huggingface \
+    && chown -R user:user /app /home/user
+
+USER user
+
+EXPOSE 7860
+
+HEALTHCHECK --interval=20s --timeout=5s --start-period=30s --retries=4 \
+    CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:7860/health', timeout=3)"
+
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "7860"]
