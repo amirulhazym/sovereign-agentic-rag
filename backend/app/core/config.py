@@ -20,7 +20,7 @@ class Settings(BaseSettings):
     )
 
     app_name: str = "sovereign-agentic-rag"
-    app_version: str = "3.1.1"
+    app_version: str = "3.2.0"
 
     default_inference_mode: Literal["LOCAL_ONPREM", "CLOUD_API"] = "LOCAL_ONPREM"
 
@@ -50,7 +50,7 @@ class Settings(BaseSettings):
 
     # Evaluation / TypeSafe JEV (OpenRouter System-1 Judge)
     openrouter_api_key: str = ""
-    jev_model_id: str = "typesafe/jev-1.14"
+    jev_model_id: str = "typesafe/jev-1.16"
 
     # Local ONNX FastEmbed models
     embedding_dense_model: str = "BAAI/bge-m3"
@@ -64,6 +64,8 @@ class Settings(BaseSettings):
 
     # Persistence endpoints
     qdrant_url: str = "http://localhost:6333"
+    # Required by Qdrant Cloud (HTTPS clusters reject unauthenticated calls); empty = no auth
+    qdrant_api_key: str = ""
     qdrant_local_path: str = ""
     qdrant_collection_name: str = "sovereign_rag_chunks"
     fastembed_cache_dir: str = ""

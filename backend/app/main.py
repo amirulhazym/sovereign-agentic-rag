@@ -75,6 +75,7 @@ def create_app(
         else:
             qdrant_client = AsyncQdrantClient(
                 url=resolved_settings.qdrant_url,
+                api_key=resolved_settings.qdrant_api_key or None,
                 check_compatibility=False,
             )
             resolved_vector_repo = QdrantHybridRepository(
