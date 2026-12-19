@@ -45,6 +45,7 @@ import { DocumentUploader } from "@/components/DocumentUploader";
 import { formatFriendlyDocLabel, MarkdownAnswer } from "@/components/MarkdownAnswer";
 import { ProviderSettingsDrawer } from "@/components/ProviderSettingsDrawer";
 import {
+  ApiClientError,
   deleteSession,
   fetchAllSessions,
   fetchCollectionDocuments,
@@ -1228,6 +1229,32 @@ export function ChatApp() {
         !(err instanceof DOMException && err.name === "AbortError") &&
         !controller.signal.aborted
       ) {
+        const isApiErr = err instanceof ApiClientError;
+        const errCode = isApiErr ? err.code : "CONNECTION_ERROR";
+        const rawMessage = isApiErr
+          ? err.message.replace(/^\[[A-Z0-9_]+\]\s*/, "")
+          : err instanceof Error
+            ? err.message
+            : "Unable to reach the assistant server.";
+        const retrySecs =
+          isApiErr &&
+          err.detail &&
+          typeof err.detail === "object" &&
+          typeof (err.detail as Record<string, unknown>).retry_after_seconds === "number"
+            ? Number((err.detail as Record<string, unknown>).retry_after_seconds)
+            : 0;
+        const waitHint =
+          retrySecs >= 3600
+            ? ` Free quota resets in ~${Math.ceil(retrySecs / 3600)}h.`
+            : retrySecs >= 60
+              ? ` Free quota resets in ~${Math.ceil(retrySecs / 60)} min.`
+              : retrySecs > 0
+                ? ` Retry in ${retrySecs}s.`
+                : "";
+        const friendlyMessage =
+          errCode === "RATE_LIMIT_EXCEEDED" || (isApiErr && err.status === 429)
+            ? `${rawMessage}${waitHint}`
+            : rawMessage;
         setMessages((prev) =>
           prev.map((m) =>
             m.id === assistantTempId
@@ -1235,15 +1262,17 @@ export function ChatApp() {
                   ...m,
                   streamStatus: "failed",
                   errorBanner: {
-                    code: "CONNECTION_ERROR",
-                    message:
-                      err instanceof Error ? err.message : "Unable to reach the assistant server.",
+                    code: isApiErr && err.status === 429 ? "RATE_LIMIT_EXCEEDED" : errCode,
+                    message: friendlyMessage,
                     recoverable: true,
                   },
                 }
               : m,
           ),
         );
+        if (isApiErr && err.status === 429) {
+          refreshQuota(byokConfig);
+        }
       }
     } finally {
       setIsStreaming(false);
@@ -1993,6 +2022,16 @@ export function ChatApp() {
                               >
                                 Retry
                               </button>
+                              {turn.errorBanner.code === "RATE_LIMIT_EXCEEDED" && (
+                                <button
+                                  type="button"
+                                  onClick={() => setShowProviderDrawer(true)}
+                                  className="inline-flex items-center gap-1 rounded-md border border-sovereign/50 bg-sovereign/15 px-2.5 py-1 text-[11px] font-medium text-textPrimary transition hover:bg-sovereign/25"
+                                >
+                                  <Settings2 className="h-3 w-3" aria-hidden="true" />
+                                  <span>Use your own API key (BYOK)</span>
+                                </button>
+                              )}
                               {inferenceMode === "LOCAL_ONPREM" && (
                                 <button
                                   type="button"

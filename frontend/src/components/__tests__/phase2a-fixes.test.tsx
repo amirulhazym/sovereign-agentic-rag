@@ -642,4 +642,50 @@ describe("Phase 2A Functional Fixes (F2, F3, U1, U2, U3, U4, R1)", () => {
       session_id: null,
     });
   });
+
+  it("429 Quota Recovery: displays wait guidance and opens Provider Settings via 1-click BYOK recovery button", async () => {
+    const user = userEvent.setup();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith("/api/v1/collections")) {
+          return Response.json(DEMO_COLLECTIONS);
+        }
+        if (url.endsWith("/api/v1/providers/presets")) {
+          return Response.json({
+            default_inference_mode: "CLOUD_API",
+            server_cloud_provider: "openai_compatible",
+            server_cloud_configured: true,
+            presets: [],
+          });
+        }
+        if (url.endsWith("/api/v1/chat/stream")) {
+          return new Response(
+            JSON.stringify({
+              error: {
+                code: "RATE_LIMIT_EXCEEDED",
+                message:
+                  "Hourly free demo quota reached (10 queries/hour). Wait for renewal or add your own session API key in Provider Settings (BYOK) to continue right away.",
+                detail: { retry_after_seconds: 900 },
+                request_id: "req_429",
+              },
+            }),
+            { status: 429, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        return Response.json([]);
+      }),
+    );
+
+    render(<ChatApp />);
+    const composer = screen.getByPlaceholderText(/Ask a question or type \//i);
+    await user.type(composer, "Hit demo quota{Enter}");
+
+    expect(await screen.findByText(/Free quota resets in ~15 min/i)).toBeInTheDocument();
+    const byokBtn = screen.getByRole("button", { name: /Use your own API key \(BYOK\)/i });
+    await user.click(byokBtn);
+
+    expect(await screen.findByLabelText(/Session API Key/i)).toBeInTheDocument();
+  });
 });

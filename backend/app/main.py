@@ -180,6 +180,9 @@ def create_app(
         rate_limiter = InMemoryIPRateLimiter(
             hourly_limit=resolved_settings.rate_limit_queries_per_hour,
             daily_limit=resolved_settings.rate_limit_queries_per_day,
+            abuse_hourly_limit=resolved_settings.abuse_rate_limit_per_hour,
+            global_daily_limit=resolved_settings.global_daily_hosted_queries,
+            global_daily_spend_cap_usd=resolved_settings.global_daily_spend_cap_usd,
             enabled=resolved_settings.rate_limit_enabled,
         )
 
@@ -215,6 +218,10 @@ def create_app(
             llm_providers=resolved_llms,
             llm_registry=llm_registry,
             security_manager=security_manager,
+            rate_limiter=rate_limiter,
+            cloud_model_name=(
+                resolved_settings.cloud_llm_model or resolved_settings.deepseek_model
+            ),
             default_inference_mode=resolved_settings.default_inference_mode,
             max_retries=resolved_settings.max_retries,
             reranker_tau_high=resolved_settings.reranker_tau_high,

@@ -65,7 +65,17 @@ async def stream_chat(
         trust_proxy_headers=settings.trust_proxy_headers,
         trusted_proxy_hops=settings.trusted_proxy_hops,
     )
-    quota = rate_limiter.consume(client_ip, has_byok_key=bool(byok_key))
+    effective_mode = payload.inference_mode or settings.default_inference_mode
+    is_local_exempt = (
+        effective_mode == "LOCAL_ONPREM"
+        and settings.rate_limit_exempt_local_mode
+        and not settings.public_demo_mode
+    )
+    quota = rate_limiter.consume(
+        client_ip,
+        has_byok_key=bool(byok_key),
+        is_local_mode=is_local_exempt,
+    )
 
     visitor_id, minted_visitor_token = security.resolve_visitor(request, mint_if_missing=True)
 

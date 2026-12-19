@@ -43,10 +43,14 @@ class Settings(BaseSettings):
     anthropic_api_key: str = ""
     gemini_api_key: str = ""
 
-    # Global per-IP demo rate limits across ANY server-hosted LLM (bypassed by session BYOK)
+    # Owner-funded cloud demo quota (per IP) + separate anti-abuse & global daily spend safeguards
     rate_limit_enabled: bool = True
     rate_limit_queries_per_hour: int = 10
     rate_limit_queries_per_day: int = 25
+    rate_limit_exempt_local_mode: bool = True
+    abuse_rate_limit_per_hour: int = 60
+    global_daily_hosted_queries: int = 500
+    global_daily_spend_cap_usd: float = 0.70
 
     # Evaluation / TypeSafe JEV (OpenRouter System-1 Judge)
     openrouter_api_key: str = ""

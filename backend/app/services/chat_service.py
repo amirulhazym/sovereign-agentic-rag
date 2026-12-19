@@ -25,8 +25,9 @@ from app.core.exceptions import (
     ForbiddenOperationError,
     ProviderUnavailableError,
 )
+from app.core.rate_limiter import InMemoryIPRateLimiter
 from app.core.security import SecurityManager, redact_sensitive_text
-from app.providers.base import ChatMessage, LLMProvider
+from app.providers.base import ChatMessage, LLMProvider, estimate_llm_cost_usd
 from app.providers.embeddings import EmbeddingProvider, RerankerProvider, ScoredParent
 from app.providers.registry import (
     BYOKProviderOverride,
@@ -158,6 +159,8 @@ class ChatService:
         llm_providers: dict[str, LLMProvider],
         llm_registry: LLMProviderRegistry | None = None,
         security_manager: SecurityManager | None = None,
+        rate_limiter: InMemoryIPRateLimiter | None = None,
+        cloud_model_name: str = "deepseek-flash",
         default_inference_mode: Literal["LOCAL_ONPREM", "CLOUD_API"] = "LOCAL_ONPREM",
         max_retries: int = 2,
         reranker_tau_high: float = 0.65,
@@ -170,6 +173,8 @@ class ChatService:
         self._llm_providers = llm_providers
         self._llm_registry = llm_registry or LLMProviderRegistry(default_providers=llm_providers)
         self._security = security_manager
+        self._rate_limiter = rate_limiter
+        self._cloud_model_name = cloud_model_name
         self._default_mode = default_inference_mode
         self._max_retries = max_retries
         self._tau_high = reranker_tau_high
@@ -577,6 +582,18 @@ class ChatService:
                         fallback_applied=event.fallback_applied,
                         visitor_id=visitor_id or "",
                     )
+                    if (
+                        self._rate_limiter is not None
+                        and mode == "CLOUD_API"
+                        and (byok_override is None or not byok_override.api_key)
+                    ):
+                        turn_cost = estimate_llm_cost_usd(
+                            model=self._cloud_model_name,
+                            prompt_tokens=event.prompt_tokens,
+                            completion_tokens=event.completion_tokens,
+                            cache_hit_tokens=event.cache_hit_tokens,
+                        )
+                        self._rate_limiter.record_hosted_spend(turn_cost)
                     yield format_sse(
                         "done",
                         DoneEventPayload(

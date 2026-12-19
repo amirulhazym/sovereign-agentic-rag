@@ -118,7 +118,7 @@ async def test_byok_provider(
         trust_proxy_headers=settings.trust_proxy_headers,
         trusted_proxy_hops=settings.trusted_proxy_hops,
     )
-    rate_limiter.consume(client_ip, has_byok_key=False)
+    rate_limiter.consume_abuse_guard(client_ip)
     api_key = request.headers.get("X-LLM-API-Key", "").strip()
     config = registry.resolve_override_config(
         BYOKProviderOverride(
@@ -128,7 +128,7 @@ async def test_byok_provider(
             model=payload.model,
         )
     )
-    security.validate_outbound_provider_url(config.base_url)
+    security.validate_outbound_provider_url(config.base_url, provider_type=config.provider_type)
     adapter, temp_client = registry.build_ephemeral_adapter(config)
     try:
         reachable = await adapter.ping()

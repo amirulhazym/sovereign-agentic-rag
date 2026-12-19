@@ -354,10 +354,10 @@ def test_rate_limiter_enforces_10_hourly_and_25_daily_windows() -> None:
     assert getattr(exc2.value, "code", "") == "RATE_LIMIT_EXCEEDED"
 
 
-def test_global_rate_limit_applies_to_all_server_hosted_llms_and_byok_bypasses_safely(
+def test_global_rate_limit_applies_to_cloud_exempts_local_and_enforces_global_spend_and_abuse(
     tmp_path: Path,
 ) -> None:
-    """Verify 10/hr limit applies across BOTH LOCAL_ONPREM and CLOUD_API; BYOK bypasses safely."""
+    """Verify paid cloud quota (10/hr), local Ollama exemption, global spend cap, and anti-abuse."""
     db_file = tmp_path / "r1_rate_limit.db"
     fake_llm = FakeLLMProvider(stream_tokens=["Salam!"], prompt_tokens=20, completion_tokens=5)
     settings = Settings(
@@ -365,6 +365,10 @@ def test_global_rate_limit_applies_to_all_server_hosted_llms_and_byok_bypasses_s
         sqlite_url=f"sqlite+aiosqlite:///{db_file.as_posix()}",
         rate_limit_queries_per_hour=2,
         rate_limit_queries_per_day=5,
+        rate_limit_exempt_local_mode=True,
+        abuse_rate_limit_per_hour=5,
+        global_daily_hosted_queries=10,
+        global_daily_spend_cap_usd=0.70,
     )
     app = create_app(
         settings=settings,
@@ -387,33 +391,40 @@ def test_global_rate_limit_applies_to_all_server_hosted_llms_and_byok_bypasses_s
         assert quota0.json()["hourly_limit"] == 2
         assert quota0.json()["hourly_remaining"] == 2
 
-        # Query 1 on LOCAL_ONPREM counts toward global server-hosted quota
-        r1 = client.post(
+        # Local Ollama (LOCAL_ONPREM) in local dev does NOT burn paid cloud quota
+        r_local = client.post(
             "/api/v1/chat/stream",
             json={"collection_id": "col_r1", "question": "Hello", "inference_mode": "LOCAL_ONPREM"},
+        )
+        assert r_local.status_code == 200
+        assert r_local.headers["x-ratelimit-remaining-hour"] == "2"
+
+        # Cloud queries (CLOUD_API) consume the owner-funded hosted quota (2/hr in this test)
+        r1 = client.post(
+            "/api/v1/chat/stream",
+            json={"collection_id": "col_r1", "question": "Hi 1", "inference_mode": "CLOUD_API"},
         )
         assert r1.status_code == 200
         assert r1.headers["x-ratelimit-remaining-hour"] == "1"
 
-        # Query 2 on CLOUD_API shares the SAME global quota (provider-agnostic!)
         r2 = client.post(
             "/api/v1/chat/stream",
-            json={"collection_id": "col_r1", "question": "Hi", "inference_mode": "CLOUD_API"},
+            json={"collection_id": "col_r1", "question": "Hi 2", "inference_mode": "CLOUD_API"},
         )
         assert r2.status_code == 200
         assert r2.headers["x-ratelimit-remaining-hour"] == "0"
 
-        # Query 3 without BYOK key is rejected with uniform 429 RATE_LIMIT_EXCEEDED
+        # 3rd cloud query without BYOK key is rejected with 429 RATE_LIMIT_EXCEEDED
         r3 = client.post(
             "/api/v1/chat/stream",
-            json={"collection_id": "col_r1", "question": "Hey", "inference_mode": "LOCAL_ONPREM"},
+            json={"collection_id": "col_r1", "question": "Hey 3", "inference_mode": "CLOUD_API"},
         )
         assert r3.status_code == 429
         assert r3.json()["error"]["code"] == "RATE_LIMIT_EXCEEDED"
+        assert "Provider Settings (BYOK)" in r3.json()["error"]["message"]
 
-        # Supplying session-only BYOK key bypasses rate limit cleanly
+        # Supplying session-only BYOK key bypasses owner-funded cloud quota cleanly
         byok_secret = "sk-byok-super-secret-999"
-        # Inject mock factory on registry so no real network call occurs during test
         app.state.llm_registry.build_ephemeral_adapter = lambda cfg: (fake_llm, None)
         r4 = client.post(
             "/api/v1/chat/stream",
@@ -430,6 +441,31 @@ def test_global_rate_limit_applies_to_all_server_hosted_llms_and_byok_bypasses_s
         # Security invariant: BYOK API key MUST NEVER be persisted anywhere in SQLite
         db_bytes = db_file.read_bytes()
         assert byok_secret.encode("utf-8") not in db_bytes
+
+    # Unit-verify separate anti-abuse guard and global daily spend cap across distinct IPs
+    limiter = InMemoryIPRateLimiter(
+        hourly_limit=10,
+        daily_limit=25,
+        abuse_hourly_limit=2,
+        global_daily_limit=100,
+        global_daily_spend_cap_usd=0.70,
+    )
+    limiter.consume("198.51.100.1", has_byok_key=True)
+    limiter.consume("198.51.100.1", has_byok_key=True)
+    with pytest.raises(Exception) as abuse_exc:
+        limiter.consume("198.51.100.1", has_byok_key=True)
+    assert getattr(abuse_exc.value, "code", "") == "RATE_LIMIT_EXCEEDED"
+    assert "abuse limit" in str(abuse_exc.value)
+
+    limiter.record_hosted_spend(0.75)
+    assert limiter.inspect_global_daily_spend_usd() >= 0.75
+    with pytest.raises(Exception) as budget_exc:
+        limiter.consume("198.51.100.2", has_byok_key=False)
+    assert getattr(budget_exc.value, "code", "") == "RATE_LIMIT_EXCEEDED"
+    assert "budget" in str(budget_exc.value).lower()
+    # BYOK still works for another IP even when shared demo budget cap is reached
+    byok_ok = limiter.consume("198.51.100.3", has_byok_key=True)
+    assert byok_ok.bypassed_byok is True
 
 
 def test_settings_default_fastembed_cache_is_portable_without_hardcoded_f_drive() -> None:
