@@ -463,6 +463,16 @@ export function ChatApp() {
   const [searchOpen, setSearchOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const statusNoticeTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (statusNoticeTimerRef.current !== null) {
+        window.clearTimeout(statusNoticeTimerRef.current);
+        statusNoticeTimerRef.current = null;
+      }
+    };
+  }, []);
   const [showUploadModal, setShowUploadModal] = useState(false);
   const [uploadTargetCollection, setUploadTargetCollection] = useState<string>("");
   const [uploadDocs, setUploadDocs] = useState<DocumentRead[]>([]);
@@ -820,7 +830,11 @@ export function ChatApp() {
 
   const flashNotice = (text: string) => {
     setStatusNotice(text);
-    window.setTimeout(() => {
+    if (statusNoticeTimerRef.current !== null) {
+      window.clearTimeout(statusNoticeTimerRef.current);
+    }
+    statusNoticeTimerRef.current = window.setTimeout(() => {
+      statusNoticeTimerRef.current = null;
       setStatusNotice((prev) => (prev === text ? null : prev));
     }, 3000);
   };
