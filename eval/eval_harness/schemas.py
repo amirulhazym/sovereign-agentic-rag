@@ -1,4 +1,4 @@
-"""Pydantic v2 contracts and JSONL loader for the decoupled evaluation harness."""
+"""Pydantic v2 contracts and JSONL loader for the decoupled evaluation pipeline."""
 
 from pathlib import Path
 from typing import Literal

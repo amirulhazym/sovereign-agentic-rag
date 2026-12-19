@@ -1,1 +1,1 @@
-"""Test suite for standalone sovereign-agentic-rag evaluation harness."""
+"""Test suite for standalone sovereign-agentic-rag evaluation pipeline."""

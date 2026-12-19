@@ -1,7 +1,7 @@
 [project]
 name = "sovereign-agentic-rag-eval"
 version = "0.1.0"
-description = "Standalone decoupled evaluation harness comparing LLM-as-a-Judge vs. JEV-as-a-Judge"
+description = "Standalone decoupled evaluation pipeline comparing LLM-as-a-Judge vs. JEV-as-a-Judge"
 requires-python = ">=3.11"
 
 [tool.pytest.ini_options]
