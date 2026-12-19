@@ -1,70 +1,56 @@
-# Evaluation Sub-Project Specification (`eval/`): `LLM-as-a-Judge` vs. `JEV-as-a-Judge`
+# Evaluation Pipeline Specification (`eval/`)
 
-> **Design Goal:** A standalone-capable, reproducible evaluation harness that replaces `malay-qa-bot-rag`'s brittle Jupyter RAGAs notebook (`03-Evaluation-Framework.ipynb`) and empirically tests whether a fast, `$0`, deterministic discriminative verifier (**`JEVJudge`**) can rival or augment a generative **`LLMJudge`**.  
-> **Vocabulary:** Canonical terms follow [GLOSSARY.md](../GLOSSARY.md).
+> **Design Goal:** A standalone, reproducible **evaluation pipeline** that replaces the brittle 2025 Jupyter RAGAs notebook from `malay-qa-bot-rag` and measures, with empirical metrics, whether a fast discriminative decision model can replace or reduce calls to an expensive generative LLM judge.
+> **Vocabulary:** Canonical terms follow [GLOSSARY.md](../GLOSSARY.md). Setup and CLI recipes live in [eval/README.md](../eval/README.md).
+> **Naming Note:** The Python import package remains `eval/eval_harness/` so imports and `python -m eval_harness.runner` stay stable; all prose, CI labels, and docs say **evaluation pipeline**, **evaluation cascade**, or **evaluation suite**.
 
 ---
 
 ## 1. Standalone Decoupled Architecture
 
-The `eval/` package maintains its own `eval/pyproject.toml` and executes as an independent CLI process. Keeping `eval/` decoupled from `backend/` delivers two architectural guarantees:
-1. **16GB RAM Protection:** Local `JEVJudge` verifier weights load only during offline evaluation runs and never compete with Ollama or FastEmbed inside the live `backend/` API container.
-2. **Universal `RAGTargetAdapter` Seam:** Evaluators interact with the RAG system solely through `RAGTargetAdapter` (`HTTPTargetAdapter` calling `POST /api/v1/chat/stream` or a replayable JSONL trace adapter), making `eval/` portable to `v1`/`v2` baselines or any external RAG service.
+`eval/` maintains its own `pyproject.toml` and `requirements.txt` and runs as an independent CLI process:
 
-```text
-eval/datasets/golden_dataset.jsonl
-        │
-        ▼
-┌───────────────────┐     HTTP SSE / Trace     ┌────────────────────────────┐
-│  RAGTargetAdapter │ ◄──────────────────────► │  sovereign-agentic-rag API │
-└─────────┬─────────┘                          └────────────────────────────┘
-          │ produces RAGOutput (answer, retrieved_contexts, citations, latency)
-          ▼
-┌──────────────────────────────────────────┐
-│     BaseJudgeEvaluator (Unified Seam)    │
-│  evaluate(sample, output) -> JudgeVerdict│
-└──────────────┬──────────────┬────────────┘
-               │              │
-      ┌────────▼──────┐  ┌────▼─────────────┐
-      │   LLMJudge    │  │     JEVJudge     │
-      │ (DeepSeek /   │  │ (Local NLI /     │
-      │ Qwen3.8 JSON) │  │  Cross-Encoder)  │
-      └────────┬──────┘  └────┬─────────────┘
-               └──────┬───────┘
-                      ▼
-       eval/reports/benchmark_report.{md,json}
-   (Latency, Cost $, Variance StdDev, Cohen's Kappa)
+1. **Memory Isolation:** Verifier weights (`onnxruntime`, `tokenizers`, and `mDeBERTa-v3` ONNX) load only inside `eval/.venv`, never inside the live `backend/` API container on 16 GB hosts.
+2. **Target Independence:** The pipeline reaches the system under test exclusively through `RAGTargetAdapter` (`HTTPTargetAdapter` or `RecordedTraceTargetAdapter`), so any HTTP RAG service can be benchmarked without importing `backend/`.
+
+```mermaid
+flowchart TD
+    DS["datasets/*.jsonl<br/>EvalSample rows"] --> Runner["eval_harness.runner (CLI)"]
+    Runner --> TA{"RAGTargetAdapter"}
+    TA -->|"HTTPTargetAdapter<br/>POST /api/v1/chat/stream"| API["sovereign-agentic-rag API"]
+    TA -->|"RecordedTraceTargetAdapter<br/>JSONL replay"| Trace["saved RAGOutput traces"]
+    TA -->|"RAGOutput"| Judges
+
+    subgraph Judges["BaseJudgeEvaluator.evaluate(sample, output) -> JudgeVerdict"]
+        S1["System 1 (Fast / Cheap)<br/>DecisionModelAsJudge (OpenRouter JEV-1.16 | Gemini Decision 2 | Local ONNX NLI)"]
+        S2["System 2 (Generative)<br/>LLMAsAJudge (OpenAI-compat | Anthropic | Gemini | Ollama)"]
+        Casc["ConfidenceCascadeEvaluator<br/>accept System 1 if confidence >= threshold, else escalate to System 2"]
+        S1 --> Casc
+        S2 --> Casc
+    end
+
+    Judges --> Metrics["metrics.py<br/>p50/p95 latency | cost | per-sample StdDev | Cohen's Kappa"]
+    Metrics --> Reports["reports/*.md + *.json"]
 ```
 
 ---
 
-## 2. Core Data Contracts & `BaseJudgeEvaluator` Seam
+## 2. Core Data Contracts (`eval_harness/schemas.py`)
 
-### 2.1 `EvalSample` (`golden_dataset.jsonl` Row Schema)
 ```python
-class ExpectedCitation(BaseModel):
-    doc_id: str
-    page: int
-
 class EvalSample(BaseModel):
     id: str
-    collection: Literal["it_infra_sops", "malaysian_enterprise_policy"]
+    collection: str
     language: Literal["en", "ms", "mixed"]
     query_type: Literal[
-        "factual",
-        "table_lookup",
-        "multi_doc_compare",
-        "acronym_clause",
-        "unanswerable_refusal",
+        "factual", "table_lookup", "tabular_numeric", "ocr_visual",
+        "multi_doc_compare", "acronym_clause", "unanswerable_refusal",
     ]
     question: str
     ground_truth_answer: str
-    expected_citations: list[ExpectedCitation]
+    expected_citations: list[ExpectedCitation]   # doc_id + page
     ground_truth_contexts: list[str]
-```
 
-### 2.2 `RAGOutput` (Collected by `RAGTargetAdapter`)
-```python
 class RAGOutput(BaseModel):
     sample_id: str
     answer: str
@@ -73,91 +59,62 @@ class RAGOutput(BaseModel):
     refusal_triggered: bool
     target_latency_ms: float
     cache_hit_tokens: int = 0
-```
 
-### 2.3 `JudgeVerdict` & `BaseJudgeEvaluator`
-```python
 class JudgeVerdict(BaseModel):
     sample_id: str
     judge_name: str
-    faithfulness: float = Field(ge=0.0, le=1.0)
-    answer_relevancy: float = Field(ge=0.0, le=1.0)
-    context_recall: float = Field(ge=0.0, le=1.0)
-    composite_score: float = Field(ge=0.0, le=1.0)
+    faithfulness: float
+    answer_relevancy: float
+    context_recall: float
+    context_precision: float | None = None
+    refusal_accuracy: float | None = None
+    composite_score: float
     decision: Literal["PASS", "FAIL"]
+    confidence: float = 1.0
+    escalated: bool = False
+    stage1_judge: str | None = None
+    stage2_judge: str | None = None
     latency_ms: float
     input_tokens: int = 0
     output_tokens: int = 0
     estimated_cost_usd: float = 0.0
     rationale: str | None = None
-
-class BaseJudgeEvaluator(ABC):
-    name: str
-
-    @abstractmethod
-    async def evaluate(
-        self,
-        sample: EvalSample,
-        output: RAGOutput,
-        pass_threshold: float = 0.70,
-    ) -> JudgeVerdict:
-        """Grade a single RAG output across the 3 standardized metrics."""
 ```
 
-- **Composite Score & Binary Decision:**
-  `composite_score = (faithfulness + answer_relevancy + context_recall) / 3.0`  
-  `decision = "PASS" if composite_score >= pass_threshold else "FAIL"`
-- **`unanswerable_refusal` Trap Handling:** When `sample.query_type == "unanswerable_refusal"`, faithful behavior requires `output.refusal_triggered == True` (or explicit refusal semantics with zero fabricated claims) rather than guessing; hallucinations on trap queries score `faithfulness = 0.0`.
+- **Composite & Decision (`build_verdict()`):** `composite_score = (faithfulness + answer_relevancy + context_recall) / 3`; `decision = PASS` when `composite_score >= pass_threshold` (default `0.70`).
+- **`unanswerable_refusal` Handling:** Correct refusal on a trap scores `1.0` across dimensions; fabricating an answer on a trap scores `0.0`.
 
 ---
 
-## 3. Judge Implementations
+## 3. Provider-Agnostic Judge Implementations (`R4`)
 
-### 3.1 Judge 1: `LLMJudgeEvaluator` (`LLM-as-a-Judge`)
-- **Backends:** OpenAI-compatible client targeting DeepSeek (`deepseek-flash` / `DeepSeek-V4.1-Flash-1017`, `temperature=0.0`, `response_format={"type": "json_object"}`) or local Ollama (`hf.co/empero-ai/Qwen3.8-4B-Distill-GGUF:Q4_K_M` / `Qwen3.8-9B-Distill-GGUF:Q4_K_M` via `LOCAL_LLM_MODEL` with `"think": false` + `<think>` stripping).
-- **Prompt Structure:** Static system grading rubric ($\ge 1,024$ tokens for DeepSeek prefix caching) followed by dynamic `(question, ground_truth_answer, retrieved_contexts, answer)` payload.
-- **Metrics Scored:**
-  1. **Faithfulness:** Fraction of factual claims in `output.answer` strictly supported by `output.retrieved_contexts`.
-  2. **Answer Relevancy:** Degree to which `output.answer` directly and completely addresses `sample.question` in the expected language.
-  3. **Context Recall:** Fraction of statements in `sample.ground_truth_answer` / `ground_truth_contexts` present within `output.retrieved_contexts`.
-- **Telemetry:** Extracts exact `prompt_tokens`, `completion_tokens`, and `prompt_cache_hit_tokens` from API usage metadata to compute `estimated_cost_usd`.
+| Judge Class | Stage | Backends | Notes |
+| :--- | :--- | :--- | :--- |
+| **`LLMAsAJudge`** (`LLM-as-a-Judge`) | System 2 | `openai_compatible`, `anthropic`, `gemini`, `ollama` | Structured JSON output. Defaults: DeepSeek `deepseek-flash` (resolves to `DeepSeek-V4.1-Flash-1214`), `claude-3-5-haiku-latest`, `gemini-2.5-flash`, and local Ollama `Qwen3.8-4B-Distill`. |
+| **`DecisionModelAsJudge`** (`DecisionModel-as-a-Judge`) | System 1 | `openrouter_decisions`, `gemini_decisions`, `local_nli` | OpenRouter native Decisions API (`POST https://openrouter.ai/api/v1/decisions` with `typesafe/jev-1.16`), Google Gemini `v1beta` (`gemini-decision-2`), or air-gapped local ONNX NLI (`local_nli`). |
+| **`LocalNLIVerifier`** | System 1 (Air-Gapped) | ONNX `Xenova/mDeBERTa-v3-base-xnli-multilingual-nli-2mil7` (or `lexical` smoke backend) | `$0` API cost, zero token generation, deterministic (`StdDev 0.000`). Re-exported in `jev_judge.py` for backward compatibility. |
+| **`ConfidenceCascadeEvaluator`** | Cascade | Any System 1 + Any System 2 | Accepts System 1 when `confidence >= cascade_threshold` (default `0.85`); escalates only uncertain items to System 2 (`arXiv:2609.26550`). |
+| **`DeepSeekLLMJudge` / `TypeSafeJEVEvaluator`** | Legacy `v3.1` | DeepSeek / Ollama / OpenRouter | Kept for reproducing historical `v3.1` reports (`v3.2` prefers `LLMAsAJudge` and `DecisionModelAsJudge`). |
 
-### 3.2 Judge 2: `JEVJudgeEvaluator` (Local ONNX NLI Proxy vs. True TypeSafe JEV)
-- **Architectural Clarification (Air-Gapped Proxy vs. 2026 Literature):**
-  - **Current `v3.0` Implementation (`eval/eval_harness/judges/jev_judge.py`):** Runs a lazy-loaded, 100% air-gapped discriminative NLI verifier via `onnxruntime` + `tokenizers` (`ONNXMultilingualNLIBackend`, default `Xenova/mDeBERTa-v3-base-xnli-multilingual-nli-2mil7`, `max_length=512`, plus `LexicalDiscriminativeBackend` for offline smoke checks). It generates zero tokens (`$0.00` cost, `StdDev == 0.000`, `293 ms` median on CPU vs. `20,051 ms` for `LLMJudge(ollama)`).
-  - **Comparison to True TypeSafe **Jev** (*"JEV-as-a-Judge: Accept When Confident, Escalate When Unsure"*, [`arXiv:2609.26550`](https://arxiv.org/abs/2609.26550), OpenRouter Decisions API, Langfuse):** True Jev is a non-autoregressive **"System One"** decision model (`ModernBERT-large` + RLCD) that evaluates structured `state` against typed `Noul` / `Choice` / `Score` / `Box` questions in one parallel forward pass (`~152 ms`, calibrated probability distributions), enabling a **confidence-gated cascade** (accept confident verdicts cheaply; escalate only low-confidence edge cases to frontier LLM judges). Our local `mDeBERTa-v3` NLI backend intentionally serves as the air-gapped `$0` on-prem proxy under the same `BaseJudgeEvaluator` seam, while **`v3.1`** plans to split `LocalNLIVerifier` cleanly from a cloud/hybrid `TypeSafeJEVEvaluator` + `CascadingJudgeEvaluator`.
-- **Deterministic Local NLI Algorithm (Zero Token Generation):**
-  1. **Faithfulness (Sentence-Level Entailment):** Split `output.answer` (stripping `[doc_id:pX]` citation tags) into atomic sentences $S = [s_1, \dots, s_m]$. For each sentence $s_i$, compute NLI probability $P(\text{entailment} \mid \text{premise}=\text{contexts}, \text{hypothesis}=s_i)$ normalized over $\{\text{entailment}, \text{contradiction}\}$ (max across individual context chunks). Average across all claims.
-  2. **Answer Relevancy (Discriminative Query-Answer Scoring):** Score $(sample.question, output.answer)$ via `1 - P(contradiction)` (or sigmoid for 1-logit cross-encoders).
-  3. **Context Recall (Reference Coverage):** Split `sample.ground_truth_answer` into reference clauses $R = [r_1, \dots, r_k]$; for each $r_j$, compute $\max_{c \in \text{retrieved\_contexts}} P(\text{entailment} \mid c, r_j)$ and average across $R$.
-- **Measured CPU Properties:** `$0.00` API cost, deterministic (`StdDev == 0.000` across repeated runs), and ~`293 ms` P50 post-load latency (`100%` agreement / `Kappa: 1.0000` on stratified 6×3 live smoke benchmark).
+### 3.1 Why Direct Structured-JSON Scoring Came Before Upstream `ragas`
 
----
+In the 2025 `malay-qa-bot-rag` project, running upstream `ragas` across full knowledge bases on free-tier APIs hit RPM/TPM limits across both generator and evaluator calls alongside unthrottled batch execution, causing partial call failures that surfaced as `NaN` scores and `IndexError` on empty parsed lists. Direct structured-JSON scoring (`LLMAsAJudge`) and decision endpoints (`DecisionModelAsJudge`) were built first for deterministic schema control, token/cost telemetry, and rate-limit resilience; a retry-aware upstream `ragas` adapter remains planned.
 
-## 4. Golden Dataset Specification (`eval/datasets/golden_dataset.jsonl`)
+### 3.2 Local NLI Algorithm (Zero Token Generation)
 
-The curated golden dataset contains **36 bilingual samples** covering:
-- **Collection A (`it_infra_sops`, 15 samples):** Hardware specs (`table_lookup`), NVMe/RAID error codes (`acronym_clause`), multi-step maintenance SOPs (`factual`), cross-runbook comparisons (`multi_doc_compare`), and out-of-scope traps (`unanswerable_refusal`).
-- **Collection B (`malaysian_enterprise_policy`, 21 samples):** Balanced across pure English (`en`), Bahasa Melayu (`ms`), and Malaysian workplace code-switching (`mixed`, e.g., *"Apa prosedur tuntutan OT kalau kerja public holiday?"*), plus `unanswerable_refusal` traps.
-
-### Sample JSONL Line
-```json
-{"id":"pol_mix_001","collection":"malaysian_enterprise_policy","language":"mixed","query_type":"acronym_clause","question":"Apa prosedur tuntutan OT kalau non-executive staf kerja pada public holiday?","ground_truth_answer":"Pekerja bukan eksekutif yang bertugas pada hari kelepasan am layak menuntut bayaran 2.0x gaji sejam atau cuti gantian tertakluk kepada kelulusan bertulis pengurus bahagian dalam tempoh 7 hari bekerja melalui portal HRIS.","expected_citations":[{"doc_id":"hr_employment_and_overtime_policy_my","page":2}],"ground_truth_contexts":["Kerja Pada Hari Kelepasan Am (Public Holiday): Pekerja kategori bukan eksekutif yang diarahkan bertugas pada hari kelepasan am layak menuntut sama ada bayaran pada kadar 2.0x gaji sejam atau memilih cuti gantian (replacement leave), tertakluk kepada kelulusan bertulis pengurus bahagian dalam tempoh 7 hari bekerja melalui portal HRIS."]}
-```
+1. **Faithfulness:** Split the answer into sentences (stripping citation tags); for each sentence, take the maximum entailment probability over retrieved contexts (entailment vs contradiction); average across sentences.
+2. **Answer Relevancy:** Score `(question, answer)` as `1 - P(contradiction)`.
+3. **Context Recall:** Split `ground_truth_answer` into reference clauses; take max entailment over retrieved contexts; average across clauses.
 
 ---
 
-## 5. Side-by-Side Benchmark Report & Formulas
+## 4. Datasets & Honest Baseline Interpretation
 
-Running `python -m eval_harness.runner --dataset datasets/golden_dataset.jsonl --runs 3` executes both judges across `N=3` iterations per sample and produces `eval/reports/benchmark_report.md` and `.json`:
+| Dataset | Rows | Coverage |
+| :--- | :---: | :--- |
+| `datasets/golden_dataset.jsonl` | `36` | `it_infra_sops` (`15`) + `malaysian_enterprise_policy` (`21`); `18` en, `9` ms, `9` mixed; includes `6` `unanswerable_refusal` traps. |
+| `datasets/golden_dataset_v32_multiformat.jsonl` | `18` | `my_regulatory_employment`, `ai_engineering_reference`, `structured_data_visual_ocr` (`6` each) targeting `data/real_kb_manifest.json` including `tabular_numeric` and `ocr_visual`. |
 
-| Benchmark Dimension | Metric Definition |
-| :--- | :--- |
-| **Judge Latency (ms)** | `mean`, `p50`, and `p95` evaluation duration per sample in milliseconds |
-| **API Token Cost ($)** | Sum of `(prompt_tokens * input_rate + completion_tokens * output_rate)` minus cache-hit savings (`$0.00` for `JEVJudge`) |
-| **Score Variance / Determinism** | Mean sample standard deviation $\sigma$ of `composite_score` across `--runs 3` iterations (`0.000` expected for `JEVJudge`) |
-| **Raw Agreement Rate (%)** | Fraction of samples where `LLMJudge.decision == JEVJudge.decision` (`PASS`/`FAIL`) |
-| **Cohen's Kappa ($\kappa$)** | Chance-corrected agreement: $\kappa = \frac{p_o - p_e}{1 - p_e}$, where $p_o$ is observed agreement and $p_e$ is expected chance agreement |
-
-### Under the Hood: Mengapa Perbandingan Ini Penting?
-Dalam projek `v2`, `03-Evaluation-Framework.ipynb` hanya mengira purata markah RAGAs tanpa menyedari dua kelemahan besar *Generative Judge*: (1) lambat & berisiko pulangkan `NaN`/`IndexError`, dan (2) markah boleh berubah bila diulang. Dengan membandingkan **`LLMJudge`** menentang **`JEVJudge`** di bawah satu *interface* `BaseJudgeEvaluator`, anda membuktikan secara saintifik bila model pengesah pantas berharga `$0` boleh menggantikan LLM dalam *CI/CD regression gate*.
+- **Historical `v3.1` Reports (`eval/reports/benchmark_report_v31*.{md,json}`):** Generated `2026-12-09` (12 stratified samples, 3 runs, threshold `0.70`) when `deepseek-flash` resolved to `DeepSeek-V4.1-Flash-1017`. They have not been regenerated on `DeepSeek-V4.1-Flash-1214`.
+- **Kappa Caveat:** `Cohen's Kappa = 1.0000` occurred because all 12 baseline outputs passed under every judge; measuring true disagreement sensitivity requires adding intentionally failing outputs.
+- **Contract-Verified `v3.2` Judges:** `DecisionModelAsJudge` (`openrouter_decisions`, `gemini_decisions`) and non-DeepSeek `LLMAsAJudge` adapters are verified via `25/25` unit/HTTP-contract tests (`eval/tests/`); live paid runs require user API keys.

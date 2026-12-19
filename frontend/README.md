@@ -1,6 +1,6 @@
 # Frontend Workspace (`frontend/`)
 
-Agentic RAG uses Next.js App Router, TypeScript and Tailwind CSS. Both chat and Developer Studio share the same FastAPI client.
+Agentic RAG uses Next.js 15 App Router, strict TypeScript (`strict: true`), and Tailwind CSS. Both `/chat` and `/studio` share the typed FastAPI client, SSE parser, and cross-tab `BroadcastChannel` sync layer.
 
 ---
 
@@ -10,35 +10,48 @@ Agentic RAG uses Next.js App Router, TypeScript and Tailwind CSS. Both chat and 
 cd frontend
 npm ci
 
-# Typed SSE client + component unit tests (Vitest + React Testing Library)
-npm test
-
-# Strict TypeScript check and ESLint
+# Strict TypeScript check, ESLint, and Vitest (30 tests)
 npm run typecheck
 npm run lint
+npm test
 
-# Standalone production bundle (requires Linux/Docker container or NTFS drive;
-# Windows exFAT volumes trigger Node.js fs.readlink EISDIR during trace collection)
+# Standalone production bundle
 npm run build
 ```
 
-Set `NEXT_PUBLIC_API_URL` (defaults to `http://localhost:8000`) when pointing the UI to a remote or containerized FastAPI backend.
+> **Windows Filesystem Note:** Running `npm run build` with `output: "standalone"` works on Linux, Docker, and Windows NTFS drives; Windows exFAT volumes can fail during Next.js trace symlink resolution (`EISDIR`).
 
 ---
 
-## 2. Sign-up destination
+## 2. Environment Variables (`NEXT_PUBLIC_*`)
 
-Set `NEXT_PUBLIC_SIGNUP_URL` to the full HTTPS URL of your registration or interest form. For local development, set it in `frontend/.env.local` and restart Next.js. For Vercel, set it before building. For Compose, set it in the root `.env` and rebuild the frontend. The URL is public. Keep keys and tokens out of it.
+All `NEXT_PUBLIC_*` variables are baked at Next.js build time and are public client-side configuration (never put API secrets or signing keys in them):
 
-When configured, **Sign up** opens that page. When unset, **Sign up for updates** explains how to watch releases on GitHub. The fallback collects no email addresses. Accounts, session isolation and access control remain outside the frontend. Anyone with access to this shared deployment may see its documents and conversations.
+| Variable | Default | Purpose |
+| :--- | :--- | :--- |
+| `NEXT_PUBLIC_API_URL` | `http://localhost:8000` | Base URL of the FastAPI backend (for example, your Hugging Face Space HTTPS URL on Vercel). |
+| `NEXT_PUBLIC_DEFAULT_INFERENCE_MODE` | `""` (backend-driven) | Optional build-time initial mode fallback (`LOCAL_ONPREM` or `CLOUD_API`) before `GET /api/v1/providers/presets` resolves. Set to `CLOUD_API` for public hosted demos. |
+| `NEXT_PUBLIC_SIGNUP_URL` | `""` | Optional public HTTPS URL for registration or waitlist updates. When unset, the header offers a safe GitHub release-updates modal without collecting emails. |
 
-## 3. Interface map
+---
 
-- `/` and `/chat` mount [ChatApp](src/components/ChatApp.tsx). The welcome screen lets users edit suggested questions before submitting. Use the paperclip to upload, the collection menu to scope retrieval, and Fast RAG or Agentic Tools to choose the pipeline. The header selects local or cloud inference. The sidebar opens session history and provider settings.
-- [MarkdownAnswer](src/components/MarkdownAnswer.tsx) renders answers and citations. [AutoHideEvidenceDrawer](src/components/AutoHideEvidenceDrawer.tsx) shows the original excerpt in a side panel or a mobile sheet.
-- `/studio` mounts [StudioApp](src/components/StudioApp.tsx). Open `/studio?tab=kb` to create a collection or load demo data. Open `/studio?trace=<id>` to inspect a chat trace. Evaluation and Health use the existing Studio endpoints.
-- [API client](src/lib/api-client.ts), [stream reader](src/lib/sse-client.ts) and [cross-tab sync](src/lib/sync-channel.ts) retain their existing contracts. Inter and Lora are bundled locally via Fontsource.
+## 3. Interface Map & Security Behavior
 
-## 4. Manual verification
+- **`/` and `/chat`** mount [ChatApp.tsx](src/components/ChatApp.tsx):
+  - Welcome screen with warm white/orange aesthetic, `Inter` + `Lora` locally bundled fonts (Fontsource), adaptive starter prompts (empty-KB setup guidance vs collection-specific vs generic starters), and horizon illustration.
+  - Composer pairing **Upload documents** (modal dialog with `aria-modal="true"`, Escape close, `inert` background, dynamic Tab focus trapping, and focus return), **Collection Scope** selector (isolating explicit `Collection A -> Collection B` switches into clean sessions while preserving drafts), and **Fast RAG / Agentic Tools** toggle.
+  - Header inference toggle (**Private local** vs **Fast cloud**), desktop hosted quota badge, and **Provider Settings** drawer (memory-only session BYOK, never stored in `localStorage` or cookies; validates local vs remote mode compatibility before streaming).
+  - Mobile slide-over navigation drawer (`< 1024px`) showing recent sessions, stacked Provider + Quota status card, and Studio links.
+  - [MarkdownAnswer.tsx](src/components/MarkdownAnswer.tsx) renders GFM tables (horizontally scrollable without mid-word squishing on mobile), code blocks, and clickable citation pills that open [AutoHideEvidenceDrawer.tsx](src/components/AutoHideEvidenceDrawer.tsx) (side drawer on desktop, bottom sheet on mobile).
+- **`/studio`** mounts [StudioApp.tsx](src/components/StudioApp.tsx):
+  - **Server-Enforced Auth Gate:** Defers all protected `/api/v1/studio/*` calls (`traces`, `feedback`, `eval/reports`, `health`) and background polling until `POST /api/v1/studio/verify-pin` confirms authorization. Stores the returned Studio Bearer token strictly in JavaScript module memory (plus `HttpOnly` cookie via `credentials: "include"`).
+  - Four tabs: **Playground** (live trace waterfall), **Knowledge base** (upload, seed, delete, chunk inspector), **Evaluation** (committed benchmark reports + feedback JSONL export), and **Health** (service probes, formatted runtime parameters including `parser_engines`, error recovery with stale-snapshot preservation).
+- **API & Visitor Identity Layer** ([api-client.ts](src/lib/api-client.ts), [sse-client.ts](src/lib/sse-client.ts), [sync-channel.ts](src/lib/sync-channel.ts)):
+  - Sends `credentials: "include"` and forwards both `Authorization: Bearer <studio_token>` (in memory) and `X-Visitor-Token` (captured from response headers and scoped to browser `sessionStorage`) so visitor session isolation works even when cross-site third-party cookies are blocked.
 
-Start FastAPI as described in the [root README](../README.md), run `npm run dev` here and open `http://localhost:3000/chat`. Load demo data in Knowledge base, choose a collection and send a suggested question. Check the cited excerpt and the Studio trace. Repeat on a phone with a reachable API URL and an allowed CORS origin. Test both sign-up configurations in separate builds.
+---
+
+## 4. Verification Summary
+
+- **Automated Suite:** `30/30` Vitest + React Testing Library tests across 8 test files covering SSE framing, welcome flow, citation evidence drawer, Fast RAG vs Agentic Tools, BYOK/quota truth, cross-tab BroadcastChannel sync, collection isolation (`A -> auto -> B -> explicit A`), modal accessibility, Studio health error recovery, and pre-auth Studio gating.
+- **Responsive Verification:** Verified in Playwright Chromium mobile/desktop emulation across 14 viewports (`320x640` through `1920x1080`, `844x390` landscape, and `200%` text scaling) with `0px` horizontal overflow and zero clipped interactive controls. Physical iOS Safari and Android Chrome virtual-keyboard verification remains a post-deployment manual check.

@@ -1,76 +1,85 @@
 # Domain & Architecture Glossary (`sovereign-agentic-rag`)
 
-Canonical vocabulary used across `docs/`, `AGENTS.md`, `backend/`, `frontend/`, and `eval/`. Every module and specification must use these terms consistently without inventing synonyms.
+Canonical vocabulary used across `docs/`, `AGENTS.md`, `backend/`, `frontend/`, and `eval/`. Every module and specification uses these terms consistently without inventing synonyms.
 
 ---
 
 ## 1. Domain Terms
 
 ### `Collection`
-An isolated tenant knowledge workspace containing uploaded or pre-seeded enterprise documents (`collection_id`). Every vector query and chat turn is strictly scoped to a single `Collection` via indexed payload filtering so data never leaks across workspaces.
-- Pre-seeded demos:
+An isolated tenant knowledge workspace containing uploaded or pre-seeded enterprise documents (`collection_id`). Every vector query, SQLite tabular lookup, and chat turn is strictly scoped to the selected `Collection` (or all collections when `auto` is explicitly selected) so data never leaks across explicit workspace boundaries.
+- Pre-seeded demos (`data/seed_collections/`):
   - Collection A (`it_infra_sops`): Enterprise IT & Server Infrastructure SOPs.
   - Collection B (`malaysian_enterprise_policy`): Malaysian Enterprise Policy & Compliance (English, Bahasa Melayu, and BM-EN code-switching).
+- Curated real public manifest (`data/real_kb_manifest.json`): 21 official public documents across regulatory/employment, AI engineering reference, and structured tabular/OCR collections.
 
 ### `DocumentRecord`
-The persistent lifecycle metadata record for an uploaded or seeded file (`.pdf`, `.md`, `.txt`) stored in SQLite. Tracks `doc_id`, `collection_id`, `filename`, `content_hash` (SHA-256), `language`, `doc_type`, `status` (`PENDING` | `INDEXING` | `READY` | `FAILED`), and optional `error_message`.
+The persistent lifecycle metadata record for an uploaded or seeded file (`.pdf`, `.md`, `.txt`, `.docx`, `.xlsx`, `.csv`, `.png`, `.jpg`) stored in SQLite (`documents`). Tracks `doc_id`, `collection_id`, `filename`, `content_hash` (SHA-256), `language`, `doc_type`, `status` (`PENDING` | `INDEXING` | `READY` | `FAILED`), and optional `error_message`.
 
 ### `ParentChunk`
-A large, structure-preserving knowledge unit (~1,200–1,500 tokens) split along Markdown heading or page boundaries and persisted in SQLite (`parent_chunks`). Preserves full hardware tables, numbered statutory clauses, and exact `page_number` provenance so the LLM never reasons over truncated fragments.
+A large, structure-preserving knowledge unit (up to ~1,350 tokens) split along Markdown heading or page boundaries and persisted in SQLite (`parent_chunks`). Preserves full hardware tables, numbered statutory clauses, and exact `page_number` provenance so the LLM never reasons over truncated fragments.
 
 ### `ChildChunk`
-A compact, search-optimized text unit (~300–400 tokens, 50-token overlap) derived from a `ParentChunk`, prefixed with a `Breadcrumb`, and indexed in Qdrant with both Dense and Sparse vectors plus `parent_id` metadata. Retrieval matches `ChildChunk` vectors and hydrates their deduplicated `ParentChunk` records.
+A compact, search-optimized text unit (~350 tokens, 50-token overlap) derived from a `ParentChunk`, prefixed with a `Breadcrumb`, and indexed in Qdrant with both Dense and Sparse vectors plus `parent_id` metadata. Retrieval matches `ChildChunk` vectors and hydrates their deduplicated `ParentChunk` records.
 
 ### `Breadcrumb`
-A deterministic structural prefix prepended to every `ChildChunk` prior to embedding and indexing (e.g., `[SOP_Server_2026.pdf | Page 4 > Storage Maintenance > NVMe Hot-Swap]`). Anchors section hierarchy and document context directly inside the vector representation.
+A deterministic structural prefix prepended to every `ChildChunk` prior to embedding and indexing (for example, `[SOP_Server_2026.pdf | Page 4 > Storage Maintenance > NVMe Hot-Swap]`). Anchors section hierarchy and document context directly inside the vector representation.
+
+### `TabularDataset`
+Structured table rows extracted from uploaded `.xlsx` or `.csv` files and persisted in SQLite (`tabular_datasets`). Queried deterministically (`sum`, `avg`, `min`, `max`, `count`, `group_by`, equality filters) by `query_tabular_data` so numerical answers never depend on LLM arithmetic.
 
 ### `CitationKey`
-The canonical inline citation token `[doc_id:pX]` (e.g., `[hr_policy_my:p4]`) embedded in generated answers and matched against retrieved `ParentChunk` metadata via `CitationValidator` to render clickable evidence cards in the UI.
+The canonical inline citation token `[doc_id:pX]` (for example, `[hr_policy_my:p4]`) normalized from short prompt aliases (`[1]`, `[S1]`) via `StreamingCitationGuard` and `validate_and_normalize_citations()` and matched against retrieved `ParentChunk` metadata to render clickable Verified Source pills in the UI.
 
 ### `InferenceMode`
-The runtime sovereignty toggle (`LOCAL_ONPREM` vs. `CLOUD_API`) selecting which `LLMProvider` and `EmbeddingProvider` adapters handle a request:
-- `LOCAL_ONPREM`: 100% air-gapped self-hosted execution via Ollama / llama.cpp (`hf.co/empero-ai/Qwen3.8-4B-Distill-GGUF:Q4_K_M` default or `Qwen3.8-9B-Distill-GGUF:Q4_K_M` option via `LOCAL_LLM_MODEL`) + FastEmbed (`BAAI/bge-m3` / `Qdrant/bm25`) + ONNX Cross-Encoder.
-- `CLOUD_API`: Cost-optimized DeepSeek API (`deepseek-flash` / `DeepSeek-V4.1-Flash-1017`) arranged for **Prefix Context Caching**.
+The runtime sovereignty toggle selecting which `LLMProvider` slot handles a request:
+- `LOCAL_ONPREM` (UI label: **`Private local`**): Air-gapped self-hosted execution via Ollama (`hf.co/empero-ai/Qwen3.8-4B-Distill-GGUF:Q4_K_M` default or `Qwen3.8-9B-Distill-GGUF:Q4_K_M` option via `LOCAL_LLM_MODEL`) + FastEmbed (`BAAI/bge-m3` / `Qdrant/bm25`) + ONNX Cross-Encoder.
+- `CLOUD_API` (UI label: **`Fast cloud`**): Cloud inference via `LLMProviderRegistry` (OpenAI-compatible, Anthropic, or Google Gemini; defaults to DeepSeek alias `deepseek-flash`, resolving to `DeepSeek-V4.1-Flash-1214`, arranged for Prefix Context Caching).
+
+### `RagMode`
+The per-request retrieval strategy selectable in `/chat` and `/studio`:
+- `fast` (UI label: **`Fast RAG`**): Level 2 bounded LangGraph state machine (`max_retries=2`) with deterministic routing and ONNX cross-encoder 3-band confidence gating.
+- `agentic` (UI label: **`Agentic Tools`**): Level 3 bounded native tool-calling loop (`max_steps=5`) executing up to 4 strictly read-only, collection-scoped tools.
 
 ### `GracefulRefusal`
-A deterministic, polite refusal response emitted in the user's detected language (`ms` or `en`) with `citations: []` whenever the LangGraph `RelevanceGrader` exhausts `max_retries=2` without finding sufficient grounded evidence. Prevents hallucination and replaces `v3` prototype's external web search fallback (Tavily).
+A deterministic, polite refusal response emitted in the user's detected language (`ms` or `en`) with `citations: []` whenever retrieval retries exhaust without finding sufficient grounded evidence. Prevents fabrication without falling back to external web search.
+
+### `VisitorScope` (`visitor_id`)
+An anonymous, HMAC-signed browser session identity issued on chat requests (`HttpOnly` cookie + `X-Visitor-Token` response header) and persisted on `chat_sessions` and `execution_traces` so independent public visitors cannot list, read, rename, delete, or inject turns into another visitor's conversations.
 
 ### `EvalSample`
-A single bilingual benchmark test case in `eval/datasets/golden_dataset.jsonl` containing `id`, `collection`, `language` (`ms` | `en` | `mixed`), `query_type` (`factual` | `table_lookup` | `multi_doc_compare` | `acronym_clause` | `unanswerable_refusal`), `question`, `ground_truth_answer`, `expected_citations`, and `ground_truth_contexts`.
+A single benchmark test case in `eval/datasets/golden_dataset.jsonl` (36 bilingual rows) or `eval/datasets/golden_dataset_v32_multiformat.jsonl` (18 multi-format rows) containing `id`, `collection`, `language` (`ms` | `en` | `mixed`), `query_type`, `question`, `ground_truth_answer`, `expected_citations`, and `ground_truth_contexts`.
 
 ### `JudgeVerdict`
-The uniform output contract returned by every `BaseJudgeEvaluator` implementation for an `EvalSample`, containing normalized `[0.0, 1.0]` scores (`faithfulness`, `answer_relevancy`, `context_recall`), a binary threshold decision (`PASS` | `FAIL`), and benchmark telemetry (`latency_ms`, `input_tokens`, `output_tokens`, `estimated_cost_usd`).
+The uniform Pydantic v2 output contract returned by every `BaseJudgeEvaluator` implementation, containing normalized `[0.0, 1.0]` scores (`faithfulness`, `answer_relevancy`, `context_recall`, optional `context_precision` and `refusal_accuracy`), a binary threshold decision (`PASS` | `FAIL`), confidence/escalation metadata, and latency/token/cost telemetry.
 
-### `LLMJudge` (`LLM-as-a-Judge`)
-A generative evaluator implementation (`LLMJudgeEvaluator`) using DeepSeek or `Qwen3.8` with structured JSON output to grade `EvalSample` outputs across Faithfulness, Answer Relevancy, and Context Recall.
+### `LLMAsAJudge` (`LLM-as-a-Judge`)
+Provider-agnostic generative evaluator (`eval/eval_harness/judges/llm_as_judge.py`) supporting OpenAI-compatible (DeepSeek, OpenAI, OpenRouter, Groq), Anthropic, Google Gemini, and local Ollama backends with structured JSON output.
 
-### `JEVJudge` (`JEV-as-a-Judge` vs. Current Local NLI Proxy)
-In current `v3.0` (`eval/eval_harness/judges/jev_judge.py`), `JEVJudgeEvaluator` is implemented as an air-gapped, non-generative local multilingual Cross-Encoder / Natural Language Inference (NLI) verifier (`Xenova/mDeBERTa-v3-base-xnli-multilingual-nli-2mil7` ONNX, `$0.00` cost, `0.0` stochastic variance, `293 ms` median CPU latency). **Architectural Clarification:** In 2026 literature (*JEV-as-a-Judge: Accept When Confident, Escalate When Unsure*, [`arXiv:2609.26550`](https://arxiv.org/abs/2609.26550), TypeSafe AI), true **Jev** is a non-autoregressive "System One" decision model (`ModernBERT-large` + RLCD) exposing typed `Noul`/`Choice`/`Score`/`Box` primitives with calibrated confidence escalation—slated for `eval/` `v3.1` integration alongside the air-gapped local NLI proxy.
+### `DecisionModelAsJudge` (`DecisionModel-as-a-Judge`)
+Provider-agnostic discriminative / System-1 evaluator (`eval/eval_harness/judges/decision_model_judge.py`) supporting OpenRouter's native Decisions API (`POST https://openrouter.ai/api/v1/decisions` with `typesafe/jev-1.16`), Google Gemini `v1beta` (`gemini-decision-2`), and air-gapped local ONNX NLI (`LocalNLIVerifier`, `Xenova/mDeBERTa-v3-base-xnli-multilingual-nli-2mil7`). Paired with `LLMAsAJudge` inside `ConfidenceCascadeEvaluator` (`arXiv:2609.26550`).
 
 ### `InterJudgeAgreement`
-The statistical alignment between `LLMJudge` and `JEVJudge` binary `PASS`/`FAIL` decisions across the golden dataset, reported as raw percentage agreement and Cohen's Kappa ($\kappa$).
+The statistical alignment between judge binary `PASS`/`FAIL` decisions across a dataset, reported as raw percentage agreement and chance-corrected Cohen's Kappa ($\kappa$).
 
 ---
 
-## 2. Architecture Terms (per `codebase-design`)
+## 2. Architecture Terms
 
 ### `Module`
-Any cohesive unit exposing a small `Interface` over a rich implementation (a class, package, or vertical slice). Avoid substituting vague words like "component" or "unit".
+A cohesive unit exposing a small `Interface` over a rich implementation (a class, package, or vertical slice).
 
 ### `Interface`
 Everything a caller or test must know to use a `Module` correctly: type signatures, invariants, ordering constraints, error modes, configuration requirements, and performance bounds.
 
 ### `Depth`
-Leverage at the `Interface`: a **deep module** hides substantial complexity (e.g., hybrid vector search + RRF + parent hydration) behind a concise `Interface`, whereas a **shallow module** merely forwards calls without absorbing complexity.
+Leverage at the `Interface`: a deep module hides substantial orchestration (for example, hybrid vector search + RRF + parent hydration) behind a concise `Interface`, whereas a shallow module merely forwards calls.
 
 ### `Seam`
-A deliberate location where behavior can be swapped via an `Adapter` without modifying callers (e.g., `LLMProvider`, `VectorRepository`, `BaseJudgeEvaluator`, `RAGTargetAdapter`). Every `Seam` must earn its keep by having at least two real `Adapter` implementations (production + alternative or test fake).
+A deliberate boundary where behavior swaps via an `Adapter` without modifying callers (`LLMProvider`, `VectorRepository`, `DocumentParser`, `BaseJudgeEvaluator`, `RAGTargetAdapter`). Every `Seam` has at least two real `Adapter` implementations (or a production adapter plus a deterministic fake).
 
 ### `Adapter`
-A concrete implementation satisfying a `Seam`'s `Interface` (e.g., `LocalOnPremAdapter` and `CloudDeepSeekAdapter` satisfying `LLMProvider`).
-
-### `Leverage`
-The amplification gained when one deep `Module` serves multiple callers (e.g., both FastAPI SSE endpoints and `eval/` invoking the same RAG workflow `Interface` instead of duplicating logic as `v2` did in `v2_adapter.py`).
+A concrete implementation satisfying a `Seam`'s `Interface` (for example, `LocalOnPremLLMAdapter`, `OpenAICompatibleLLMAdapter`, `AnthropicLLMAdapter`, and `GeminiLLMAdapter` satisfying `LLMProvider`).
 
 ### `Locality`
 Keeping related rules, state transitions, and bug fixes concentrated inside one `Module` so changes do not scatter across callers.

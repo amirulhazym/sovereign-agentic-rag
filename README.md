@@ -1,32 +1,108 @@
 # Sovereign Agentic RAG (`sovereign-agentic-rag` v3.2)
 
-**A zero-infrastructure-cost (`$0/mo`), provider-agnostic, multi-format, bilingual (EN / BM / BM-EN Code-Switching) Agentic RAG platform featuring Level 2 `Fast RAG` and Level 3 tool-calling `Agentic Mode`, IBM Docling + RapidOCR ingestion with deterministic SQL tabular queries, dual-surface `/chat` + `/studio` UX, and a provider-agnostic 3-Judge Hybrid evaluation pipeline.**
+**A zero-infrastructure-cost (`$0/mo`), provider-agnostic, multi-format, bilingual (EN / BM / BM-EN Code-Switching) Agentic RAG platform featuring Level 2 `Fast RAG` and Level 3 tool-calling `Agentic Tools`, Docling + RapidOCR ingestion with deterministic SQL tabular aggregation, dual-surface `/chat` + `/studio` UX, server-enforced public-demo security controls, and a provider-agnostic 3-Judge Hybrid evaluation pipeline.**
 
-> **Project Status (`v3.2` Release):** Complete end-to-end across **Backend (`backend/`)**, **Dual-Surface Next.js UI (`frontend/`: `/chat` Workspace + `/studio` Developer Glass-Box Console)**, **Provider-Agnostic Evaluation Pipeline (`eval/`)**, **21 Curated Real Public KB Manifest (`data/real_kb_manifest.json`)**, and **`$0/mo` Deployment Configs (`Dockerfile.hf`, `frontend/vercel.json`, `docker-compose.yml`)**.
+> **Release Status (`v3.2`):** End-to-end across **Backend (`backend/`)**, **Dual-Surface Next.js UI (`frontend/`: `/chat` Workspace + `/studio` Developer Console)**, **Standalone Evaluation Pipeline (`eval/`)**, **21 Curated Real Public KB Manifest (`data/real_kb_manifest.json`)**, **Server-Enforced Public Demo Security (`R2`)**, and **`$0/mo` Hosting Templates (`Dockerfile.hf`, `frontend/vercel.json`, `.env.production.example`, `docker-compose.yml`)**. Verified locally with **147 automated tests** (`92` backend, `25` eval, `30` frontend) and **14-viewport Playwright Chromium emulation** (`320px` to `1920px`, mobile landscape, and `200%` text scaling with `0px` horizontal overflow).
 
 ---
 
-## What Changed in `v3.2` (Workstreams R1 through R5)
+## Core Capabilities (`v3.2`)
 
-| Workstream | Delivered Capabilities |
+| Area | Implemented Capabilities |
 | :--- | :--- |
-| **R1: Provider-Agnostic LLM Registry, Global Rate Limiting & Session-Only BYOK** | Unified `LLMProviderRegistry` supporting **OpenAI-compatible** (DeepSeek, OpenAI, OpenRouter, Groq, Together, vLLM, LM Studio), **Anthropic** (`/v1/messages`), **Google Gemini** (`v1beta` with `x-goog-api-key` header), and **Local Ollama** (`/api/chat` with `think: false`). Global **`10/hr, 25/day` per-IP rate limiter** protects ANY server-hosted LLM, bypassed only when a user provides a memory-only session **BYOK** key (`ProviderSettingsDrawer`, never stored in `localStorage` or DB). |
-| **R2: Multi-Format Docling + RapidOCR Parser, Tabular SQL & 21 Real Public Docs** | Unified `DocumentParser` seam (`DoclingRapidOCRParser` + `DocumentParserRegistry`) supporting **`.pdf`, `.md`, `.txt`, `.docx`, `.xlsx`, `.csv`, `.png`, `.jpg`**, Google Docs/Sheets export URL normalization, and SQLite `tabular_datasets` storage for exact deterministic aggregations (`sum`, `avg`, `min`, `max`, `count`, `group_by`) without LLM arithmetic guessing. Includes `scripts/curate_real_kb.py` and `data/real_kb_manifest.json` referencing 21 verified official public documents (zero synthetic or AI-generated files). |
-| **R3: Level 3 Tool-Calling `Agentic Mode` + `Fast RAG` Toggle** | Added bounded **`AgenticToolRunner` (`max_steps=5`)** with 4 strictly read-only, tenant-isolated tools (`list_kb_documents`, `hybrid_search`, `read_document_section`, `query_tabular_data`), a **`Fast RAG` vs `Agentic Tools`** mode toggle in `/chat` and `/studio`, and a live collapsible tool-call stepper persisted into `execution_traces`. |
-| **R4: Provider-Agnostic `LLMAsAJudge` + `DecisionModelAsJudge` & Multi-Format Dataset** | Refactored the evaluation pipeline to expose vendor-agnostic **`LLMAsAJudge`** (OpenAI-compat, Anthropic, Gemini, Ollama) and **`DecisionModelAsJudge`** supporting OpenRouter's native Decisions endpoint (`POST https://openrouter.ai/api/v1/decisions` with `typesafe/jev-1.16`), Google Gemini `v1beta` (`gemini-decision-2`), and air-gapped local ONNX NLI (`mDeBERTa-v3`, `$0`), plus `eval/datasets/golden_dataset_v32_multiformat.jsonl`. |
-| **R5: `$0/mo` Public Hosting & Honest Engineering Trade-Offs** | Added `Dockerfile.hf` (Hugging Face Spaces Free `16 GB RAM, 2 vCPU` Docker SDK), `frontend/vercel.json`, and `docs/Deployment-Zero-Cost.md` covering Vercel Free + HF Spaces Free + Qdrant Cloud Free Forever (`1 GB RAM, 4 GB Disk`). |
+| **Provider-Agnostic LLM Registry & BYOK (`R1`)** | Unified `LLMProviderRegistry` supporting **OpenAI-compatible** (DeepSeek, OpenAI, OpenRouter, Groq, Together AI, vLLM, LM Studio), **Anthropic** (`/v1/messages`), **Google Gemini** (`v1beta` with `x-goog-api-key`), and **Local Ollama** (`/api/chat` with `think: false`). Global **`10/hr, 25/day` per-IP rate limiting** protects every server-hosted LLM, bypassed only when a caller supplies a memory-only session **BYOK** API key (`ProviderSettingsDrawer`, never stored in `localStorage`, cookies, or SQLite). |
+| **Multi-Format Ingestion & Deterministic Tabular SQL (`R2`)** | Unified `DocumentParser` seam (`DoclingRapidOCRParser` behind `DocumentParserRegistry`) supporting **`.pdf`, `.md`, `.txt`, `.docx`, `.xlsx`, `.csv`, `.png`, `.jpg`**, Google Docs/Sheets export URL normalization, and SQLite `tabular_datasets` storage for exact deterministic aggregations (`sum`, `avg`, `min`, `max`, `count`, `group_by`) without LLM arithmetic guessing. Includes `scripts/curate_real_kb.py` and `data/real_kb_manifest.json` referencing 21 official public documents. |
+| **Dual Retrieval: `Fast RAG` vs `Agentic Tools` (`R3`)** | **Level 2 `Fast RAG`** (bounded LangGraph state machine, `max_retries=2`, `<5ms` deterministic router, ONNX cross-encoder 3-band confidence gate) and **Level 3 `Agentic Tools`** (opt-in bounded native tool-calling loop, `max_steps=5`, with 4 strictly read-only, collection-scoped tools: `list_kb_documents`, `hybrid_search`, `read_document_section`, `query_tabular_data`). |
+| **Public-Demo Security Controls (`R2` Hardening)** | Server-enforced Studio Admin authentication (`HttpOnly` HMAC-SHA256 signed cookies + Bearer tokens via `POST /api/v1/studio/verify-pin`, fail-closed when `PUBLIC_DEMO_MODE=true`), per-visitor chat session isolation (`visitor_id` scoping via signed cookie + `X-Visitor-Token`), read-only public demo KB protection (`403` for anonymous KB mutations), strict outbound HTTPS + host allowlist + IP/DNS SSRF guard on BYOK overrides, proxy-aware rate limiting (`TRUST_PROXY_HEADERS`), `413` upload size caps, and automatic secret redaction in error envelopes. |
+| **Provider-Agnostic Evaluation Pipeline (`R4`)** | Decoupled `eval/` CLI exposing vendor-agnostic **`LLM-as-a-Judge` (`LLMAsAJudge`)** (OpenAI-compat, Anthropic, Gemini, Ollama) and **`DecisionModel-as-a-Judge` (`DecisionModelAsJudge`)** (OpenRouter `POST https://openrouter.ai/api/v1/decisions` with `typesafe/jev-1.16`, Google Gemini `v1beta` `gemini-decision-2`, and air-gapped local ONNX NLI `mDeBERTa-v3`), plus `ConfidenceCascadeEvaluator` and `eval/datasets/golden_dataset_v32_multiformat.jsonl` (18 multi-format samples alongside 36 bilingual samples in `golden_dataset.jsonl`). |
+| **Zero-Cost (`$0/mo`) Deployment Templates (`R5`)** | Ready-to-deploy templates for **Vercel Free** (`frontend/vercel.json`), **Hugging Face Spaces Free** (`16 GB RAM, 2 vCPU`, `Dockerfile.hf`), **Qdrant Cloud Free Forever** (`1 GB RAM, 4 GB Disk`), and hardened `.env.production.example`. |
+
+---
+
+## Dual-Surface Interface (`/chat` and `/studio`)
+
+### 1. End-User Chat Workspace (`/chat`)
+Warm white and soft gray layout with orange primary controls (`#f5611b`), `Inter` and `Lora` local fonts, **Private local** (`LOCAL_ONPREM`) vs **Fast cloud** (`CLOUD_API`) inference selector, **Fast RAG** vs **Agentic Tools** retrieval toggle, isolated **Collection** switcher, **Provider Settings** drawer + hosted demo quota badge, clickable verified source citations opening an auto-hiding **Verified Source** drawer (side panel on desktop, bottom sheet on mobile), and slash commands (`/hr`, `/it`, `/auto`, `/local`, `/cloud`, `/compare`).
+
+| Desktop `/chat` Welcome Workspace (`1440x900`) | Active Markdown Table + Verified Source Drawer (`1440x900`) |
+| :---: | :---: |
+| ![Agentic RAG Desktop Chat Workspace](docs/screenshots/chat-workspace-v32.png) | ![Agentic RAG Verified Source Drawer](docs/screenshots/chat-evidence-drawer-v32.png) |
+
+### 2. Developer Studio (`/studio`) & Mobile Experience (`390x844`)
+Server-authenticated 4-tab console (`Playground`, `Knowledge base`, `Evaluation`, `Health`) synced live with `/chat` via `BroadcastChannel`, plus responsive mobile navigation drawer and bottom sheets verified across `320px` to `1920px`.
+
+| Developer Studio Playground & Live Traces | Developer Studio Runtime Health & Parameters |
+| :---: | :---: |
+| ![Developer Studio Playground](docs/screenshots/studio-playground-v32.png) | ![Developer Studio Runtime Health](docs/screenshots/studio-runtime-health-v32.png) |
+
+| Studio Multi-Format Knowledge Base & Chunks | Mobile `/chat` Workspace (`390x844`) |
+| :---: | :---: |
+| ![Developer Studio Knowledge Base](docs/screenshots/studio-kb-v32.png) | ![Agentic RAG Mobile Workspace](docs/screenshots/chat-mobile-v32.png) |
+
+---
+
+## Unified System Architecture (`v3.2`)
+
+```mermaid
+flowchart TD
+    subgraph UI_Tier["1. Dual-Surface Next.js 15 App Router UI (/chat + /studio)"]
+        ChatUI["/chat Workspace<br/>Private local / Fast cloud | Fast RAG / Agentic Tools | BYOK Drawer | Verified Source Sheet"]
+        StudioUI["/studio Developer Console<br/>Server-Enforced PIN Auth | Trace Waterfall | Multi-Format KB | Eval Hub | Health"]
+    end
+
+    subgraph Security_Edge["2. Security & Policy Enforcement Layer (FastAPI)"]
+        Sec["SecurityManager + InMemoryIPRateLimiter<br/>Studio HMAC Auth | Visitor Session Scoping | Public Read-Only KB Guard<br/>BYOK Outbound HTTPS + SSRF Allowlist | 10/hr, 25/day Per-IP Quota | 413 Upload Cap"]
+    end
+
+    subgraph Ingest_Track["3. Multi-Format Ingestion Pipeline (BackgroundTasks -> asyncio.to_thread)"]
+        Hash["SHA-256 Deduplicator (HTTP 202 Accepted)"]
+        Parser["DoclingRapidOCRParser<br/>PDF, DOCX, XLSX, CSV, MD, TXT, PNG/JPG OCR"]
+        Chunker["Two-Tier Hierarchical Chunker + Tabular Extractor<br/>ParentChunks + Breadcrumb ChildChunks + SQLite Tables"]
+        FastEmbedIngest["FastEmbed ONNX<br/>Dense (bge-m3) + Sparse (bm25)"]
+        Hash --> Parser --> Chunker --> FastEmbedIngest
+    end
+
+    subgraph Storage_Tier["4. Persistence Layer"]
+        SQLite[("SQLite WAL Async (aiosqlite)<br/>collections | documents | parent_chunks | tabular_datasets<br/>chat_sessions (visitor_id) | chat_messages | execution_traces | message_feedback")]
+        Qdrant[("Qdrant Vector DB (Local or Cloud Free 1GB)<br/>Dense + Sparse BM25 RRF + collection_id Payload Index")]
+    end
+
+    subgraph Retrieval_Modes["5. Dual Retrieval Engine"]
+        FastMode["Level 2: Fast RAG (Bounded LangGraph, max_retries=2)<br/>Deterministic Router -> Hybrid RRF -> ONNX 3-Band Gate -> Grader -> Citations / Refusal"]
+        AgenticMode["Level 3: Agentic Tools (max_steps=5)<br/>list_kb_documents | hybrid_search | read_document_section | query_tabular_data"]
+    end
+
+    subgraph Provider_Seam["6. Provider-Agnostic LLMProviderRegistry + Session-Only BYOK"]
+        Providers["OpenAI-Compatible (DeepSeek, OpenAI, OpenRouter, Groq, Together, vLLM)<br/>Anthropic (/v1/messages) | Google Gemini (v1beta) | Local Ollama (/api/chat)"]
+    end
+
+    subgraph Eval_Tier["7. Standalone Evaluation Pipeline (eval/ CLI)"]
+        EvalRunner["golden_dataset.jsonl (36) + golden_dataset_v32_multiformat.jsonl (18)<br/>LLMAsAJudge | DecisionModelAsJudge (OpenRouter JEV-1.16, Gemini Decision 2, Local NLI)"]
+    end
+
+    ChatUI --> Sec
+    StudioUI --> Sec
+    Sec --> Hash
+    Chunker --> SQLite
+    FastEmbedIngest --> Qdrant
+    Sec -->|"rag_mode=fast"| FastMode
+    Sec -->|"rag_mode=agentic"| AgenticMode
+    FastMode <--> Qdrant
+    FastMode <--> SQLite
+    AgenticMode <--> Qdrant
+    AgenticMode <--> SQLite
+    FastMode <--> Providers
+    AgenticMode <--> Providers
+    EvalRunner -->|"HTTP SSE Contract"| Sec
+```
 
 ---
 
 ## RAG Architecture Progression: Level 1 -> Level 2 (`Fast RAG`) -> Level 3 (`Agentic Tools`)
 
-1. **Level 1 (Linear RetrievalQA, `malay-qa-bot-rag` 2025 baseline):** Single-shot query -> top-k vector search -> prompt stuffing -> generation. No routing, no reranker confidence check, no retries, and brittle numeric table lookups.
-2. **Level 2 (`Fast RAG`, Default in `/chat` & `/studio`):** Adaptive confidence-gated LangGraph state machine (`max_retries=2`). Runs `<5ms` history-aware `QueryRouter` (handling `direct`, `explain_previous`, `retry_previous`, `followup_lookup`, `single_collection`, `multi_doc_compare`), Attempt-0 fast-path hybrid Dense+Sparse RRF retrieval with cross-collection fallback in `auto` mode, ONNX Cross-Encoder 3-band confidence gating (`tau_high=0.65`, `tau_low=0.25`), pre-emit `StreamingCitationGuard`, and bilingual `GracefulRefusal`.
-3. **Level 3 (`Agentic Tools`, Opt-In Toggle in `/chat` & `/studio`):** Bounded native tool-calling loop (`max_steps=5`) where the LLM dynamically plans multi-step research across 4 read-only, collection-scoped tools:
-   - `list_kb_documents`: Inspects indexed documents and spreadsheet table schemas inside the allowed collection scope.
-   - `hybrid_search`: Runs Qdrant Dense+Sparse RRF + ONNX Cross-Encoder reranking on targeted sub-queries.
-   - `read_document_section`: Hydrates full parent chunks for exact clause verification across specified pages.
-   - `query_tabular_data`: Executes deterministic Python/SQLite aggregations (`sum`, `avg`, `min`, `max`, `count`, `group_by`, equality filters) over `.xlsx`/`.csv` datasets and attaches verified citation provenance.
+1. **Level 1 (Linear RetrievalQA, `malay-qa-bot-rag` 2025 baseline):** Single-shot query -> top-k vector search -> prompt stuffing -> generation. No intent routing, no reranker confidence gate, no retries, and unreliable numeric lookups over tables.
+2. **Level 2 (`Fast RAG`, Default):** Bounded LangGraph state machine (`max_retries=2`). Runs deterministic Python `QueryRouter` (`direct`, `explain_previous`, `retry_previous`, `followup_lookup`, `single_collection`, `multi_doc_compare`), Attempt-0 hybrid Dense+Sparse RRF retrieval with automatic cross-collection fallback in `auto` mode, ONNX Cross-Encoder 3-band confidence gating (`tau_high=0.65`, `tau_low=0.25`), pre-emit `StreamingCitationGuard`, and bilingual `GracefulRefusal`.
+3. **Level 3 (`Agentic Tools`, Opt-In):** Bounded native tool-calling loop (`max_steps=5`) where the LLM plans multi-step research across 4 strictly read-only, collection-scoped tools (`list_kb_documents`, `hybrid_search`, `read_document_section`, `query_tabular_data`).
 
 ---
 
@@ -34,15 +110,15 @@
 
 | Parser Engine | Hardware Tier | Memory Footprint | CPU Speed | Role in `v3.2` |
 | :--- | :--- | :---: | :---: | :--- |
-| **IBM Docling + RapidOCR ONNX** (`docling_rapidocr`) | 16 GB CPU workstation / `$0` HF Space | `~1.5 to 3.0 GB RAM` | `~1 to 2s / page` | **Active Default.** Unified layout-aware parsing across PDF, DOCX, XLSX, CSV, MD, TXT, PNG, and JPG without requiring a GPU. |
-| **PaddleOCR-VL-1.6 (0.9B VLM)** (`paddleocr_vl`) | GPU (`>= 16 GB VRAM`) | `~8 to 10 GB RAM/VRAM` | Slow on CPU (OOM risk) | **Documented Pluggable Extension Seam.** Registered in `DocumentParserRegistry` for GPU deployments requiring dense chart, formula, or handwritten VLM OCR; intentionally excluded from CPU defaults to keep 16 GB RAM hosts stable. |
-| **Cloud Vision OCR** (`cloud_vision`) | External Vision API (BYOK) | Minimal local RAM | API-bound | **Optional BYOK Extension Seam** for complex scanned layouts. |
+| **Docling + RapidOCR ONNX** (`docling_rapidocr`) | 16 GB CPU workstation / `$0` HF Space | `~1.5 to 3.0 GB RAM` | `~1 to 2s / page` | **Active Default.** Unified layout-aware parsing across PDF, DOCX, XLSX, CSV, MD, TXT, PNG, and JPG without requiring a GPU. Falls back cleanly to PyMuPDF4LLM, `python-docx`, `openpyxl`, and RapidOCR when optional `docling` (`requirements-ocr.txt`) is not installed. |
+| **PaddleOCR-VL-1.6 (0.9B VLM)** (`paddleocr_vl`) | GPU (`>= 16 GB VRAM`) | `~8 to 10 GB RAM/VRAM` | Slow on CPU (OOM risk) | **Documented Optional Seam.** Listed in `DocumentParserRegistry` for GPU deployments needing dense chart or formula VLM OCR; excluded from CPU defaults to keep 16 GB hosts stable. |
+| **Cloud Vision OCR** (`cloud_vision`) | External Vision API (BYOK) | Minimal local RAM | API-bound | **Documented Optional Seam** for scanned pages requiring remote VLM OCR. |
 
 ---
 
-## Verified `v3.0 -> v3.1` Live Benchmark Results
+## Verified Benchmark Results (`v3.0` -> `v3.1` Historical Baseline)
 
-All metrics below were measured live on a **16 GB RAM CPU-only Windows workstation** (`Ollama Qwen3.8-4B-Distill-GGUF:Q4_K_M` + FastEmbed ONNX `BAAI/bge-m3` / `bge-reranker-v2-m3-int8`) and live **DeepSeek V4 (`deepseek-flash` / `DeepSeek-V4.1-Flash-1017`)** across a 12-sample stratified EN/BM/BM-EN subset (10 answerables + 2 unanswerable refusal traps):
+> **Model Provenance Note:** Backend and evaluation code reference the rolling model alias `deepseek-flash`. As of Dec 2026, `deepseek-flash` resolves to **`DeepSeek-V4.1-Flash-1214`**. The live 12-sample benchmark numbers below were recorded on `2026-12-09` when `deepseek-flash` resolved to `DeepSeek-V4.1-Flash-1017` on a **16 GB RAM CPU-only Windows workstation** (`Ollama Qwen3.8-4B-Distill-GGUF:Q4_K_M` + FastEmbed ONNX `BAAI/bge-m3` / `bge-reranker-v2-m3-int8`); they are preserved as an honest historical baseline and have not been re-run on `1214`.
 
 | Metric | `v3.0` Baseline (`LOCAL_ONPREM` CPU) | `v3.1` Upgraded (`LOCAL_ONPREM` CPU) | `v3.1` Upgraded (`CLOUD_API` `deepseek-flash`) |
 | :--- | :---: | :---: | :---: |
@@ -55,7 +131,7 @@ All metrics below were measured live on a **16 GB RAM CPU-only Windows workstati
 
 ### 3-Judge Hybrid Evaluation Pipeline & Confidence Cascade (`arXiv:2609.26550`)
 
-Measured live via `python -m eval_harness.runner` across **12 stratified samples** (`benchmark_report_v31.md` / `benchmark_report_v31_local.md`):
+Measured live via `python -m eval_harness.runner` across **12 stratified samples** (`eval/reports/benchmark_report_v31.md` and `benchmark_report_v31_local.md`):
 
 | Benchmark Suite & Judge | Composite | Faithfulness | Relevancy | Context Prec / Recall | Refusal Acc | Pass Rate | Escalation % | P50 Latency | Total Cost | Score StdDev ($\sigma$) |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
@@ -68,136 +144,65 @@ Measured live via `python -m eval_harness.runner` across **12 stratified samples
 | `DeepSeekLLMJudge` (`ollama:Qwen3.8-4B`) | `1.0000` | `1.0000` | `1.0000` | `1.000 / 1.000` | `1.000` | **`100.0%`** | - | `23,779 ms` | `$0.000000` | `0.000000` |
 | **`ConfidenceCascade` (`LocalNLI -> ollama @ 0.85`)** | **`0.9790`** | **`0.9720`** | **`0.9825`** | **`1.000 / 0.982`** | **`1.000`** | **`100.0%`** | **`58.3%`** | **`1.80x` speedup** | **`$0.000000`** (`-41.7%` compute) | **`0.000000`** |
 
-- **Inter-Judge Agreement (Cohen's Kappa):** **`1.0000`** (`100.00%` raw `PASS`/`FAIL` agreement across all judge pairs).
-- **`v3.2` Decision & LLM Judge Expansion:** `DecisionModelAsJudge` targets OpenRouter's native `POST https://openrouter.ai/api/v1/decisions` (`typesafe/jev-1.16`), Google Gemini `v1beta` (`gemini-decision-2`), and air-gapped local ONNX NLI; `LLMAsAJudge` supports OpenAI-compatible, Anthropic, Gemini, and Ollama backends uniformly.
-
----
-
-## Dual-Surface Modular Monolith UI (`/chat` + `/studio`)
-
-### 1. Executive & End-User Chat Workspace (`/chat`)
-Clean layout with full Markdown + GFM tables (`react-markdown` + `remark-gfm`), **`Fast RAG` vs `Agentic Tools`** mode toggle, **Provider / BYOK Settings Drawer** + live hosted demo quota pill (`Quota: X/10 hr · Y/25 day`), Auto-Collection Routing (`All Collections (Auto)`), collapsible 1-line Agent Trace & Tool-Call Stepper linking to `/studio?trace=<id>`, Slash Commands (`/hr`, `/it`, `/auto`, `/local`, `/cloud`, `/compare`), Copy / Regenerate / feedback, and an **auto-hiding `Verified Source` Evidence Drawer**.
-
-| Clean Executive `/chat` Workspace | Clickable Citation Pill -> Rendered Markdown Evidence Drawer |
-| :---: | :---: |
-| ![Executive /chat Workspace](docs/screenshots/chat-workspace-v31.png) | ![Verified Source Evidence Drawer](docs/screenshots/chat-evidence-drawer-v31.png) |
-
-### 2. Developer Glass-Box Observability Console (`/studio`)
-Dedicated 4-tab engineering console synced live with `/chat` via `BroadcastChannel`: Live Playground (`Fast RAG` & `Agentic Tools`) + Attempt/Tool Waterfall, Multi-Format Knowledge Base & Chunk Inspector (with `PDF`, `DOCX`, `XLSX`, `CSV`, `PNG/OCR`, `JPG/OCR` badges and doc-type filters), Evaluation & Calibration Hub + feedback JSONL export, and Runtime Health diagnostics (including `parser_engines`).
-
-| Tab 1: Attempt Waterfall & Reranker Scores | Tab 2: ParentChunk & ChildChunk Inspector |
-| :---: | :---: |
-| ![Studio Attempt Trace Waterfall](docs/screenshots/studio-trace-waterfall-v31.png) | ![Studio Parent/Child Chunk Inspector](docs/screenshots/studio-chunk-inspector-v31.png) |
-
-| Tab 3: Eval & Calibration Hub | Tab 4: Runtime Health & Guardrail Parameters |
-| :---: | :---: |
-| ![Studio Eval and Calibration Hub](docs/screenshots/studio-eval-hub-v31.png) | ![Studio Runtime Health](docs/screenshots/studio-runtime-health-v31.png) |
-
----
-
-## Unified End-to-End System Architecture (`v3.2`)
-
-```mermaid
-flowchart TD
-    subgraph UI_Tier["1. Dual-Surface Next.js 15 App Router UI (/chat + /studio)"]
-        ChatUI["/chat Workspace<br/>Fast RAG / Agentic Tools Toggle | BYOK Drawer | Quota Pill | Evidence Drawer"]
-        StudioUI["/studio Developer Console<br/>Live BroadcastChannel Sync | Trace Waterfall | Multi-Format KB | Eval Hub"]
-    end
-
-    subgraph Ingest_Track["2. Multi-Format Ingestion Pipeline (Docling + RapidOCR + Tabular SQL)"]
-        Hash["SHA-256 Deduplicator (HTTP 202 -> asyncio.to_thread)"]
-        Parser["DoclingRapidOCRParser<br/>PDF, DOCX, XLSX, CSV, MD, TXT, PNG/JPG OCR"]
-        Chunker["Two-Tier Hierarchical Chunker + Tabular Extractor<br/>ParentChunks + Breadcrumb ChildChunks + SQLite Tables"]
-        FastEmbedIngest["FastEmbed ONNX<br/>Dense (bge-m3) + Sparse (bm25)"]
-        Hash --> Parser --> Chunker --> FastEmbedIngest
-    end
-
-    subgraph Storage_Tier["3. Shared Sovereign Persistence Layer"]
-        SQLite[("SQLite WAL Async (aiosqlite)<br/>collections | documents | parent_chunks | tabular_datasets<br/>chat_history | execution_traces | message_feedback")]
-        Qdrant[("Qdrant Vector DB (Local or Cloud Free 1GB)<br/>Dense + Sparse BM25 RRF + collection_id Payload Index")]
-    end
-
-    subgraph Retrieval_Modes["4. Dual Retrieval Engine (Global 10/hr, 25/day IP Rate Limit)"]
-        FastMode["Level 2: Fast RAG (Bounded LangGraph, max_retries=2)<br/>History-Aware Router -> Hybrid RRF -> Cross-Encoder Gate -> Grader -> Citations"]
-        AgenticMode["Level 3: Agentic Tools (max_steps=5)<br/>list_kb_documents | hybrid_search | read_document_section | query_tabular_data"]
-    end
-
-    subgraph Provider_Seam["5. Provider-Agnostic LLMProviderRegistry + Session-Only BYOK"]
-        Providers["OpenAI-Compatible (DeepSeek, OpenAI, OpenRouter, Groq, Together, vLLM)<br/>Anthropic (/v1/messages) | Google Gemini (v1beta) | Local Ollama (/api/chat)"]
-    end
-
-    subgraph Eval_Tier["6. Decoupled Provider-Agnostic Evaluation Pipeline (eval/ CLI)"]
-        EvalRunner["golden_dataset.jsonl (36) + golden_dataset_v32_multiformat.jsonl (18)<br/>LLMAsAJudge | DecisionModelAsJudge (OpenRouter JEV-1.16, Gemini Decision 2, Local NLI)"]
-    end
-
-    StudioUI --> Hash
-    Chunker --> SQLite
-    FastEmbedIngest --> Qdrant
-    ChatUI -->|"POST /api/v1/chat/stream (rag_mode=fast|agentic)"| FastMode
-    ChatUI -->|"POST /api/v1/chat/stream (rag_mode=agentic)"| AgenticMode
-    FastMode <--> Qdrant
-    FastMode <--> SQLite
-    AgenticMode <--> Qdrant
-    AgenticMode <--> SQLite
-    FastMode <--> Providers
-    AgenticMode <--> Providers
-    EvalRunner -->|"HTTP SSE Contract"| FastMode
-```
+- **Honest Interpretation:** Raw agreement was `100%` (`Cohen's Kappa = 1.0000`) because every judge marked all 12 baseline outputs `PASS`; measuring true disagreement discrimination requires adding intentionally degraded outputs. In the cloud run, the cascade cut cost by `19.7%` while adding wall-clock latency (`0.53x`) on escalated items because both stages ran sequentially.
+- **Why Custom Structured-JSON Scoring Came Before Upstream `ragas`:** In the 2025 `malay-qa-bot-rag` pipeline, running upstream `ragas` across full knowledge bases on free-tier APIs hit RPM/TPM limits across generator and evaluator calls alongside unthrottled batch execution, causing partial failures that surfaced as `NaN` scores and `IndexError` on empty parsed lists. Direct structured-JSON scoring (`LLMAsAJudge`) and decision endpoints (`DecisionModelAsJudge`) were prioritized first for deterministic schema control and rate-limit resilience; a rate-limited upstream `ragas` adapter remains planned.
 
 ---
 
 ## Quickstart (`LOCAL_ONPREM`, `CLOUD_API`, & `$0/mo` Public Hosting)
 
-### Option A: Containerized Stack (`Docker Compose`)
+### Option A: Local Containerized Stack (`Docker Compose`)
 
 ```bash
 # 1. Configure runtime environment
 cp .env.example .env
 
-# 2. Launch with host Ollama or cloud provider
+# 2. Optional: pull local quantized Qwen model for Private local mode
 ollama pull hf.co/empero-ai/Qwen3.8-4B-Distill-GGUF:Q4_K_M
+
+# 3. Start Qdrant, FastAPI backend, and Next.js frontend
 docker compose up --build -d
 
-# 3. Seed demo collections OR download and seed the 21 real public KB documents
+# 4. Seed demo collections OR download and upload the 21 curated real public documents
 curl -X POST http://localhost:8000/api/v1/collections/seed
 python scripts/curate_real_kb.py --seed-api http://localhost:8000
 
-# Open Chat Workspace:       http://localhost:3000/chat
-# Open Developer Studio:     http://localhost:3000/studio
-# Open FastAPI Swagger Docs: http://localhost:8000/docs
+# Chat Workspace:       http://localhost:3000/chat
+# Developer Studio:     http://localhost:3000/studio
+# FastAPI OpenAPI Docs: http://localhost:8000/docs
 ```
 
 ### Option B: Zero-Cost (`$0/mo`) Public Cloud Hosting
 
-Follow **[docs/Deployment-Zero-Cost.md](docs/Deployment-Zero-Cost.md)** to deploy `frontend/` to Vercel Free, `backend/` (`Dockerfile.hf`) to Hugging Face Spaces Free (`16 GB RAM, 2 vCPU`), and hybrid vectors to Qdrant Cloud Free Forever (`1 GB RAM, 4 GB Disk`).
+Follow **[docs/Deployment-Zero-Cost.md](docs/Deployment-Zero-Cost.md)** and **[.env.production.example](.env.production.example)** to deploy `frontend/` to Vercel Free, `backend/` (`Dockerfile.hf`) to Hugging Face Spaces Free (`16 GB RAM, 2 vCPU`), and hybrid vectors to Qdrant Cloud Free Forever (`1 GB RAM, 4 GB Disk`) with `PUBLIC_DEMO_MODE=true`, `PUBLIC_DEMO_READONLY_KB=true`, and `STUDIO_DEV_PIN` enabled.
 
 ---
 
 ## Documentation Index
 
-- **[Zero-Cost (`$0/mo`) Deployment Guide (`docs/Deployment-Zero-Cost.md`)](docs/Deployment-Zero-Cost.md)** - Vercel Free + HF Spaces Free 16GB CPU Docker + Qdrant Cloud Free Forever + BYOK & rate-limit setup.
-- **[Product Requirements Document (`docs/PRD.md`)](docs/PRD.md)** - Problem statement, user stories, locked specifications, and edge-case mitigations.
-- **[System Architecture Guide (`docs/Architecture.md`)](docs/Architecture.md)** - Component seams, SQLite & Qdrant schemas, LangGraph workflow, and SSE contracts.
-- **[Design System (`docs/Design-System.md`)](docs/Design-System.md)** - UI tokens, dual-surface layout, Agent Execution Stepper, and Evidence Drawer specs.
-- **[Evaluation Pipeline Sub-Project (`docs/Eval-Subproject.md`)](docs/Eval-Subproject.md)** - `BaseJudgeEvaluator` seam, 3-Judge Hybrid scoring, Confidence Cascade, and Cohen's Kappa reporting.
+- **[Zero-Cost (`$0/mo`) Deployment Guide (`docs/Deployment-Zero-Cost.md`)](docs/Deployment-Zero-Cost.md)** - Vercel Free + HF Spaces Free 16GB CPU Docker + Qdrant Cloud Free Forever + public-demo security checklist.
+- **[Product Requirements Document (`docs/PRD.md`)](docs/PRD.md)** - Problem statement, user stories, locked specifications, and non-functional requirements.
+- **[System Architecture Guide (`docs/Architecture.md`)](docs/Architecture.md)** - Component seams, SQLite & Qdrant schemas, LangGraph workflow, Agentic Tools, security boundaries, and SSE contracts.
+- **[Design System (`docs/Design-System.md`)](docs/Design-System.md)** - Approved warm-orange visual identity, dual-surface layout, responsive rules, and accessibility coverage.
+- **[Evaluation Pipeline Specification (`docs/Eval-Subproject.md`)](docs/Eval-Subproject.md)** - `BaseJudgeEvaluator` seam, `LLMAsAJudge`, `DecisionModelAsJudge`, `ConfidenceCascadeEvaluator`, and Cohen's Kappa reporting.
 - **[Standalone Evaluation Pipeline Guide (`eval/README.md`)](eval/README.md)** - Setup and CLI benchmark commands.
-- **[Next.js Frontend Workspace Guide (`frontend/README.md`)](frontend/README.md)** - `/chat` + `/studio` components, typed `ReadableStream` SSE client, and Vitest/build commands.
+- **[Next.js Frontend Workspace Guide (`frontend/README.md`)](frontend/README.md)** - `/chat` + `/studio` components, auth/visitor headers, typed SSE client, and verification commands.
 - **[Domain & Architecture Glossary (`GLOSSARY.md`)](GLOSSARY.md)** - Canonical project vocabulary.
 - **[Agent Engineering Rules (`AGENTS.md`)](AGENTS.md)** - Architectural invariants, TDD discipline, and verification commands.
 
 ---
 
-## Verified Test Suites & Evaluation Commands (`125` Automated Tests)
+## Verified Test Suites (`147` Automated Tests)
 
 ```bash
-# Backend unit, ingestion, Docling/RapidOCR, tabular SQL, LangGraph, Agentic Tools & SSE tests (82 tests, ruff clean)
-cd backend && .venv/Scripts/ruff.exe check app tests && .venv/Scripts/pytest.exe tests -v
+# Backend unit, ingestion, Docling/RapidOCR, tabular SQL, LangGraph, Agentic Tools, SSE & R2 security tests (92 tests, ruff clean)
+cd backend && pytest tests -v && ruff check app tests
 
 # Standalone provider-agnostic evaluation pipeline tests & lint (25 tests, ruff clean)
-cd eval && .venv/Scripts/ruff.exe check eval_harness tests && .venv/Scripts/pytest.exe tests -v
+cd eval && pytest tests -v && ruff check eval_harness tests
 
-# Next.js workspace typecheck, ESLint, Vitest (18 tests) & production build
-cd frontend && npm run typecheck && npm run lint && npm test -- --run && npm run build
+# Next.js workspace typecheck, ESLint, Vitest (30 tests) & production build
+cd frontend && npm run typecheck && npm run lint && npm test && npm run build
 
 # Download and checksum-verify all 21 real public KB documents (into gitignored data/real_kb/)
 python scripts/curate_real_kb.py --output-dir data/real_kb
@@ -205,15 +210,13 @@ python scripts/curate_real_kb.py --output-dir data/real_kb
 
 ---
 
-## Known Limitations & Honest Deferred Production Roadmap
+## Known Limitations & Production Roadmap
 
-This `v3.2` release prioritizes `$0/mo` infrastructure, provider agnosticism, multi-format CPU parsing with deterministic tabular queries, and strict test verification. Operational boundaries and intentionally deferred future work:
-
-- **Single-Tenant Auth Scope:** `collection_id` payload isolation is enforced strictly at both Qdrant and SQLite tool query boundaries, while multi-tenant JWT/RBAC authentication and `/studio` admin role separation remain deferred for enterprise multi-user deployments.
-- **GPU Multimodal VLM OCR (`PaddleOCR-VL-1.6`):** `DoclingRapidOCRParser` runs reliably inside 16 GB CPU RAM; `PaddleOCR-VL-1.6` (0.9B VLM) is intentionally kept as an optional GPU extension seam in `DocumentParserRegistry` to avoid 8 to 10 GB RAM OOM failures on free CPU tiers.
-- **Single-Node Persistence & In-Memory Rate Limiter:** SQLite WAL + FastAPI `BackgroundTasks` + `InMemoryIPRateLimiter` are designed for single-container deployment (local workstation or single HF Space). Multi-replica production scaling transitions to PostgreSQL + Redis rate-limit counters + ARQ/Celery ingestion workers.
-- **Upstream `ragas` Adapter Integration:** `v3.2` uses direct structured-JSON prompts (`LLMAsAJudge`) and calibrated decision endpoints (`DecisionModelAsJudge`) for deterministic schema compliance and rate-limit resilience; a retry-aware upstream `ragas` adapter remains planned for cross-framework benchmarking.
-- **Live Cloud Decision Benchmarks:** `DecisionModelAsJudge` (OpenRouter `POST /api/v1/decisions` `typesafe/jev-1.16` and Google Gemini `v1beta` `gemini-decision-2`) and `LLMAsAJudge` (OpenAI-compat, Anthropic, Gemini, Ollama) are fully unit-tested via HTTP contract mocks; live paid API benchmark runs over the 18-item `golden_dataset_v32_multiformat.jsonl` require user-supplied API keys at runtime.
+- **Single-Node Persistence & In-Memory Rate Limiter:** SQLite WAL, FastAPI `BackgroundTasks`, and `InMemoryIPRateLimiter` are designed for single-container deployment (local workstation or single HF Space). Multi-replica horizontal scaling requires PostgreSQL, Redis-backed rate-limit counters, and an external worker queue (ARQ/Celery).
+- **Visitor Identity vs Full Enterprise SSO:** Public demonstration mode enforces signed per-visitor session isolation (`visitor_id` cookie + `X-Visitor-Token`) and HMAC-signed Studio Admin auth (`STUDIO_DEV_PIN`), which protects anonymous portfolio visitors from reading each other's chats or mutating the shared KB. Full multi-tenant enterprise SaaS requires OAuth2/OIDC SSO and per-organization RBAC.
+- **GPU Multimodal VLM OCR (`PaddleOCR-VL-1.6`):** `DoclingRapidOCRParser` runs reliably inside 16 GB CPU RAM; `PaddleOCR-VL-1.6` (0.9B VLM) remains an optional GPU extension seam in `DocumentParserRegistry` to prevent 8 to 10 GB RAM OOM failures on free CPU tiers.
+- **Upstream `ragas` Adapter & Live Paid Decision Benchmarks:** `DecisionModelAsJudge` (`typesafe/jev-1.16` via OpenRouter Decisions and `gemini-decision-2` via Gemini) and non-DeepSeek `LLMAsAJudge` adapters are verified via mocked HTTP contract tests; live paid runs over `golden_dataset_v32_multiformat.jsonl` require user-supplied API keys. A rate-limited upstream `ragas` adapter remains planned.
+- **Physical Device Verification:** Responsive layouts across `320px` to `1920px`, mobile landscape (`844x390`), and `200%` text scaling are verified in Chromium Playwright mobile emulation; physical iOS Safari / Android Chrome virtual-keyboard testing remains a manual post-deployment check.
 
 ---
 

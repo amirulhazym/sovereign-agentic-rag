@@ -1,117 +1,112 @@
-# Product Requirements Document (PRD): `sovereign-agentic-rag`
+# Product Requirements Document: `sovereign-agentic-rag` (`v3.2`)
 
-> **Status:** Locked Specification (Fasa 1)  
-> **Owner:** Amirulhazym  
-> **Lineage:** Evolution of [`malay-qa-bot-rag`](https://github.com/amirulhazym/malay-qa-bot-rag) (`v1_malay_selfhosted` & `v2_multilingual_api`) into Production-Grade Sovereign Agentic RAG (`v3`)
+> **Status:** `v3.2` complete locally (`R1` to `R5` + `R2` public-demo security hardening + UI/UX redesign). Covered by `147` automated tests (`92` backend, `25` eval, `30` frontend) and 14-viewport Playwright verification.
+> **Owner:** Amirulhazym
+> **Lineage:** Successor to [`malay-qa-bot-rag`](https://github.com/amirulhazym/malay-qa-bot-rag) (`v1` local FAISS, `v2` Pinecone + Gemini). Release history: `v3.0` (bounded LangGraph + hybrid retrieval) -> `v3.1` (dual-surface UI, confidence gating, hybrid evaluation) -> `v3.2` (provider-agnostic registry, multi-format Docling + tabular SQL, Level 3 Agentic Tools, warm-orange UI redesign, and server-enforced public-demo security).
 
 ---
 
-## 1. Executive Summary & Dual Mission
+## 1. Executive Summary
 
-`sovereign-agentic-rag` is a containerized, collection-scoped **Agentic Retrieval-Augmented Generation (Agentic RAG)** platform engineered for zero infrastructure cost (`$0`) and strict data sovereignty. Designed for both air-gapped on-premises deployments (inspired by enterprise sovereign AI workloads such as Maistorage Technology Malaysia) and cost-optimized cloud inference, it cleanly isolates knowledge into multi-tenant `Collection` workspaces and streams observable agent reasoning to a Next.js workspace UI.
+`sovereign-agentic-rag` is a collection-scoped **Agentic Retrieval-Augmented Generation** platform that runs at `$0/mo` infrastructure cost and keeps retrieval strictly inside the tenant boundary.
 
-### Dual Mission
-1. **Career & Portfolio Impact:** Demonstrate enterprise AI engineering readiness across FastAPI, Pydantic v2, Qdrant Hybrid Search, LangGraph bounded state machines, Next.js App Router + TypeScript, Docker Compose orchestration, and scientific RAG evaluation (`LLM-as-a-Judge` vs. `JEV-as-a-Judge`).
-2. **Deep Hands-On Mastery (Anti-Black-Box):** Every `Module` keeps a small, clear `Interface` and clean `Seam` without bloated framework abstractions so each layer can be traced, tested, and reverse-engineered directly.
+- **Two inference modes:** `LOCAL_ONPREM` (**Private local**: Ollama, air-gapped, sized for a 16 GB RAM CPU workstation) and `CLOUD_API` (**Fast cloud**: any OpenAI-compatible, Anthropic, or Google Gemini endpoint; default `deepseek-flash`).
+- **Two retrieval modes:** **Fast RAG** (Level 2 bounded LangGraph state machine) and **Agentic Tools** (Level 3 bounded native tool-calling loop, `max_steps=5`).
+- **Multi-format ingestion:** PDF, DOCX, XLSX, CSV, Markdown, plain text, PNG, and JPG, with exact deterministic SQLite aggregation for spreadsheets.
+- **Observable and secure for public hosting:** Every request streams typed SSE events driving `/chat` and `/studio`, while server-enforced Studio auth (`STUDIO_DEV_PIN`), signed per-visitor session isolation, read-only public demo KB controls, per-IP rate limiting, and outbound BYOK SSRF allowlists protect live demos.
+- **Measured, not claimed:** A standalone evaluation pipeline in `eval/` grades the system with independent generative and decision-model judges and reports latency, cost, variance, and inter-judge agreement.
+
+### 1.1 Goals
+
+1. Demonstrate production-grade AI engineering across FastAPI, Pydantic v2, Qdrant hybrid search, LangGraph, Next.js 15 App Router, Docker, security controls, and scientific RAG evaluation.
+2. Keep every module small and traceable: one narrow `Interface` per `Seam`, zero black-box orchestration that cannot be stepped through and unit-tested deterministically.
+3. Make a public portfolio demo safe to host at `$0/mo`: per-IP rate limiting bounds server-side LLM spend, session-only BYOK lets visitors use their own key, read-only KB enforcement prevents vandalism, and per-visitor isolation protects anonymous conversations.
 
 ---
 
 ## 2. Problem Statement
 
-Auditing the 2025 `malay-qa-bot-rag` (`v1` and `v2`) codebase and early `v3` checkpoint surfaced **five critical production flaws**:
+Auditing `malay-qa-bot-rag` (`v1`/`v2`) and early `v3` prototypes surfaced five production flaws:
 
-1. **Linear One-Shot Control Flow (No Self-Correction or Sovereignty Guardrails):** `v2` executes `encode -> pinecone.query -> cross_encoder -> gemini` unconditionally. If a user asks a Bahasa Melayu–English (`BM-EN`) code-switched query or uses domain acronyms, bad retrieval passes straight to generation. Worse, the early `v3` prototype falls back to external web search (Tavily), leaking sensitive enterprise queries outside the tenant perimeter.
-2. **Pure Dense Retrieval & Naive Fixed-Width Chunking:** `v1` uses local FAISS (`allow_dangerous_deserialization=True`) and `v2` uses Pinecone cosine dense search with `RecursiveCharacterTextSplitter(chunk_size=1000, chunk_overlap=100)`. Fixed-width splitting slices across hardware specification tables and Malaysian statutory clauses, stripping page numbers and losing exact codes/part numbers (`Context Precision` plateaued at `0.336` in `v2`). Pickled BM25 indices in early `v3` fail concurrent multi-tenant updates and pre-scoring payload filtering.
-3. **Monolithic Blocking Backend & Duplicated Logic:** `v2` `main.py` instantiates heavy ML models at import time, blocks synchronous HTTP `POST` calls for 3–15s, couples backend + Streamlit in one container via `sleep 20`, and forces `v2_adapter.py` to copy-paste endpoint code for evaluation (zero `Locality`).
-4. **Cloud Lock-In vs. Non-Functional Tiny Local Models:** `v1` relies on `google/flan-t5-small` (77M parameters, scoring `0.037` Answer Relevancy on Malay synthesis), while `v2` hardcodes Google Gemini and Pinecone Serverless—impossible to run on-premises without rewriting the app.
-5. **Brittle Notebook Evaluation:** `03-Evaluation-Framework.ipynb` executes `eval()` on CSV strings and hits repeated RAGAs `IndexError` / `NaN` failures on bilingual outputs, providing zero latency/cost/variance observability and no standalone CLI execution.
+| # | Flaw | Observed Impact |
+| :-- | :--- | :--- |
+| 1 | **Linear one-shot control flow.** `encode -> query -> rerank -> generate` ran unconditionally, and early `v3` fell back to external web search (Tavily). | Poor retrieval passed straight to generation; sensitive tenant queries leaked outside the perimeter. |
+| 2 | **Dense-only retrieval with fixed-width chunking.** `RecursiveCharacterTextSplitter(chunk_size=1000, chunk_overlap=100)` sliced tables and statutory clauses. | Exact codes and clause numbers were lost; `Context Precision` plateaued at `0.336` in `v2`. |
+| 3 | **Blocking monolith.** Models instantiated at import time, synchronous 3 to 15s requests, backend and UI coupled via `sleep 20`. | Slow tests, no token streaming, duplicated endpoint code for evaluation. |
+| 4 | **Cloud lock-in versus tiny local models.** `v1` used `flan-t5-small` (`0.037` Answer Relevancy on Malay synthesis); `v2` hardcoded Gemini and Pinecone. | Could not run on-premises without rewriting the application. |
+| 5 | **Brittle notebook evaluation.** Unthrottled upstream RAGAs calls on free-tier APIs hit RPM/TPM limits and produced `NaN` scores and `IndexError` failures. | No repeatable CI regression gate or cost/latency/variance observability. |
 
 ---
 
 ## 3. Solution Overview
 
-`sovereign-agentic-rag` resolves every bottleneck above through seven locked architectural pillars and three Q&A specifications:
+| Pillar | `v3.2` Implementation |
+| :--- | :--- |
+| **Isolated `Collection` Workspaces** | Every Qdrant query and SQLite tool call filters by `collection_id`. Two demo collections ship in `data/seed_collections/` (`it_infra_sops`, `malaysian_enterprise_policy`), plus a 21-document real public manifest in `data/real_kb_manifest.json`. |
+| **Provider-Agnostic Inference (`R1`)** | `LLMProviderRegistry` resolves presets for OpenAI-compatible endpoints (DeepSeek, OpenAI, OpenRouter, Groq, Together AI, vLLM, LM Studio), Anthropic (`/v1/messages`), Google Gemini (`v1beta`), and Ollama. |
+| **Hosted-Demo Cost Guard (`R1`)** | `InMemoryIPRateLimiter` enforces `10` queries/hr and `25`/day per IP on `POST /api/v1/chat/stream` and `POST /api/v1/providers/test`. Requests carrying `X-LLM-API-Key` bypass chat quota because the caller pays their own provider. Keys stay strictly in React memory and single-request headers. |
+| **Public-Demo Security Controls (`R2` Hardening)** | `SecurityManager` enforces HMAC-SHA256 Studio Admin authentication (`HttpOnly` cookie + Bearer token, fail-closed in public demo), per-visitor `visitor_id` session scoping, read-only public demo KB (`403` on anonymous mutations/chunk dumps), outbound HTTPS + host-allowlist + DNS/IP SSRF guard on BYOK overrides, proxy-aware client IP extraction, `413` upload caps, and secret redaction in error envelopes. |
+| **Multi-Format Ingestion (`R2`)** | `DoclingRapidOCRParser` behind `DocumentParserRegistry` supporting PDF, DOCX, XLSX, CSV, MD, TXT, PNG, JPG. `.xlsx` and `.csv` tables also persist in SQLite `tabular_datasets` for exact deterministic aggregation. |
+| **Level 2 `Fast RAG`** | Bounded LangGraph graph (`max_retries=2`) with deterministic Python `QueryRouter`, hybrid Dense + Sparse RRF retrieval, ONNX cross-encoder 3-band confidence gate (`tau_high=0.65`, `tau_low=0.25`), LLM grader only on the ambiguous band, pre-emit `StreamingCitationGuard`, and bilingual `GracefulRefusal`. |
+| **Level 3 `Agentic Tools` (`R3`)** | `AgenticToolRunner` (`max_steps=5`) with four strictly read-only, collection-scoped tools: `list_kb_documents`, `hybrid_search`, `read_document_section`, and `query_tabular_data`. |
+| **Dual-Surface Responsive UI** | Approved warm white / soft gray / `#f5611b` orange Next.js 15 interface (`/chat` and `/studio`), verified across 14 viewports (`320px` to `1920px`, landscape, `200%` text scaling). |
+| **Evaluation Pipeline (`R4`)** | Standalone `eval/` CLI with `LLMAsAJudge`, `DecisionModelAsJudge` (OpenRouter `typesafe/jev-1.16`, Gemini `gemini-decision-2`, local ONNX NLI), `ConfidenceCascadeEvaluator`, and Cohen's Kappa reporting. |
+| **`$0/mo` Hosting (`R5`)** | Vercel Free (frontend) + Hugging Face Spaces CPU Basic 16 GB (backend) + Qdrant Cloud Free Forever (vectors). See [Deployment-Zero-Cost.md](Deployment-Zero-Cost.md). |
 
-- **Isolated Multi-Tenant `Collection` Workspaces:** Upload `.pdf`, `.md`, and `.txt` documents scoped by `collection_id`, `language`, and `doc_type`, pre-seeded with:
-  - **Collection A (`it_infra_sops`):** Enterprise IT & Server Infrastructure SOPs (hardware specs, NVMe/RAID runbooks, deployment guides).
-  - **Collection B (`malaysian_enterprise_policy`):** Malaysian Enterprise Policy & Compliance (English, Bahasa Melayu, and BM-EN code-switching).
-- **Zero-Cost Dual-Mode Inference (`InferenceMode` Seam):**
-  - `LOCAL_ONPREM`: Ollama / llama.cpp (`hf.co/empero-ai/Qwen3.8-4B-Distill-GGUF:Q4_K_M` [`2.78 GB`] default for 16GB RAM edge workstations, or `hf.co/empero-ai/Qwen3.8-9B-Distill-GGUF:Q4_K_M` [`5.78 GB`] high-precision option via `LOCAL_LLM_MODEL`) + FastEmbed (`BAAI/bge-m3` / `Qdrant/bm25`) + ONNX Cross-Encoder reranker.
-  - `CLOUD_API`: DeepSeek API (`deepseek-flash` / `DeepSeek-V4.1-Flash-1017`) via OpenAI-compatible client ordered specifically for **Prefix Context Caching**.
-- **Native Qdrant Hybrid Search + SQLite Async Persistence:** Sub-10ms Qdrant **Dense + Sparse BM25** vectors fused server-side via **Reciprocal Rank Fusion (RRF)** with indexed payload filtering, paired with async SQLite (`aiosqlite` / SQLAlchemy) for `DocumentRecord` lifecycles, `ParentChunk` storage, chat history, and evaluation runs.
-- **Structure-Aware Ingestion (`PyMuPDF4LLM` + `ParentChunk`/`ChildChunk` + `BackgroundTasks`):** Preserves Markdown headings, tables, and page numbers; embeds compact `ChildChunk` slices prefixed with `Breadcrumb` paths; hydrates deduplicated `ParentChunk` texts; executes asynchronously via FastAPI `BackgroundTasks` (`PENDING -> INDEXING -> READY | FAILED`).
-- **Bounded LangGraph State Machine (`max_retries=2`):** Explicit 6-node graph (`QueryRouter` -> `QueryRewriter` -> `HybridRetriever` -> `CrossEncoderReranker` -> `RelevanceGrader` -> `GroundedGenerator`) that emits `[doc_id:pX]` inline citations validated by `CitationValidator` or terminates in a deterministic `GracefulRefusal`.
-- **Typed SSE Streaming & Glass-Box Next.js Workspace:** `POST /api/v1/chat/stream` emits 5 discriminated SSE events (`node_status`, `token`, `citations`, `done`, `error`) driving a real-time **Agent Execution Stepper** and clickable evidence cards.
-- **Standalone Evaluation Harness (`eval/`):** Decoupled evaluation toolkit comparing generative **`LLMJudge`** against discriminative **`JEVJudge`** across `golden_dataset.jsonl`, measuring Latency (ms), API Token Cost ($), Score Variance, and `InterJudgeAgreement` (Cohen's Kappa).
+### 3.1 Inference Modes & Model Provenance
+
+- **`LOCAL_ONPREM` (`Private local`):** Ollama running `hf.co/empero-ai/Qwen3.8-4B-Distill-GGUF:Q4_K_M` (`2.78 GB`, default) or `hf.co/empero-ai/Qwen3.8-9B-Distill-GGUF:Q4_K_M` (`5.78 GB`, high precision), selected via `LOCAL_LLM_MODEL`. Embeddings and reranking run in-process on ONNX via FastEmbed.
+- **`CLOUD_API` (`Fast cloud`):** Defaults to the DeepSeek API with rolling alias `deepseek-flash`, arranged for Prefix Context Caching. Provider, base URL, and model are configurable through `CLOUD_LLM_*`.
+
+> **Model Provenance Note:** Backend and evaluation code reference only the rolling alias `deepseek-flash`. As of Dec 2026, `deepseek-flash` resolves to **`DeepSeek-V4.1-Flash-1214`**. The historical `v3.1` 12-sample benchmark in `README.md` was recorded on `2026-12-09` when `deepseek-flash` resolved to `DeepSeek-V4.1-Flash-1017` and has not been re-run on `1214`.
 
 ---
 
 ## 4. User Stories
 
-### Knowledge Worker & End-User
-1. As an **Enterprise Knowledge Worker**, I want to select an isolated `Collection` before chatting, so that IT SOP queries never mix with HR compliance policies.
-2. As an **IT Infrastructure Engineer**, I want hybrid keyword + semantic search over SOPs, so that exact hardware codes (e.g., `ERR_NVME_0x04`, `RAID-10`) and conceptual troubleshooting steps both retrieve accurately.
-3. As a **Malaysian Compliance Officer**, I want to ask questions in English, Bahasa Melayu, or mixed BM-EN code-switching (e.g., *"Apa prosedur tuntutan OT kalau kerja public holiday?"*), so that I receive grounded answers in my matching language.
-4. As a **Knowledge Worker**, I want to see live **Agent Execution Stepper** progress while waiting for an answer, so that I understand whether the agent is routing, rewriting, retrieving, reranking, grading, or retrying.
-5. As a **Knowledge Worker**, I want tokens streamed in real time as they generate, so that responses feel immediate instead of blocking on a spinner.
-6. As a **Compliance Reviewer**, I want clickable `[doc_id:pX]` inline citations beside every factual claim, so that I can inspect the exact source `ParentChunk`, breadcrumb, and page number in one click.
-7. As a **Knowledge Worker**, I want the system to refuse politely (`GracefulRefusal`) when my question has no evidence in the selected `Collection`, so that I am never misled by fabricated answers.
-8. As a **User**, I want a **Stop Generating** button that immediately aborts the active SSE stream on both client and backend, so that I do not wait for unwanted generations.
+### Knowledge Worker & End User (`/chat`)
+1. Select an isolated `Collection` (or `All collections`) before chatting, isolating explicit `Collection A -> Collection B` switches into fresh sessions while preserving unsent drafts.
+2. Retrieve exact technical codes (`ERR_NVME_0x04`, `RAID-10`, `Seksyen 60D`) and conceptual answers through hybrid Dense + Sparse RRF retrieval.
+3. Ask questions in English, Bahasa Melayu, or mixed BM-EN code-switching and receive grounded answers in the matching language.
+4. See live agent progress and a collapsed one-line trace linking to `/studio?trace=<id>`.
+5. Stream tokens in real time and press **Stop** to abort both client fetch and backend generator.
+6. Click inline Verified Source pills to open the exact `ParentChunk`, `Breadcrumb`, page number, and reranker score in a desktop drawer or mobile bottom sheet.
+7. Receive a deterministic bilingual `GracefulRefusal` when no supporting evidence exists in scope.
+8. Compute exact sums, averages, minimums, maximums, counts, and group-by aggregations over `.xlsx`/`.csv` spreadsheets via SQLite rather than LLM arithmetic estimation.
+9. Switch cleanly between **Fast RAG** and **Agentic Tools** per question.
 
-### Document Ingestion & Workspace Management
-9. As a **Workspace Owner**, I want to upload `.pdf`, `.md`, and `.txt` files via drag-and-drop and immediately receive a `202 Accepted` tracking ID, so that large PDFs do not freeze the browser or cause HTTP timeouts.
-10. As a **Workspace Owner**, I want to track live document ingestion status (`PENDING` -> `INDEXING` -> `READY` or `FAILED`), so that I know precisely when a document is searchable.
-11. As a **Workspace Owner**, I want duplicate uploads of the exact same file within a `Collection` to be detected via SHA-256 hash, so that my vector index is never polluted with redundant chunks.
-12. As a **Portfolio Reviewer**, I want Collection A and Collection B pre-seeded (or seedable in one click), so that I can test bilingual and technical Agentic RAG immediately after `docker compose up`.
+### Workspace Owner & Public Demo Operator
+10. Upload `.pdf`, `.docx`, `.xlsx`, `.csv`, `.md`, `.txt`, `.png`, or `.jpg` files with immediate `202 Accepted` tracking and SHA-256 deduplication.
+11. Lock public demos into read-only KB mode (`PUBLIC_DEMO_READONLY_KB=true`) so anonymous visitors cannot upload, seed, delete, or dump raw chunks while authenticated Studio Admins retain full control.
+12. Isolate anonymous public visitors so Visitor B can never list, read, rename, delete, or inject messages into Visitor A's conversations.
+13. Protect `/studio` behind server-enforced HMAC-signed `STUDIO_DEV_PIN` authentication that fails closed when `PUBLIC_DEMO_MODE=true`.
+14. Prevent outbound SSRF on BYOK overrides via strict HTTPS, approved host allowlists, and private/metadata IP blocking.
 
-### Administrator & Sovereign AI Architect
-13. As a **Data-Sovereign Admin**, I want to switch `InferenceMode` between `LOCAL_ONPREM` and `CLOUD_API` in the UI and `.env`, so that sensitive workloads remain 100% air-gapped on Ollama while non-sensitive workloads leverage DeepSeek caching.
-14. As an **Edge Workstation Operator (16GB RAM)**, I want `LOCAL_ONPREM` inference to use lightweight FastEmbed (ONNX) and configurable quantized `Qwen3.8` models (`LOCAL_LLM_MODEL`), so that the stack runs smoothly without out-of-memory crashes.
-15. As a **FinOps / Cloud Admin**, I want `CLOUD_API` prompts structured with a static prefix before dynamic context, so that DeepSeek Context Caching maximizes cache-hit token discounts and reports `cache_hit_tokens` in telemetry.
-16. As a **Backend Engineer**, I want interactive OpenAPI/Swagger documentation at `/docs`, `/health`, and `/ready` probes, and structured JSON error envelopes, so that the API is observable and production-ready.
-
-### AI Evaluation Engineer (`eval/`)
-17. As an **AI Evaluation Engineer**, I want `eval/` decoupled from `backend/` internals via `RAGTargetAdapter`, so that I can benchmark `sovereign-agentic-rag` or any external HTTP RAG system without modifying evaluator code.
-18. As an **AI Evaluation Engineer**, I want a uniform `BaseJudgeEvaluator -> JudgeVerdict` interface comparing `LLMJudge` and `JEVJudge` on the same `golden_dataset.jsonl`, so that comparison metrics are apples-to-apples.
-19. As an **AI Evaluation Engineer**, I want `golden_dataset.jsonl` to include `unanswerable_refusal` trap queries alongside bilingual factual and multi-doc comparison queries, so that hallucination resistance is quantitatively tested.
-20. As an **AI Evaluation Engineer**, I want multi-run stability testing (`--runs 3`), latency (ms), API cost ($), and `InterJudgeAgreement` (Cohen's Kappa) exported to Markdown and JSON reports, so that I can prove whether fast `$0` discriminative verifiers can replace expensive generative LLM judges.
-
-### Learner / Reverse-Engineer
-21. As a **Full-Stack AI Engineer (Amirul)**, I want clean deep modules with concise "why" docstrings and an **"Under the Hood: Reverse-Engineering Guide"** in documentation, so that I master FastAPI DI, SSE, Qdrant RRF, LangGraph reducers, and Docker orchestration without black-box magic.
-22. As a **Hiring Manager / Technical Reviewer**, I want a clear engineering progression matrix in `README.md` (`v1 -> v2 -> v3`), so that I can trace how empirical evaluation drove every architectural upgrade.
+### Evaluation Engineer (`eval/`)
+15. Benchmark `sovereign-agentic-rag` or any HTTP RAG service through `RAGTargetAdapter` without importing `backend/` code.
+16. Compare generative (`LLMAsAJudge`) and discriminative (`DecisionModelAsJudge`, `LocalNLIVerifier`) judges under `BaseJudgeEvaluator -> JudgeVerdict`.
+17. Measure hallucination resistance via `unanswerable_refusal` trap queries and export latency, cost, variance ($\sigma$), and Cohen's Kappa ($\kappa$) reports.
 
 ---
 
-## 5. Locked Implementation Decisions & Edge-Case Mitigations
+## 5. Non-Functional Requirements & Verified Status
 
-### 5.1 Core Stack & Q1–Q3 Locked Choices
-- **Q1 (`Pilihan A`) — Ingestion:** `PyMuPDF4LLM` layout-aware extraction (`.pdf`, `.md`, `.txt`) -> Two-tier `ParentChunk` (`1200–1500` tokens in SQLite) / `ChildChunk` (`300–400` tokens, `50`-token overlap, prepended `Breadcrumb` in Qdrant) -> Async execution via FastAPI `BackgroundTasks` + `asyncio.to_thread` + polling `GET /api/v1/documents/{doc_id}/status`.
-- **Q2 (`Pilihan A`) — SSE Contract:** Typed discriminated SSE envelopes using standard `event:` + JSON `data:` lines for five event types: `node_status`, `token`, `citations`, `done`, and `error`.
-- **Q3 (`Pilihan A`) — Evaluation Harness:** Standalone `eval/` package querying `backend/` over HTTP via `RAGTargetAdapter`, grading via `BaseJudgeEvaluator -> JudgeVerdict` (`faithfulness`, `answer_relevancy`, `context_recall`, `PASS/FAIL`, latency, token cost), running against `eval/datasets/golden_dataset.jsonl`.
-
-### 5.2 Mandatory Production Edge-Case Mitigations (Bahagian 1)
-1. **16GB RAM OOM Prevention (`LOCAL_ONPREM`):** Run embeddings via FastEmbed (Rust/ONNX, `<500MB` RAM) instead of PyTorch `sentence-transformers` in `backend/`; default `LOCAL_LLM_MODEL` to `hf.co/empero-ai/Qwen3.8-4B-Distill-GGUF:Q4_K_M` (`2.783 GB`, Apache-2.0) with `hf.co/empero-ai/Qwen3.8-9B-Distill-GGUF:Q4_K_M` (`5.780 GB`) as a high-precision option, running on `ollama/ollama:latest` (Gated DeltaNet support) with `OLLAMA_KEEP_ALIVE=5m` and `OLLAMA_NUM_PARALLEL=1`; keep `JEVJudge` verifier weights isolated inside the standalone `eval/` CLI process.
-2. **Control-Node Latency & `<think>` Stripping:** Strip `<think>...</think>` spans in `LocalOnPremLLMAdapter` (required by `empero-ai/Qwen3.8-*-Distill-GGUF`) and enforce `temperature=0.0` + `/no_think` / JSON mode on `QueryRouter`, `QueryRewriter`, and `RelevanceGrader`. Stream clean post-`<think>` tokens on `GroundedGenerator` (`temperature=0.6, top_p=0.95, top_k=20`).
-3. **DeepSeek Prefix Context Caching (`CLOUD_API`):** Construct chat messages strictly static-to-dynamic: (1) Static System Prompt + Citation Rules + Few-Shot Examples ($\ge 1,024$ tokens), (2) Collection Metadata Header, (3) Append-only Conversation History, (4) Deterministically sorted `ParentChunk` blocks (`sorted by doc_id, page_number`) + Current Question.
-4. **Citation Format Drift & Phantom Citations (`CitationValidator`):** Label prompt sources as `<<<SOURCE [doc_id:pX]>>> ... <<<END_SOURCE>>>`, normalize bracket variants via regex, and strip any `[doc_id:pX]` absent from the retrieved `ParentChunk` set.
-5. **Idempotent Upload Deduplication:** Compute `sha256(file_bytes)` on upload; if `(collection_id, content_hash)` exists with `status="READY"`, return the existing `DocumentRecord` without re-indexing.
-6. **Bounded Retry Exhaustion -> `GracefulRefusal`:** After `retry_count == 2` with zero relevant parents, bypass speculative LLM generation and emit a deterministic bilingual refusal matching the query language with `citations: []`.
-7. **Zero-Friction Cold-Start Seeding:** Ship pre-curated documents for Collection A and Collection B in `data/seed_collections/` plus `seed_demo_collections.py` and `POST /api/v1/collections/seed`.
-8. **SSE Anti-Buffering & Disconnect Propagation:** Return `X-Accel-Buffering: no`, `Cache-Control: no-cache, no-transform`, and `Connection: keep-alive`; check `await request.is_disconnected()` inside the FastAPI generator wired to Next.js `AbortController`.
+| Requirement | Target | Status |
+| :--- | :--- | :--- |
+| Infrastructure hosting cost | `$0/mo` | Ready (Vercel Free + HF Spaces Free + Qdrant Cloud Free) |
+| Local memory footprint | Stable on 16 GB RAM CPU-only host | Verified (`Qwen3.8-4B-Distill` Q4_K_M + ONNX FastEmbed) |
+| Hosted LLM spend protection | Bounded per visitor IP | Verified (`10/hr, 25/day`, proxy-header safe, BYOK bypass) |
+| Public demo security controls | Studio auth, visitor isolation, read-only KB, SSRF block, 413 cap | Verified (`backend/tests/test_r2_security_hardening.py`) |
+| Responsive UI/UX | Zero horizontal overflow across phone, tablet, desktop | Verified across 14 Playwright viewports (`320px` to `1920px` + landscape + `200%` zoom) |
+| Automated test coverage | Green across backend, eval, and frontend | `147/147` passing (`92` backend, `25` eval, `30` frontend) |
 
 ---
 
-## 6. Testing & Verification Decisions
+## 6. Out of Scope & Deferred
 
-- **TDD Discipline:** Every production module is built test-first (`Red -> Verify Red -> Green -> Verify Green -> Refactor -> Commit`).
-- **Interface-Level Testing:** Tests exercise each module through its public `Interface` using real logic and lightweight in-memory `Adapter` fakes (e.g., `InMemoryVectorRepository`, `FakeLLMProvider`) for fast deterministic CI without requiring live Ollama or DeepSeek keys.
-- **Integration Verification:** Dedicated contract tests validate SSE event sequencing (`node_status -> token -> citations -> done`), SHA-256 upload idempotency, Qdrant RRF payload isolation (when Docker Qdrant is running), and `eval/` report generation.
-
----
-
-## 7. Out of Scope
-
-- Paid external vector databases (Pinecone, Weaviate Cloud) or proprietary closed APIs beyond the optional `CLOUD_API` DeepSeek adapter.
-- Public internet web search fallbacks (e.g., Tavily API) that compromise air-gapped data sovereignty.
-- Heavy GPU-bound vision OCR pipelines (e.g., `Docling` deep layout models) that violate the 16GB RAM local workstation budget.
-- Multi-user OAuth/RBAC identity servers (workspace isolation is enforced cleanly at the `collection_id` metadata layer).
+- Paid managed vector databases beyond optional Qdrant Cloud Free Forever or local Docker/embedded Qdrant.
+- External web-search fallbacks that would send tenant queries outside the workspace perimeter.
+- Default GPU vision OCR (`PaddleOCR-VL-1.6` remains an optional GPU seam in `DocumentParserRegistry`).
+- Enterprise OAuth2/OIDC SSO and multi-organization RBAC (public demos use signed anonymous visitor isolation + Studio Admin PIN auth).
+- Multi-replica horizontal scaling (PostgreSQL, Redis-backed rate limits, external worker queues).
+- Live paid benchmark execution of `DecisionModelAsJudge` on `golden_dataset_v32_multiformat.jsonl` (contract-verified via mocked HTTP transports; requires user API keys at runtime).

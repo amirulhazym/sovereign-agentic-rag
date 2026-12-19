@@ -1,130 +1,58 @@
-# Agentic RAG interface
+# Design System & UI Architecture: `Agentic RAG` (`v3.2`)
 
-The current workspace pairs white surfaces and warm gray navigation with orange primary actions. Inter handles controls and prose. Lora is reserved for the opening question. The illustrated horizon appears only before the first message. See [the frontend guide](../frontend/README.md) for routes and configuration.
-
-The composer keeps collection scope and retrieval strategy together. Inference remains independent. On phones, the sidebar opens on demand, retrieval controls occupy a second row, sources open from below and Studio presents its four tabs in two rows. Preserve English and Bahasa Melayu content, page citations, refusal recovery and the trace link when changing answer layouts.
-
-[Global styles](../frontend/src/app/globals.css) and the [Tailwind palette](../frontend/tailwind.config.ts) define the current theme. The original specification below documents earlier versions and retains historical pipeline examples.
+> **Locked Visual Identity:** Warm white canvas, soft warm-gray navigation surfaces, crisp `#f5611b` orange primary accents, local `Inter` + `Lora` typography, friendly orange mascot, and horizon illustration on empty welcome screens.
+> **Frontend Reference:** See [frontend/README.md](../frontend/README.md) for routes, environment variables, and verification commands.
 
 ---
 
-# Historical design system and UI architecture for `sovereign-agentic-rag`
+## 1. Visual Tokens & Typography
 
-> **Aesthetic Direction:** **Glass-Box Enterprise Precision** — inspired by sovereign on-premises AI consoles and modern developer workbenches. High contrast, zero clutter, explicit system observability, and bilingual (EN/BM) clarity.
+Defined in [frontend/src/app/globals.css](../frontend/src/app/globals.css) and [frontend/tailwind.config.ts](../frontend/tailwind.config.ts):
 
----
-
-## 1. Visual Identity & Design Tokens
-
-### 1.1 Color Palette (Dark-Slate Sovereign Default)
-| Token | Hex | Usage |
+| Role | Value / Token | Usage |
 | :--- | :--- | :--- |
-| `--bg-canvas` | `#090D16` | Primary application shell background |
-| `--bg-surface` | `#111827` | Sidebar, header bar, evidence inspector drawer |
-| `--bg-elevated` | `#1E293B` | Cards, active collection pill, chat assistant container |
-| `--border-subtle` | `#273244` | 1px crisp structural dividers between panes |
-| `--text-primary` | `#F8FAFC` | Primary headings, chat prose, active labels |
-| `--text-secondary` | `#94A3B8` | Subtitles, metadata breadcrumbs, timestamps |
-| `--accent-sovereign` | `#10B981` | `LOCAL_ONPREM` mode badge, `READY` doc status, verified node checkmarks |
-| `--accent-cloud` | `#6366F1` | `CLOUD_API` (DeepSeek) mode badge, cache-hit telemetry pill |
-| `--accent-warning` | `#F59E0B` | `INDEXING` progress, LangGraph loop retry badge (`Attempt 2/2`) |
-| `--accent-danger` | `#F43F5E` | `FAILED` ingestion status, SSE `error` banner, `GracefulRefusal` indicator |
-| `--citation-pill-bg` | `#0F292E` | Inline `[doc_id:pX]` clickable pill background (`border: #14B8A6`) |
-
-### 1.2 Typography
-- **UI & Prose (`--font-sans`):** `Inter` / `Geist Sans` — crisp legibility for multi-paragraph bilingual Malay & English policy answers.
-- **Telemetry, Citations & Code (`--font-mono`):** `JetBrains Mono` — used strictly for `[doc_id:pX]` citation badges, latency pills (`9ms RRF`), `cache_hit_tokens`, SHA-256 prefixes, and LangGraph node identifiers.
+| **Primary Accent** | `#f5611b` | New chat CTA, send button, active navigation highlight, sign-up/updates CTA, mascot |
+| **Canvas Surface** | Warm white (`#ffffff` / `#fcfbf9`) | Main chat canvas, active answer card, composer surface |
+| **Navigation Surface** | Soft warm gray (`#f8f6f3` / `#f5f2ed`) | Left sidebar rail, mobile slide-over drawer, hover pills |
+| **Primary Ink** | High-contrast charcoal (`#1c1917`) | Headings, prose, active controls |
+| **Secondary Ink** | Muted warm slate (`#57534e`) | Subtitles, timestamps, quota labels, breadcrumbs |
+| **Citation Pill** | Soft warm amber/orange tint | Inline clickable Verified Source chips (`HR Policy · p.1`) |
+| **UI & Prose Font** | `Inter` (bundled via `@fontsource/inter`) | Controls, messages, tables, Studio tabs |
+| **Display Heading Font** | `Lora` (bundled via `@fontsource/lora`) | Welcome prompt headline (`What can I help you find?`) |
+| **Monospace Font** | System mono stack | Code blocks, quota pill, trace IDs, Studio runtime parameters |
 
 ---
 
-## 2. 3-Pane Responsive Workspace Layout
+## 2. Locked Product Labels
 
-```text
-+---------------------------------------------------------------------------------------------------+
-| TOP HEADER BAR (56px)                                                                             |
-| [sovereign-agentic-rag]   Collection: [B: MY Policy v]   Mode: [(O) LOCAL_ONPREM | CLOUD_API]     |
-|                                                          Health: [Ready]  Telemetry: [Cache: 1.2k]|
-+-------------------------+-----------------------------------------------+-------------------------+
-| LEFT SIDEBAR (280px)    | CENTER CHAT CANVAS (Flex-1)                   | RIGHT INSPECTOR (360px) |
-|                         |                                               | (Collapsible Drawer)    |
-| COLLECTIONS             | [Agent Execution Stepper - Live Glass Box]    |                         |
-| * A: IT & Server SOPs   |  (✓) Route -> (✓) Rewrite -> (✓) Hybrid RRF   | EVIDENCE INSPECTOR      |
-| > B: MY Policy (Active) |  -> (✓) Rerank -> (⟳) Grade [Attempt 1/2]   |                         |
-| + New Collection        |                                               | Selected: [hr_pol:p12]  |
-|                         | ASSISTANT MESSAGE                             | File: MY_HR_Policy.pdf  |
-| DOCUMENTS (4 Ready)     | Pekerja layak menuntut bayaran 2x atau cuti   | Page: 12 | Score: 0.91  |
-| [Upload .pdf/.md/.txt]  | gantian [hr_pol:p12]...                       |                         |
-|  - MY_HR_Policy.pdf [✓] |                                               | Breadcrumb:             |
-|  - PDPA_Guide.pdf   [⟳] | [Citation Cards Strip]                        | MY_HR_Policy > OT Rules |
-|    (INDEXING 64%)       | [hr_pol:p12] [pdpa_my:p4]                     |                         |
-|                         |                                               | Parent Chunk Text:      |
-| [Seed Demo Collections] | [Ask in EN / BM / BM-EN...]  [Send / Stop ■]  | "Klausa 4.2: Kerja pada |
-|                         |                                               |  hari kelepasan am..."  |
-+-------------------------+-----------------------------------------------+-------------------------+
-```
+Every interactive surface preserves these exact user-facing labels:
 
-- **Mobile / Narrow Viewport (<1024px):** Left Sidebar collapses into a slide-over drawer; Right Evidence Inspector opens as a bottom/modal sheet when any citation pill is clicked.
+- **Product Name:** `Agentic RAG`
+- **Inference Mode Labels:** `Private local` (`LOCAL_ONPREM`) and `Fast cloud` (`CLOUD_API`), with transparent tooltips explaining that server-hosted modes run on the backend runtime unless session BYOK is configured.
+- **Retrieval Mode Labels:** `Fast RAG` (`fast`) and `Agentic Tools` (`agentic`).
 
 ---
 
-## 3. Core Component Specifications
+## 3. Dual-Surface Layout & Responsive Rules
 
-### 3.1 `InferenceModeSwitch` (Sovereignty Toggle)
-- Two-segment pill control in the Top Header Bar:
-  - **`LOCAL_ONPREM`** (Emerald shield icon): Displays active local stack subtitle (`Ollama Qwen3.8-4B-Distill + FastEmbed bge-m3`).
-  - **`CLOUD_API`** (Indigo cloud-bolt icon): Displays DeepSeek cache status (`DeepSeek Chat · Prefix Caching On`).
-- Switching modes sets the active request parameter sent to `POST /api/v1/chat/stream` without losing the current conversation or active `Collection`.
+### 3.1 `/chat` End-User Workspace
+- **Desktop (`>= 1024px`):** Collapsible left navigation rail (`New chat`, `Search chats`, `Knowledge base`, `Developer Studio`, `Recent chats`, `Provider settings`, `Help & docs`), centered chat canvas (`max-w` reading measure), top header bar (inference mode switcher, hosted quota pill, GitHub link, Sign up / updates CTA), and auto-hiding right **Verified Source** drawer that opens only when a user clicks a citation chip.
+- **Tablet & Mobile (`< 1024px`):** Left rail collapses behind a top-left menu button into a full-height slide-over dialog (`role="dialog"`, `aria-label="Navigation menu"`) containing a stacked **Provider and quota status** card (`display: block`, zero horizontal truncation). The composer wraps **Fast RAG / Agentic Tools** cleanly onto a second row below the upload paperclip and collection selector. Clicking a citation chip opens **Verified Source** as a bottom sheet.
+- **Wide Markdown Tables on Mobile:** Tables wrap inside `overflow-x-auto` containers with `whitespace-nowrap` column headers and `min-w-[110px] break-normal` cells so wide multi-column tables scroll horizontally inside the card without breaking words mid-letter or causing page-level horizontal overflow.
 
-### 3.2 `CollectionManager` & `DocumentUploader` (Left Sidebar)
-- **Collection Selector:** Lists collections with document count badges; switching collections resets the active chat thread cleanly so contexts never bleed across tenants.
-- **Drag-and-Drop Uploader:** Accepts `.pdf`, `.md`, `.txt`. Immediately on drop:
-  1. Shows optimistic row with `PENDING` status after receiving HTTP `202 Accepted`.
-  2. Polls `GET /api/v1/documents/{doc_id}/status` every `1500ms` while status is `PENDING` or `INDEXING`, updating badge color (`Amber` pulse -> `Emerald` `READY` or `Rose` `FAILED` with tooltip error message).
-  3. If backend returns `200 OK` (SHA-256 duplicate detected), shows non-intrusive toast: *"Document already indexed in this collection (deduplicated)."*
-- **Seed Demo Button:** Visible whenever `collections` is empty (or via utility menu) to invoke `POST /api/v1/collections/seed` for instant Collection A & B availability.
-
-### 3.3 `AgentExecutionStepper` (Center Canvas — Live LangGraph Observability)
-Driven directly by SSE `event: node_status`:
-- Displays the 6 pipeline stages horizontally (or compact vertical timeline on mobile):
-  `QueryRouter` $\rightarrow$ `QueryRewriter` $\rightarrow$ `HybridRetriever` $\rightarrow$ `CrossEncoderReranker` $\rightarrow$ `RelevanceGrader` $\rightarrow$ `GroundedGenerator`
-- **Node States:**
-  - `idle`: muted slate outline
-  - `started`: animated emerald/indigo ring
-  - `completed`: solid checkmark + mono latency badge (`9ms`, `145ms`) + expandable detail tooltip (`14 child hits -> 5 parents`)
-  - `retrying`: amber loop badge (`Retry 2/2`) displayed on `RelevanceGrader` $\rightarrow$ `QueryRewriter` when initial retrieval fails relevance check.
-  - `refused`: slate/rose badge when `retry_count == 2` terminates in `GracefulRefusal`.
-- Collapses cleanly to a single summary pill (*"Completed in 1.64s · 0 retries · 2 citations"*) once `event: done` arrives, expandable anytime for inspection.
-
-### 3.4 `StreamingMessageBubble` & `CitationPill`
-- Renders incremental Markdown (`event: token`) safely without layout jitter.
-- Regex matches canonical `[doc_id:pX]` tokens and converts them into interactive `<button>` pills styled with `--citation-pill-bg` matched against `event: citations`.
-- **Stop Generating (`AbortController`):** While streaming is active, the Send button transforms into a crimson **Stop (`■`)** button that aborts the `fetch()` stream immediately and marks the partial message `[Stopped by user]`.
-
-### 3.5 `EvidenceInspectorDrawer` (Right Pane)
-- Opens when clicking any `[doc_id:pX]` inline pill or bottom Citation Summary Card.
-- Displays:
-  - Document filename & `doc_id`
-  - Exact `page_number` & `Breadcrumb` hierarchy
-  - Reranker relevance score (`0.00–1.00`)
-  - Full hydrated `ParentChunk` text (preserving Markdown tables and statutory clauses).
+### 3.2 `/studio` Developer Console
+- **Server-Enforced PIN Gate:** Renders a clean centered lock card when `STUDIO_DEV_PIN` or `PUBLIC_DEMO_MODE` requires authentication; zero protected API calls execute before unlocking.
+- **Four-Tab Observability Layout:** `Playground` (retrieval/collection/language/file-type controls + live execution timeline + recent traces), `Knowledge base` (collection manager, multi-format uploader, document list, parent/child chunk inspector), `Evaluation` (benchmark summary cards + JSONL feedback export), and `Health` (5 service status tiles + formatted runtime parameter grid including readable `parser_engines` list + stale-snapshot error recovery).
 
 ---
 
-## 4. State Handling & Accessibility Rules
+## 4. Accessibility & Responsive Verification Status
 
-- **Empty State:** When a new session opens on Collection A or B, show 3 clickable **Starter Prompts** tailored to that collection (including a BM-EN code-switched prompt for Collection B, e.g., *"Apa prosedur tuntutan OT kalau kerja public holiday?"*).
-- **Graceful Refusal Card:** When `citations` is empty and refusal is triggered, display a subtle amber info callout below the answer: *"No matching evidence found after 2 retrieval attempts — answer intentionally withheld to prevent hallucination."*
-- **SSE Stream Error Banner:** On `event: error`, render an inline Rose alert showing `code` and `message` (e.g., `OLLAMA_UNAVAILABLE`) plus a **Retry** button without wiping the user's prompt.
-- **Keyboard Accessibility:** `Enter` submits query (`Shift+Enter` for newline), `Escape` closes the Right Evidence Inspector, and all interactive controls maintain visible focus rings (`focus-visible:ring-2`).
-
----
-
-## 5. Known UX Limitations & `v3.1` Dual-Surface Architecture Roadmap
-
-- **Current Limitations (`v3.0`):**
-  1. **Plain-Text Answer Rendering:** `ChatWorkspace.tsx` renders tokens with `whitespace-pre-wrap` without a Markdown/GFM parser, so `**bold**` syntax and SOP comparison tables appear unformatted.
-  2. **Hidden Session History & Shallow Developer Logs:** Past threads live inside a compact `<select>` dropdown (`180px`) without rename/delete/search, while `AgentExecutionStepper.tsx` overwrites earlier `Attempt 0` node events during retries and lacks detailed rewritten-query, reranker-score, and raw SSE telemetry logs.
-  3. **Persona Collision:** Exposing developer telemetry (`latency: 310557ms`, LangGraph node badges, `Seed Demo Collections`) directly inside the primary end-user chat pane crowds non-technical users while lacking full debugging depth for engineers.
-- **`v3.1` Modular RBAC Direction (`/chat` + `/studio`):** Keep a single Next.js App Router codebase sharing typed SSE/API contracts, separated by role-based access control enforced in FastAPI:
-  - **`/chat` (End-User Workspace):** Clean session history sidebar, rendered Markdown tables/lists, plain-language progress indicators, collapsible-on-demand source viewer, copy/regenerate/👍👎 feedback actions.
-  - **`/studio` (Developer & Admin Console):** Multi-attempt trace waterfall & token/SSE log inspector, KB & Chunk viewer (`DELETE` document/collection + filter controls), `eval/` benchmark viewer, and runtime configuration panel.
+- **Implemented Controls:**
+  - Upload Modal and Mobile Navigation Drawer expose `role="dialog"` and `aria-modal="true"`, close on `Escape`, trap dynamic `Tab` focus (re-querying focusable controls on every keystroke as content changes), apply `inert` to background main/sidebar regions, and restore focus to the triggering button on close.
+  - Bilingual (English / Bahasa Melayu) refusal boxes hide the Copy button and present explicit recovery actions (`Switch to Fast cloud`, `Try Agentic Tools`, or retry).
+  - Starter prompt chips adapt to workspace state: empty-KB setup guidance when zero collections exist, collection-specific prompts for seeded demos, and safe generic starters for custom collections.
+- **Playwright Verification (`14` Viewports):** Verified in Chromium Playwright mobile/desktop emulation across `320x640`, `360x800`, `375x812`, `390x844`, `412x915`, `430x932`, `844x390` (landscape), `768x1024`, `820x1180`, `1024x768`, `1280x720`, `1366x768`, `1440x900`, `1920x1080`, and `200%` text scaling with `0px` page horizontal overflow and zero clipped interactive controls.
+- **Documented Remaining Limitations:**
+  - Physical iOS Safari and Android Chrome virtual-keyboard viewport behavior has not yet been tested on handheld hardware.
+  - Optional cosmetic contrast/animation enhancements (`O1` to `O4`) remain intentionally deferred to preserve the approved visual baseline.
