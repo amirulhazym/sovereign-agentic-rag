@@ -4,7 +4,15 @@ from typing import Annotated
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Response, UploadFile, status
 
-from app.core.dependencies import get_ingestion_service, get_sqlite_repo, get_vector_repo
+from app.core.config import Settings
+from app.core.dependencies import (
+    get_ingestion_service,
+    get_settings,
+    get_sqlite_repo,
+    get_vector_repo,
+    require_kb_write_auth,
+)
+from app.core.exceptions import PayloadTooLargeError
 from app.repositories.qdrant_repo import VectorRepository
 from app.repositories.sqlite_repo import SQLiteRepository
 from app.schemas.workspace import (
@@ -23,6 +31,7 @@ router = APIRouter(prefix="/api/v1", tags=["documents"])
     "/collections/{collection_id}/documents",
     response_model=UploadDispatchResult,
     status_code=status.HTTP_202_ACCEPTED,
+    dependencies=[Depends(require_kb_write_auth)],
     summary="Upload document for async background ingestion",
 )
 async def upload_document(
@@ -31,9 +40,12 @@ async def upload_document(
     response: Response,
     file: Annotated[UploadFile, File(...)],
     ingestion_service: Annotated[DocumentIngestionService, Depends(get_ingestion_service)],
+    settings: Annotated[Settings, Depends(get_settings)],
 ) -> UploadDispatchResult:
-    """Validate & SHA-256 deduplicate upload, dispatching CPU parsing via BackgroundTasks."""
-    file_bytes = await file.read()
+    """Validate size & SHA-256 deduplicate upload, dispatching CPU parsing via BackgroundTasks."""
+    file_bytes = await file.read(settings.max_upload_bytes + 1)
+    if len(file_bytes) > settings.max_upload_bytes:
+        raise PayloadTooLargeError(settings.max_upload_bytes)
     filename = file.filename or "uploaded_document.txt"
     result = await ingestion_service.prepare_upload(
         collection_id=collection_id,
@@ -57,6 +69,7 @@ async def upload_document(
 @router.delete(
     "/collections/{collection_id}/documents/{doc_id}",
     response_model=DeleteResourceResponse,
+    dependencies=[Depends(require_kb_write_auth)],
     summary="Delete document from both Qdrant vector index and SQLite storage",
 )
 async def delete_document(
@@ -87,6 +100,7 @@ async def get_document_status(
 @router.get(
     "/documents/{doc_id}/chunks",
     response_model=DocumentChunksResponse,
+    dependencies=[Depends(require_kb_write_auth)],
     summary="Inspect persisted ParentChunks and derived ChildChunk + Breadcrumb splits",
 )
 async def get_document_chunks(

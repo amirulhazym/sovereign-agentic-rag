@@ -135,6 +135,7 @@ class ChatSessionORM(Base):
     collection_id: Mapped[str] = mapped_column(
         String(64), ForeignKey("collections.id", ondelete="CASCADE"), index=True, nullable=False
     )
+    visitor_id: Mapped[str] = mapped_column(String(64), default="", index=True, nullable=False)
     title: Mapped[str] = mapped_column(String(255), default="New Workspace Chat", nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utc_now)
 
@@ -166,6 +167,7 @@ class ExecutionTraceORM(Base):
     message_id: Mapped[str] = mapped_column(String(128), index=True, nullable=False)
     session_id: Mapped[str] = mapped_column(String(128), index=True, nullable=False)
     collection_id: Mapped[str] = mapped_column(String(64), index=True, nullable=False)
+    visitor_id: Mapped[str] = mapped_column(String(64), default="", index=True, nullable=False)
     question: Mapped[str] = mapped_column(Text, nullable=False)
     inference_mode: Mapped[str] = mapped_column(String(24), nullable=False)
     attempts_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
@@ -243,10 +245,25 @@ class SQLiteRepository:
                     "ALTER TABLE execution_traces ADD COLUMN fallback_applied "
                     "BOOLEAN NOT NULL DEFAULT 0",
                 ),
+                (
+                    "visitor_id",
+                    "ALTER TABLE execution_traces ADD COLUMN visitor_id "
+                    "VARCHAR(64) NOT NULL DEFAULT ''",
+                ),
             ]
             for col_name, ddl in migrations:
                 if col_name not in existing_cols:
                     await conn.execute(text(ddl))
+
+            sess_rows = (await conn.execute(text("PRAGMA table_info(chat_sessions)"))).all()
+            sess_cols = {str(r[1]) for r in sess_rows}
+            if "visitor_id" not in sess_cols:
+                await conn.execute(
+                    text(
+                        "ALTER TABLE chat_sessions ADD COLUMN visitor_id "
+                        "VARCHAR(64) NOT NULL DEFAULT ''"
+                    )
+                )
 
     async def ping(self) -> bool:
         """Verify SQLite database responsiveness for /ready probes."""
@@ -513,16 +530,32 @@ class SQLiteRepository:
         matched.sort(key=lambda r: (r.doc_id, r.page_number, r.parent_id))
         return matched
 
-    async def get_chat_session(self, session_id: str) -> ChatSessionRead | None:
-        """Fetch an existing chat session by ID without creating or mutating it."""
+    async def get_chat_session(
+        self, session_id: str, *, visitor_id: str | None = None
+    ) -> ChatSessionRead | None:
+        """Fetch an existing chat session by ID, enforcing visitor ownership when provided."""
         async with self._session_factory() as session:
             row = await session.get(ChatSessionORM, session_id)
         if row is None:
             return None
+        if visitor_id is not None and row.visitor_id != visitor_id:
+            return None
         return ChatSessionRead.model_validate(row)
 
+    async def get_chat_session_owner(self, session_id: str) -> tuple[ChatSessionRead, str] | None:
+        """Return `(session_read, visitor_id)` for ownership verification before reusing an ID."""
+        async with self._session_factory() as session:
+            row = await session.get(ChatSessionORM, session_id)
+        if row is None:
+            return None
+        return ChatSessionRead.model_validate(row), row.visitor_id
+
     async def ensure_chat_session(
-        self, session_id: str, collection_id: str, title: str = "New Workspace Chat"
+        self,
+        session_id: str,
+        collection_id: str,
+        title: str = "New Workspace Chat",
+        visitor_id: str = "",
     ) -> ChatSessionRead:
         await self.get_collection(collection_id)
         async with self._session_factory() as session:
@@ -531,6 +564,7 @@ class SQLiteRepository:
                 row = ChatSessionORM(
                     session_id=session_id,
                     collection_id=collection_id,
+                    visitor_id=visitor_id,
                     title=title,
                 )
                 session.add(row)
@@ -569,18 +603,29 @@ class SQLiteRepository:
             await session.refresh(row)
         return self._to_chat_message_read(row)
 
-    async def list_collection_sessions(self, collection_id: str) -> list[ChatSessionRead]:
+    async def list_collection_sessions(
+        self, collection_id: str, *, visitor_id: str | None = None
+    ) -> list[ChatSessionRead]:
         await self.get_collection(collection_id)
+        if visitor_id == "":
+            return []
         async with self._session_factory() as session:
-            stmt = (
-                select(ChatSessionORM)
-                .where(ChatSessionORM.collection_id == collection_id)
-                .order_by(ChatSessionORM.created_at.desc())
-            )
+            stmt = select(ChatSessionORM).where(ChatSessionORM.collection_id == collection_id)
+            if visitor_id is not None:
+                stmt = stmt.where(ChatSessionORM.visitor_id == visitor_id)
+            stmt = stmt.order_by(ChatSessionORM.created_at.desc())
             rows = (await session.execute(stmt)).scalars().all()
         return [ChatSessionRead.model_validate(row) for row in rows]
 
-    async def list_session_messages(self, session_id: str) -> list[ChatMessageRead]:
+    async def list_session_messages(
+        self, session_id: str, *, visitor_id: str | None = None
+    ) -> list[ChatMessageRead]:
+        if visitor_id is not None:
+            if not visitor_id:
+                raise SessionNotFoundError(session_id)
+            owned = await self.get_chat_session(session_id, visitor_id=visitor_id)
+            if owned is None:
+                raise SessionNotFoundError(session_id)
         async with self._session_factory() as session:
             stmt = (
                 select(ChatMessageORM)
@@ -613,38 +658,47 @@ class SQLiteRepository:
             rows = (await session.execute(stmt)).scalars().all()
         return [ParentChunkRecord.model_validate(row) for row in rows]
 
-    async def list_all_sessions(self, limit: int = 100) -> list[ChatSessionRead]:
-        """Return recent chat sessions across all collections ordered newest-first."""
+    async def list_all_sessions(
+        self, limit: int = 100, *, visitor_id: str | None = None
+    ) -> list[ChatSessionRead]:
+        """Return recent chat sessions ordered newest-first, scoped by visitor_id when set."""
+        if visitor_id == "":
+            return []
         async with self._session_factory() as session:
-            stmt = (
-                select(ChatSessionORM)
-                .order_by(ChatSessionORM.created_at.desc())
-                .limit(limit)
-            )
+            stmt = select(ChatSessionORM)
+            if visitor_id is not None:
+                stmt = stmt.where(ChatSessionORM.visitor_id == visitor_id)
+            stmt = stmt.order_by(ChatSessionORM.created_at.desc()).limit(limit)
             rows = (await session.execute(stmt)).scalars().all()
         return [ChatSessionRead.model_validate(row) for row in rows]
 
-    async def get_session(self, session_id: str) -> ChatSessionRead:
+    async def get_session(
+        self, session_id: str, *, visitor_id: str | None = None
+    ) -> ChatSessionRead:
         async with self._session_factory() as session:
             row = await session.get(ChatSessionORM, session_id)
-            if row is None:
+            if row is None or (visitor_id is not None and row.visitor_id != visitor_id):
                 raise SessionNotFoundError(session_id)
         return ChatSessionRead.model_validate(row)
 
-    async def rename_session(self, session_id: str, title: str) -> ChatSessionRead:
+    async def rename_session(
+        self, session_id: str, title: str, *, visitor_id: str | None = None
+    ) -> ChatSessionRead:
         async with self._session_factory() as session:
             row = await session.get(ChatSessionORM, session_id)
-            if row is None:
+            if row is None or (visitor_id is not None and row.visitor_id != visitor_id):
                 raise SessionNotFoundError(session_id)
             row.title = title.strip()
             await session.commit()
             await session.refresh(row)
         return ChatSessionRead.model_validate(row)
 
-    async def delete_session(self, session_id: str) -> None:
+    async def delete_session(
+        self, session_id: str, *, visitor_id: str | None = None
+    ) -> None:
         async with self._session_factory() as session:
             row = await session.get(ChatSessionORM, session_id)
-            if row is None:
+            if row is None or (visitor_id is not None and row.visitor_id != visitor_id):
                 raise SessionNotFoundError(session_id)
             await session.delete(row)
             await session.commit()
@@ -672,6 +726,7 @@ class SQLiteRepository:
         intent_route: str = "single_collection",
         searched_collections: list[str] | None = None,
         fallback_applied: bool = False,
+        visitor_id: str = "",
     ) -> ExecutionTraceRead:
         resolved_id = trace_id or f"trace_{uuid4().hex[:12]}"
         row = ExecutionTraceORM(
@@ -679,6 +734,7 @@ class SQLiteRepository:
             message_id=message_id,
             session_id=session_id,
             collection_id=collection_id,
+            visitor_id=visitor_id,
             question=question,
             inference_mode=inference_mode,
             attempts_json=json.dumps(attempts),
@@ -730,11 +786,16 @@ class SQLiteRepository:
         message_id: str,
         rating: str,
         comment: str = "",
+        visitor_id: str | None = None,
     ) -> MessageFeedbackRead:
         async with self._session_factory() as session:
             msg = await session.get(ChatMessageORM, message_id)
             if msg is None:
                 raise MessageNotFoundError(message_id)
+            if visitor_id is not None:
+                sess_row = await session.get(ChatSessionORM, msg.session_id)
+                if sess_row is None or not visitor_id or sess_row.visitor_id != visitor_id:
+                    raise MessageNotFoundError(message_id)
 
             stmt = select(MessageFeedbackORM).where(MessageFeedbackORM.message_id == message_id)
             existing = (await session.execute(stmt)).scalar_one_or_none()

@@ -4,6 +4,7 @@ from fastapi import Request
 
 from app.core.config import Settings
 from app.core.rate_limiter import InMemoryIPRateLimiter
+from app.core.security import SecurityManager
 from app.providers.base import LLMProvider
 from app.providers.embeddings import EmbeddingProvider, RerankerProvider
 from app.providers.registry import LLMProviderRegistry
@@ -73,3 +74,18 @@ def get_chat_service(request: Request) -> ChatService:
 def get_parser_registry(request: Request) -> DocumentParserRegistry:
     """Return DocumentParserRegistry from app.state."""
     return request.app.state.parser_registry
+
+
+def get_security_manager(request: Request) -> SecurityManager:
+    """Return SecurityManager from app.state."""
+    return request.app.state.security_manager
+
+
+def require_studio_auth(request: Request) -> None:
+    """Enforce server-side Studio authorization when PIN or public demo mode is active."""
+    request.app.state.security_manager.require_studio_auth(request)
+
+
+def require_kb_write_auth(request: Request) -> None:
+    """Enforce read-only public demo KB protections unless authenticated as Studio Admin."""
+    request.app.state.security_manager.require_kb_write_auth(request)

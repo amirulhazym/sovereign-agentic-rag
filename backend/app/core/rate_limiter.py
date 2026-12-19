@@ -30,16 +30,23 @@ class RateLimitQuotaStatus(BaseModel):
     retry_after_seconds: int = 0
 
 
-def extract_client_ip(request: Request) -> str:
-    """Resolve client IP honoring reverse-proxy forwarding headers cleanly."""
-    forwarded = request.headers.get("X-Forwarded-For", "").strip()
-    if forwarded:
-        first_hop = forwarded.split(",")[0].strip()
-        if first_hop:
-            return first_hop
-    real_ip = request.headers.get("X-Real-IP", "").strip()
-    if real_ip:
-        return real_ip
+def extract_client_ip(
+    request: Request,
+    *,
+    trust_proxy_headers: bool = False,
+    trusted_proxy_hops: int = 1,
+) -> str:
+    """Resolve client IP without trusting spoofable forwarding headers unless explicitly enabled."""
+    if trust_proxy_headers:
+        forwarded = request.headers.get("X-Forwarded-For", "").strip()
+        if forwarded:
+            hops = [h.strip() for h in forwarded.split(",") if h.strip()]
+            if hops:
+                idx = max(len(hops) - max(int(trusted_proxy_hops), 1), 0)
+                return hops[idx]
+        real_ip = request.headers.get("X-Real-IP", "").strip()
+        if real_ip:
+            return real_ip
     if request.client and request.client.host:
         return request.client.host
     return "unknown"

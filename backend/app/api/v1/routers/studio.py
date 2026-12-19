@@ -4,17 +4,20 @@ import json
 from pathlib import Path
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request, Response
 from pydantic import BaseModel, ConfigDict
 
 from app.core.config import Settings
 from app.core.dependencies import (
     get_llm_providers,
     get_parser_registry,
+    get_security_manager,
     get_settings,
     get_sqlite_repo,
     get_vector_repo,
+    require_studio_auth,
 )
+from app.core.security import SecurityManager
 from app.providers.base import LLMProvider
 from app.repositories.qdrant_repo import VectorRepository
 from app.repositories.sqlite_repo import SQLiteRepository
@@ -54,6 +57,7 @@ class StudioPinVerifyResponse(BaseModel):
     model_config = ConfigDict(frozen=True)
     pin_required: bool
     authorized: bool
+    auth_token: str | None = None
 
 
 def _resolve_eval_reports_dir(configured: str) -> Path:
@@ -67,6 +71,7 @@ def _resolve_eval_reports_dir(configured: str) -> Path:
 @router.get(
     "/traces",
     response_model=list[ExecutionTraceRead],
+    dependencies=[Depends(require_studio_auth)],
     summary="List rich multi-attempt execution traces for /studio",
 )
 async def list_studio_traces(
@@ -81,6 +86,7 @@ async def list_studio_traces(
 @router.get(
     "/traces/{trace_id}",
     response_model=ExecutionTraceRead,
+    dependencies=[Depends(require_studio_auth)],
     summary="Fetch a single execution trace by ID for /studio?trace=<id> deep-linking",
 )
 async def get_studio_trace(
@@ -94,6 +100,7 @@ async def get_studio_trace(
 @router.get(
     "/feedback",
     response_model=list[FeedbackExportItem],
+    dependencies=[Depends(require_studio_auth)],
     summary="List thumbs up/down feedback turns ready for golden_dataset.jsonl export",
 )
 async def list_studio_feedback(
@@ -107,6 +114,7 @@ async def list_studio_feedback(
 @router.get(
     "/eval/reports",
     response_model=StudioEvalReportsResponse,
+    dependencies=[Depends(require_studio_auth)],
     summary="Serve latest JSON benchmark reports from eval/reports/*.json",
 )
 async def list_eval_reports(
@@ -138,6 +146,7 @@ async def list_eval_reports(
 @router.get(
     "/health",
     response_model=StudioHealthResponse,
+    dependencies=[Depends(require_studio_auth)],
     summary="Detailed Runtime Health diagnostics for /studio",
 )
 async def get_studio_health(
@@ -208,16 +217,25 @@ async def get_studio_health(
 @router.post(
     "/verify-pin",
     response_model=StudioPinVerifyResponse,
-    summary="Optional lightweight Studio Dev PIN check (no heavy JWT)",
+    summary="Verify Studio Admin PIN and issue a signed short-lived session token & cookie",
 )
 async def verify_studio_pin(
     payload: StudioPinVerifyRequest,
-    settings: Annotated[Settings, Depends(get_settings)],
+    request: Request,
+    response: Response,
+    security: Annotated[SecurityManager, Depends(get_security_manager)],
 ) -> StudioPinVerifyResponse:
-    expected = settings.studio_dev_pin.strip()
-    if not expected:
+    pin_required = security.is_studio_auth_required()
+    if not pin_required:
         return StudioPinVerifyResponse(pin_required=False, authorized=True)
-    return StudioPinVerifyResponse(
-        pin_required=True,
-        authorized=(payload.pin.strip() == expected),
-    )
+
+    # Allow resuming an existing valid Studio cookie or Bearer token when pin is omitted
+    if not payload.pin.strip() and security.is_studio_request_authorized(request):
+        return StudioPinVerifyResponse(pin_required=True, authorized=True)
+
+    if security.verify_pin(payload.pin):
+        token = security.issue_studio_token()
+        security.set_studio_cookie(response, token)
+        return StudioPinVerifyResponse(pin_required=True, authorized=True, auth_token=token)
+
+    return StudioPinVerifyResponse(pin_required=True, authorized=False)

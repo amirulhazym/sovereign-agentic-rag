@@ -195,7 +195,25 @@ def test_auto_routing_retrieved_fallback_and_full_studio_crud_endpoints(tmp_path
         session_id = done_payload["session_id"]
         message_id = done_payload["message_id"]
 
-        # 2. Studio traces persisted with attempt waterfall
+        # 2. Studio routes require PIN authentication before accessing traces/feedback/eval/health
+        assert client.get("/api/v1/studio/traces").status_code == 401
+        assert client.get("/api/v1/studio/feedback").status_code == 401
+        assert client.get("/api/v1/studio/eval/reports").status_code == 401
+        assert client.get("/api/v1/studio/health").status_code == 401
+
+        pin_bad = client.post("/api/v1/studio/verify-pin", json={"pin": "0000"})
+        assert pin_bad.status_code == 200
+        assert pin_bad.json()["pin_required"] is True
+        assert pin_bad.json()["authorized"] is False
+        assert pin_bad.json().get("auth_token") is None
+
+        pin_ok = client.post("/api/v1/studio/verify-pin", json={"pin": "4242"})
+        assert pin_ok.status_code == 200
+        assert pin_ok.json()["pin_required"] is True
+        assert pin_ok.json()["authorized"] is True
+        assert pin_ok.json().get("auth_token")
+
+        # Studio traces persisted with attempt waterfall (now authenticated via HttpOnly cookie)
         traces_res = client.get("/api/v1/studio/traces")
         assert traces_res.status_code == 200
         traces = traces_res.json()
@@ -250,7 +268,7 @@ def test_auto_routing_retrieved_fallback_and_full_studio_crud_endpoints(tmp_path
         assert len(vector_repo._items) < vectors_before
         assert client.get(f"/api/v1/documents/{target_doc_id}/status").status_code == 404
 
-        # 6. Eval reports, Studio health, and optional PIN check
+        # 6. Eval reports and Studio health (authenticated)
         eval_res = client.get("/api/v1/studio/eval/reports")
         assert eval_res.status_code == 200
         assert len(eval_res.json()["reports"]) == 1
@@ -260,11 +278,6 @@ def test_auto_routing_retrieved_fallback_and_full_studio_crud_endpoints(tmp_path
         assert health_res.status_code == 200
         assert health_res.json()["app_version"] == "3.2.0"
         assert health_res.json()["runtime"]["studio_pin_enabled"] is True
-
-        pin_bad = client.post("/api/v1/studio/verify-pin", json={"pin": "0000"})
-        assert pin_bad.json() == {"pin_required": True, "authorized": False}
-        pin_ok = client.post("/api/v1/studio/verify-pin", json={"pin": "4242"})
-        assert pin_ok.json() == {"pin_required": True, "authorized": True}
 
 
 def test_citation_item_preserves_full_parent_content_beyond_snippet_limit() -> None:

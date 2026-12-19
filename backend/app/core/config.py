@@ -73,8 +73,26 @@ class Settings(BaseSettings):
     seed_collections_dir: str = ""
     eval_reports_dir: str = ""
 
-    # Studio optional lightweight Dev PIN (empty = 1-click access)
+    # Studio optional Dev PIN (empty = 1-click in local dev; required in public demo)
     studio_dev_pin: str = ""
+    studio_session_secret: str = ""
+    studio_token_ttl_seconds: int = 28800
+
+    # Public portfolio demonstration security controls (disabled by default for local dev)
+    public_demo_mode: bool = False
+    public_demo_readonly_kb: bool = True
+    trust_proxy_headers: bool = False
+    trusted_proxy_hops: int = 1
+    max_upload_bytes: int = 15 * 1024 * 1024
+    byok_allowed_hosts: list[str] = [
+        "api.deepseek.com",
+        "api.openai.com",
+        "openrouter.ai",
+        "api.anthropic.com",
+        "generativelanguage.googleapis.com",
+        "api.groq.com",
+        "api.together.xyz",
+    ]
 
     # Bounded agent loop invariant
     max_retries: int = 2

@@ -19,6 +19,7 @@ from app.api.v1.routers.studio import router as studio_router
 from app.core.config import Settings
 from app.core.exceptions import register_exception_handlers
 from app.core.rate_limiter import InMemoryIPRateLimiter
+from app.core.security import SecurityManager
 from app.providers.anthropic_adapter import AnthropicLLMAdapter
 from app.providers.base import LLMProvider
 from app.providers.cloud_deepseek import CloudDeepSeekLLMAdapter
@@ -175,6 +176,7 @@ def create_app(
             }
 
         llm_registry = LLMProviderRegistry(default_providers=resolved_llms)
+        security_manager = SecurityManager(resolved_settings)
         rate_limiter = InMemoryIPRateLimiter(
             hourly_limit=resolved_settings.rate_limit_queries_per_hour,
             daily_limit=resolved_settings.rate_limit_queries_per_day,
@@ -187,6 +189,7 @@ def create_app(
         app.state.reranker_provider = resolved_reranker
         app.state.llm_providers = resolved_llms
         app.state.llm_registry = llm_registry
+        app.state.security_manager = security_manager
         app.state.rate_limiter = rate_limiter
 
         parser_registry = DocumentParserRegistry()
@@ -211,6 +214,7 @@ def create_app(
             reranker_provider=resolved_reranker,
             llm_providers=resolved_llms,
             llm_registry=llm_registry,
+            security_manager=security_manager,
             default_inference_mode=resolved_settings.default_inference_mode,
             max_retries=resolved_settings.max_retries,
             reranker_tau_high=resolved_settings.reranker_tau_high,
@@ -243,6 +247,14 @@ def create_app(
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
+        expose_headers=[
+            "X-Visitor-Token",
+            "X-RateLimit-Limit-Hour",
+            "X-RateLimit-Remaining-Hour",
+            "X-RateLimit-Limit-Day",
+            "X-RateLimit-Remaining-Day",
+            "X-RateLimit-BYOK",
+        ],
     )
 
     @app.middleware("http")

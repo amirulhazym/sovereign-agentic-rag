@@ -5,8 +5,16 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import StreamingResponse
 
-from app.core.dependencies import get_chat_service, get_rate_limiter, get_sqlite_repo
+from app.core.config import Settings
+from app.core.dependencies import (
+    get_chat_service,
+    get_rate_limiter,
+    get_security_manager,
+    get_settings,
+    get_sqlite_repo,
+)
 from app.core.rate_limiter import InMemoryIPRateLimiter, extract_client_ip
+from app.core.security import VISITOR_HEADER_NAME, SecurityManager
 from app.providers.registry import BYOKProviderOverride
 from app.repositories.sqlite_repo import SQLiteRepository
 from app.schemas.chat import ChatStreamRequest
@@ -32,8 +40,10 @@ async def stream_chat(
     request: Request,
     chat_service: Annotated[ChatService, Depends(get_chat_service)],
     rate_limiter: Annotated[InMemoryIPRateLimiter, Depends(get_rate_limiter)],
+    security: Annotated[SecurityManager, Depends(get_security_manager)],
+    settings: Annotated[Settings, Depends(get_settings)],
 ) -> StreamingResponse:
-    """Enforce global hosted rate limit (or BYOK bypass), validate workspace, and stream SSE."""
+    """Enforce global hosted rate limit (or BYOK bypass), visitor isolation, and stream SSE."""
     byok_key = request.headers.get("X-LLM-API-Key", "").strip()
     byok_provider = request.headers.get("X-LLM-Provider", "").strip()
     byok_base_url = request.headers.get("X-LLM-Base-URL", "").strip()
@@ -50,16 +60,36 @@ async def stream_chat(
         else None
     )
 
-    client_ip = extract_client_ip(request)
+    client_ip = extract_client_ip(
+        request,
+        trust_proxy_headers=settings.trust_proxy_headers,
+        trusted_proxy_hops=settings.trusted_proxy_hops,
+    )
     quota = rate_limiter.consume(client_ip, has_byok_key=bool(byok_key))
+
+    visitor_id, minted_visitor_token = security.resolve_visitor(request, mint_if_missing=True)
 
     collection, session_id, chat_history, mode, prior_ctx = (
         await chat_service.prepare_stream_with_context(
             payload,
             byok_override=byok_override,
+            visitor_id=visitor_id,
         )
     )
-    return StreamingResponse(
+    response_headers = {
+        "Cache-Control": "no-cache, no-transform",
+        "X-Accel-Buffering": "no",
+        "Connection": "keep-alive",
+        "X-RateLimit-Limit-Hour": str(quota.hourly_limit),
+        "X-RateLimit-Remaining-Hour": str(quota.hourly_remaining),
+        "X-RateLimit-Limit-Day": str(quota.daily_limit),
+        "X-RateLimit-Remaining-Day": str(quota.daily_remaining),
+        "X-RateLimit-BYOK": "true" if quota.bypassed_byok else "false",
+    }
+    if minted_visitor_token:
+        response_headers[VISITOR_HEADER_NAME] = minted_visitor_token
+
+    stream_response = StreamingResponse(
         chat_service.stream_events(
             request=payload,
             collection=collection,
@@ -68,20 +98,15 @@ async def stream_chat(
             mode=mode,
             prior_ctx=prior_ctx,
             byok_override=byok_override,
+            visitor_id=visitor_id,
             is_disconnected=request.is_disconnected,
         ),
         media_type="text/event-stream",
-        headers={
-            "Cache-Control": "no-cache, no-transform",
-            "X-Accel-Buffering": "no",
-            "Connection": "keep-alive",
-            "X-RateLimit-Limit-Hour": str(quota.hourly_limit),
-            "X-RateLimit-Remaining-Hour": str(quota.hourly_remaining),
-            "X-RateLimit-Limit-Day": str(quota.daily_limit),
-            "X-RateLimit-Remaining-Day": str(quota.daily_remaining),
-            "X-RateLimit-BYOK": "true" if quota.bypassed_byok else "false",
-        },
+        headers=response_headers,
     )
+    if minted_visitor_token:
+        security.set_visitor_cookie(stream_response, minted_visitor_token)
+    return stream_response
 
 
 @router.get(
@@ -90,11 +115,14 @@ async def stream_chat(
     summary="List recent chat sessions across all collections",
 )
 async def list_all_sessions(
+    request: Request,
     sqlite_repo: Annotated[SQLiteRepository, Depends(get_sqlite_repo)],
+    security: Annotated[SecurityManager, Depends(get_security_manager)],
     limit: Annotated[int, Query(ge=1, le=200)] = 100,
 ) -> list[ChatSessionRead]:
-    """Return recent conversation threads across every collection for the /chat sidebar."""
-    return await sqlite_repo.list_all_sessions(limit=limit)
+    """Return recent conversation threads scoped to the active visitor in public demo mode."""
+    visitor_id, _ = security.resolve_visitor(request, mint_if_missing=False)
+    return await sqlite_repo.list_all_sessions(limit=limit, visitor_id=visitor_id)
 
 
 @router.get(
@@ -104,10 +132,13 @@ async def list_all_sessions(
 )
 async def list_collection_sessions(
     collection_id: str,
+    request: Request,
     sqlite_repo: Annotated[SQLiteRepository, Depends(get_sqlite_repo)],
+    security: Annotated[SecurityManager, Depends(get_security_manager)],
 ) -> list[ChatSessionRead]:
-    """Return all conversation threads belonging to `collection_id`."""
-    return await sqlite_repo.list_collection_sessions(collection_id)
+    """Return all conversation threads belonging to `collection_id` for the active visitor."""
+    visitor_id, _ = security.resolve_visitor(request, mint_if_missing=False)
+    return await sqlite_repo.list_collection_sessions(collection_id, visitor_id=visitor_id)
 
 
 @router.patch(
@@ -118,10 +149,13 @@ async def list_collection_sessions(
 async def rename_session(
     session_id: str,
     payload: SessionRenameRequest,
+    request: Request,
     sqlite_repo: Annotated[SQLiteRepository, Depends(get_sqlite_repo)],
+    security: Annotated[SecurityManager, Depends(get_security_manager)],
 ) -> ChatSessionRead:
-    """Update the display title of a persisted conversation session."""
-    return await sqlite_repo.rename_session(session_id, payload.title)
+    """Update the display title of a persisted conversation session owned by the caller."""
+    visitor_id, _ = security.resolve_visitor(request, mint_if_missing=False)
+    return await sqlite_repo.rename_session(session_id, payload.title, visitor_id=visitor_id)
 
 
 @router.delete(
@@ -131,10 +165,13 @@ async def rename_session(
 )
 async def delete_session(
     session_id: str,
+    request: Request,
     sqlite_repo: Annotated[SQLiteRepository, Depends(get_sqlite_repo)],
+    security: Annotated[SecurityManager, Depends(get_security_manager)],
 ) -> DeleteResourceResponse:
-    """Cascade-delete a chat session and its persisted turns."""
-    await sqlite_repo.delete_session(session_id)
+    """Cascade-delete a chat session owned by the caller."""
+    visitor_id, _ = security.resolve_visitor(request, mint_if_missing=False)
+    await sqlite_repo.delete_session(session_id, visitor_id=visitor_id)
     return DeleteResourceResponse(deleted=True, resource_id=session_id)
 
 
@@ -145,10 +182,13 @@ async def delete_session(
 )
 async def list_session_messages(
     session_id: str,
+    request: Request,
     sqlite_repo: Annotated[SQLiteRepository, Depends(get_sqlite_repo)],
+    security: Annotated[SecurityManager, Depends(get_security_manager)],
 ) -> list[ChatMessageRead]:
-    """Return chronological chat turns including citations and cache telemetry."""
-    return await sqlite_repo.list_session_messages(session_id)
+    """Return chronological chat turns owned by the caller."""
+    visitor_id, _ = security.resolve_visitor(request, mint_if_missing=False)
+    return await sqlite_repo.list_session_messages(session_id, visitor_id=visitor_id)
 
 
 @router.post(
@@ -159,11 +199,15 @@ async def list_session_messages(
 async def submit_message_feedback(
     message_id: str,
     payload: MessageFeedbackCreate,
+    request: Request,
     sqlite_repo: Annotated[SQLiteRepository, Depends(get_sqlite_repo)],
+    security: Annotated[SecurityManager, Depends(get_security_manager)],
 ) -> MessageFeedbackRead:
-    """Store or update user 👍/👎 feedback for eval calibration and golden-dataset export."""
+    """Store or update user thumbs feedback for a message owned by the caller."""
+    visitor_id, _ = security.resolve_visitor(request, mint_if_missing=False)
     return await sqlite_repo.upsert_message_feedback(
         message_id=message_id,
         rating=payload.rating,
         comment=payload.comment,
+        visitor_id=visitor_id,
     )

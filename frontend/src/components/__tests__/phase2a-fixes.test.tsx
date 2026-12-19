@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { ChatApp } from "@/components/ChatApp";
 import { StudioApp } from "@/components/StudioApp";
 import { Suggestions } from "@/components/Welcome";
+import { setStudioAuthToken, setVisitorToken } from "@/lib/api-client";
 import {
   getProviderModeConflict,
   resolveInitialInferenceMode,
@@ -16,6 +17,9 @@ afterEach(() => {
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
   window.localStorage.clear();
+  window.sessionStorage.clear();
+  setStudioAuthToken(null);
+  setVisitorToken(null);
 });
 
 const DEMO_COLLECTIONS: CollectionRead[] = [
@@ -188,7 +192,7 @@ describe("Phase 2A Functional Fixes (F2, F3, U1, U2, U3, U4, R1)", () => {
     );
 
     render(<StudioApp />);
-    await user.click(screen.getByRole("tab", { name: /Runtime Health/i }));
+    await user.click(await screen.findByRole("tab", { name: /Runtime Health/i }));
 
     // 1. Initial failure renders visible error & Retry button (never blank!)
     expect(await screen.findByText(/Runtime health unavailable/i)).toBeInTheDocument();
@@ -500,5 +504,142 @@ describe("Phase 2A Functional Fixes (F2, F3, U1, U2, U3, U4, R1)", () => {
     expect(within(statusCard).getByText(/BYOK: ollama/i)).toBeInTheDocument();
     expect(within(statusCard).getByText(/8\/10 hr/i)).toBeInTheDocument();
     expect(statusCard.textContent).not.toMatch(/Quota bypassed/i);
+  });
+
+  it("R2 Studio auth gate: defers all protected /studio/* calls until PIN verification succeeds and attaches Bearer token", async () => {
+    const user = userEvent.setup();
+    const requestedUrls: string[] = [];
+    let authHeaderSeenOnTraces = "";
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        requestedUrls.push(url);
+        if (url.endsWith("/api/v1/studio/verify-pin")) {
+          const parsed = JSON.parse(String(init?.body || "{}")) as { pin: string };
+          if (parsed.pin === "9876") {
+            return Response.json({
+              pin_required: true,
+              authorized: true,
+              auth_token: "signed.studio.token",
+            });
+          }
+          return Response.json({ pin_required: true, authorized: false, auth_token: null });
+        }
+        if (url.includes("/api/v1/studio/traces")) {
+          const headers = new Headers(init?.headers);
+          authHeaderSeenOnTraces = headers.get("Authorization") ?? "";
+          return Response.json([]);
+        }
+        if (url.endsWith("/api/v1/studio/health")) {
+          return Response.json(HEALTH_OK);
+        }
+        if (url.endsWith("/api/v1/studio/eval/reports")) {
+          return Response.json({ reports_dir: "/tmp", reports: [] });
+        }
+        if (url.includes("/api/v1/studio/feedback")) {
+          return Response.json([]);
+        }
+        if (url.endsWith("/api/v1/collections")) {
+          return Response.json(DEMO_COLLECTIONS);
+        }
+        return Response.json([]);
+      }),
+    );
+
+    render(<StudioApp />);
+    const pinField = await screen.findByPlaceholderText(/Enter Studio PIN/i);
+    expect(pinField).toBeInTheDocument();
+
+    // Before unlocking, ZERO protected /studio/* data endpoints may be called
+    const protectedBefore = requestedUrls.filter(
+      (u) =>
+        u.includes("/api/v1/studio/traces") ||
+        u.includes("/api/v1/studio/health") ||
+        u.includes("/api/v1/studio/eval/reports") ||
+        u.includes("/api/v1/studio/feedback"),
+    );
+    expect(protectedBefore).toHaveLength(0);
+
+    // Unlock with valid PIN -> loads protected routes with Bearer token
+    await user.type(pinField, "9876");
+    await user.click(screen.getByRole("button", { name: /Unlock Studio/i }));
+
+    await waitFor(() => {
+      expect(authHeaderSeenOnTraces).toBe("Bearer signed.studio.token");
+    });
+  });
+
+  it("U2 extended transition: Collection A -> All documents (auto) -> Collection B -> explicit Collection A maintains strict scope isolation", async () => {
+    const user = userEvent.setup();
+    const streamPayloads: Array<{ collection_id: string; session_id: string | null }> = [];
+    let callIdx = 0;
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.endsWith("/api/v1/collections")) {
+          return Response.json(DEMO_COLLECTIONS);
+        }
+        if (url.endsWith("/api/v1/chat/stream")) {
+          const body = JSON.parse(String(init?.body || "{}")) as {
+            collection_id: string;
+            session_id?: string | null;
+          };
+          streamPayloads.push({
+            collection_id: body.collection_id,
+            session_id: body.session_id ?? null,
+          });
+          callIdx += 1;
+          const sid = body.session_id || `sess_step_${callIdx}`;
+          return makeSseResponse(sid, `Answer ${callIdx}`, body.collection_id);
+        }
+        return Response.json([]);
+      }),
+    );
+
+    render(<ChatApp />);
+    const scopeSelect = (await screen.findByRole("combobox", {
+      name: "Knowledge Scope",
+    })) as HTMLSelectElement;
+    await waitFor(() => {
+      expect(screen.getByRole("option", { name: /HR & Enterprise Policies/i })).toBeInTheDocument();
+    });
+
+    // 1. Explicit Collection A
+    await user.selectOptions(scopeSelect, "malaysian_enterprise_policy");
+    const input = screen.getByPlaceholderText(/Ask a question or type \//i);
+    await user.type(input, "Question A1{Enter}");
+    await screen.findByText("Answer 1");
+    expect(streamPayloads[0]).toEqual({
+      collection_id: "malaysian_enterprise_policy",
+      session_id: null,
+    });
+
+    // 2. Switch to All documents (auto) -> starts clean auto scope without cross-contaminating A
+    await user.selectOptions(scopeSelect, "auto");
+    await user.type(input, "Question Auto{Enter}");
+    await screen.findByText("Answer 2");
+    expect(streamPayloads[1].collection_id).toBe("auto");
+
+    // 3. Switch to Collection B -> MUST NOT carry previous session_id
+    await user.selectOptions(scopeSelect, "it_infra_sops");
+    await user.type(input, "Question B1{Enter}");
+    await screen.findByText("Answer 3");
+    expect(streamPayloads[2]).toEqual({
+      collection_id: "it_infra_sops",
+      session_id: null,
+    });
+
+    // 4. Switch explicitly back to Collection A -> MUST start fresh or isolated from B
+    await user.selectOptions(scopeSelect, "malaysian_enterprise_policy");
+    await user.type(input, "Question A2{Enter}");
+    await screen.findByText("Answer 4");
+    expect(streamPayloads[3]).toEqual({
+      collection_id: "malaysian_enterprise_policy",
+      session_id: null,
+    });
   });
 });

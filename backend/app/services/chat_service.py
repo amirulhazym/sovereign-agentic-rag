@@ -22,8 +22,10 @@ from app.agents.nodes import (
 from app.core.exceptions import (
     AppError,
     CollectionNotFoundError,
+    ForbiddenOperationError,
     ProviderUnavailableError,
 )
+from app.core.security import SecurityManager, redact_sensitive_text
 from app.providers.base import ChatMessage, LLMProvider
 from app.providers.embeddings import EmbeddingProvider, RerankerProvider, ScoredParent
 from app.providers.registry import (
@@ -155,6 +157,7 @@ class ChatService:
         reranker_provider: RerankerProvider,
         llm_providers: dict[str, LLMProvider],
         llm_registry: LLMProviderRegistry | None = None,
+        security_manager: SecurityManager | None = None,
         default_inference_mode: Literal["LOCAL_ONPREM", "CLOUD_API"] = "LOCAL_ONPREM",
         max_retries: int = 2,
         reranker_tau_high: float = 0.65,
@@ -166,6 +169,7 @@ class ChatService:
         self._reranker = reranker_provider
         self._llm_providers = llm_providers
         self._llm_registry = llm_registry or LLMProviderRegistry(default_providers=llm_providers)
+        self._security = security_manager
         self._default_mode = default_inference_mode
         self._max_retries = max_retries
         self._tau_high = reranker_tau_high
@@ -277,6 +281,7 @@ class ChatService:
         request: ChatStreamRequest,
         *,
         byok_override: BYOKProviderOverride | None = None,
+        visitor_id: str | None = None,
     ) -> tuple[
         CollectionRead,
         str,
@@ -302,9 +307,14 @@ class ChatService:
             request.inference_mode or self._default_mode
         )
         if byok_override is not None:
-            # Validate custom BYOK provider config AND mode compatibility before opening SSE
+            # Validate BYOK config, outbound SSRF policy, and mode compatibility
             override_cfg = self._llm_registry.resolve_override_config(byok_override)
             validate_byok_mode_compatibility(override_cfg, mode)
+            if self._security is not None:
+                self._security.validate_outbound_provider_url(
+                    override_cfg.base_url,
+                    provider_type=override_cfg.provider_type,
+                )
         elif mode not in self._llm_providers:
             raise ProviderUnavailableError(
                 "PROVIDER_NOT_CONFIGURED",
@@ -313,21 +323,36 @@ class ChatService:
 
         requested_session_id = request.session_id
         explicit_scope = request.collection_id not in {"auto", "all"}
-        if requested_session_id and explicit_scope:
-            existing_session = await self._sqlite.get_chat_session(requested_session_id)
-            if existing_session is not None and existing_session.collection_id != collection.id:
-                # Isolate explicit Collection A -> Collection B switches into a fresh session
-                requested_session_id = None
+        if requested_session_id:
+            if visitor_id is not None:
+                existing_owner = await self._sqlite.get_chat_session_owner(requested_session_id)
+                if existing_owner is not None and existing_owner != visitor_id:
+                    raise ForbiddenOperationError(
+                        "You do not have access to this conversation session.",
+                        code="SESSION_ACCESS_DENIED",
+                    )
+            if explicit_scope:
+                existing_session = await self._sqlite.get_chat_session(
+                    requested_session_id,
+                    visitor_id=visitor_id,
+                )
+                if existing_session is not None and existing_session.collection_id != collection.id:
+                    # Isolate explicit Collection A -> Collection B switches into a fresh session
+                    requested_session_id = None
 
         session_id = requested_session_id or f"sess_{uuid4().hex[:12]}"
         await self._sqlite.ensure_chat_session(
             session_id=session_id,
             collection_id=collection.id,
             title=request.question[:60],
+            visitor_id=visitor_id or "",
         )
 
         # Load prior turns BEFORE inserting the current user question to avoid duplicate tail
-        prior_records = await self._sqlite.list_session_messages(session_id)
+        prior_records = await self._sqlite.list_session_messages(
+            session_id,
+            visitor_id=visitor_id,
+        )
         prior_ctx = await self._build_prior_turn_context(prior_records, collection.id)
 
         raw_history = [
@@ -363,6 +388,7 @@ class ChatService:
         mode: Literal["LOCAL_ONPREM", "CLOUD_API"],
         prior_ctx: PriorTurnContext | None = None,
         byok_override: BYOKProviderOverride | None = None,
+        visitor_id: str | None = None,
         is_disconnected: Callable[[], Awaitable[bool]] | None = None,
     ) -> AsyncIterator[str]:
         """Execute AgenticRAGWorkflow, persist rich execution traces, and yield typed SSE frames."""
@@ -387,7 +413,10 @@ class ChatService:
         agent_trace: list[dict[str, Any]] = []
         was_auto_routed = request.collection_id in {"auto", "all"}
         if prior_ctx is None:
-            persisted_records = await self._sqlite.list_session_messages(session_id)
+            persisted_records = await self._sqlite.list_session_messages(
+                session_id,
+                visitor_id=visitor_id,
+            )
             if (
                 persisted_records
                 and persisted_records[-1].role == "user"
@@ -546,6 +575,7 @@ class ChatService:
                         intent_route=event.intent_route,
                         searched_collections=searched_cols,
                         fallback_applied=event.fallback_applied,
+                        visitor_id=visitor_id or "",
                     )
                     yield format_sse(
                         "done",
@@ -578,7 +608,7 @@ class ChatService:
                 "error",
                 ErrorEventPayload(
                     code=exc.code,
-                    message=exc.message,
+                    message=redact_sensitive_text(exc.message),
                     recoverable=True,
                 ),
             )

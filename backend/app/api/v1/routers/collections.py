@@ -4,7 +4,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, status
 
-from app.core.dependencies import get_seeder_service, get_sqlite_repo
+from app.core.dependencies import get_seeder_service, get_sqlite_repo, require_kb_write_auth
 from app.repositories.sqlite_repo import SQLiteRepository
 from app.schemas.workspace import CollectionCreate, CollectionRead, DocumentRead
 from app.services.seeder import SeederService, SeedReport
@@ -24,6 +24,7 @@ async def list_collections(
     "",
     response_model=CollectionRead,
     status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(require_kb_write_auth)],
     summary="Create a new isolated collection",
 )
 async def create_collection(
@@ -38,6 +39,7 @@ async def create_collection(
     "/seed",
     response_model=SeedReport,
     status_code=status.HTTP_202_ACCEPTED,
+    dependencies=[Depends(require_kb_write_auth)],
     summary="Idempotently seed pre-curated Collection A & Collection B demos",
 )
 async def seed_collections(

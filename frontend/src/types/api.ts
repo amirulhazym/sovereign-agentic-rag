@@ -356,6 +356,7 @@ export interface StudioHealthResponse {
 export interface StudioPinVerifyResponse {
   pin_required: boolean;
   authorized: boolean;
+  auth_token?: string | null;
 }
 
 export interface ReadinessResponse {

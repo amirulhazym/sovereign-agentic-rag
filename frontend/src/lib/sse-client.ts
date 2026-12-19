@@ -1,4 +1,6 @@
 import {
+  buildAuthHeaders,
+  captureSecurityHeaders,
   DEFAULT_API_BASE_URL,
   parseErrorResponse,
 } from "@/lib/api-client";
@@ -75,14 +77,17 @@ export async function streamChatEvents({
 
   const response = await fetchFn(`${baseUrl.replace(/\/$/, "")}/api/v1/chat/stream`, {
     method: "POST",
+    credentials: "include",
     headers: {
       "Content-Type": "application/json",
       Accept: "text/event-stream",
+      ...buildAuthHeaders(),
       ...(extraHeaders ?? {}),
     },
     body: JSON.stringify(payload),
     signal,
   });
+  captureSecurityHeaders(response);
 
   if (!response.ok) {
     throw await parseErrorResponse(response);

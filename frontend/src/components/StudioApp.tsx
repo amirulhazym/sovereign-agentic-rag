@@ -264,9 +264,10 @@ export function StudioApp() {
   );
   const userSelectedModeRef = useRef<boolean>(false);
 
-  // Optional lightweight PIN gate (instant access when STUDIO_DEV_PIN is empty)
-  const [pinRequired, setPinRequired] = useState(false);
-  const [pinAuthorized, setPinAuthorized] = useState(true);
+  // Server-enforced Studio PIN gate (default locked until verifyStudioPin confirms status)
+  const [pinRequired, setPinRequired] = useState(true);
+  const [pinAuthorized, setPinAuthorized] = useState(false);
+  const [checkingPin, setCheckingPin] = useState(true);
   const [pinInput, setPinInput] = useState("");
   const [pinError, setPinError] = useState<string | null>(null);
 
@@ -370,14 +371,14 @@ export function StudioApp() {
     }
   }, []);
 
-  const loadBootstrap = useCallback(async () => {
+  const loadProtectedStudioData = useCallback(async () => {
     const deepLinkTraceId =
       typeof window !== "undefined"
         ? new URLSearchParams(window.location.search).get("trace")
         : null;
 
-    const [pinRes, colsRes, tracesRes, reportsRes, fbRes, healthRes] = await Promise.allSettled([
-      verifyStudioPin(""),
+    setLoadingHealth(true);
+    const [colsRes, tracesRes, reportsRes, fbRes, healthRes] = await Promise.allSettled([
       fetchCollections(),
       fetchStudioTraces(undefined, 30),
       fetchStudioEvalReports(),
@@ -385,10 +386,6 @@ export function StudioApp() {
       fetchStudioHealth(),
     ]);
 
-    if (pinRes.status === "fulfilled") {
-      setPinRequired(pinRes.value.pin_required);
-      setPinAuthorized(pinRes.value.authorized);
-    }
     if (colsRes.status === "fulfilled") {
       setCollections(colsRes.value);
       if (colsRes.value.length > 0) {
@@ -438,6 +435,30 @@ export function StudioApp() {
     }
     setLoadingHealth(false);
   }, []);
+
+  const loadBootstrap = useCallback(async () => {
+    setCheckingPin(true);
+    try {
+      const pinRes = await verifyStudioPin("");
+      setPinRequired(pinRes.pin_required);
+      setPinAuthorized(pinRes.authorized);
+      setCheckingPin(false);
+      if (!pinRes.authorized) {
+        setLoadingHealth(false);
+        return;
+      }
+      await loadProtectedStudioData();
+    } catch {
+      // Fail closed if PIN probe fails when backend is unreachable
+      setPinRequired(true);
+      setPinAuthorized(false);
+      setCheckingPin(false);
+      setLoadingHealth(false);
+      setPinError(
+        "Unable to reach the Studio PIN service right now. Check the API connection and retry.",
+      );
+    }
+  }, [loadProtectedStudioData]);
 
   useEffect(() => {
     if (new URLSearchParams(window.location.search).get("tab") === "kb") setActiveTab("kb");
@@ -498,6 +519,7 @@ export function StudioApp() {
 
   // Live cross-tab sync: BroadcastChannel + storage fallback + focus refresh + 3s visible polling
   useEffect(() => {
+    if (!pinAuthorized) return;
     const unsubscribe = subscribeSyncEvents((ev) => {
       if (ev.source === "studio") return;
       if (ev.type === "MODE_CHANGED") {
@@ -541,10 +563,10 @@ export function StudioApp() {
       window.removeEventListener("focus", handleFocus);
       window.removeEventListener("popstate", handlePopState);
     };
-  }, [liveSyncEnabled, refreshKbDocs, syncTracesNow]);
+  }, [liveSyncEnabled, pinAuthorized, refreshKbDocs, syncTracesNow]);
 
   useEffect(() => {
-    if (!liveSyncEnabled) return;
+    if (!liveSyncEnabled || !pinAuthorized) return;
     const timer = window.setInterval(() => {
       if (typeof document !== "undefined" && document.visibilityState !== "visible") {
         return;
@@ -558,7 +580,7 @@ export function StudioApp() {
         .catch(() => {});
     }, 3000);
     return () => window.clearInterval(timer);
-  }, [liveSyncEnabled, syncTracesNow]);
+  }, [liveSyncEnabled, pinAuthorized, syncTracesNow]);
 
   const handlePinSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -567,6 +589,7 @@ export function StudioApp() {
       const res = await verifyStudioPin(pinInput);
       if (res.authorized) {
         setPinAuthorized(true);
+        await loadProtectedStudioData();
       } else {
         setPinError("Invalid Studio Dev PIN. Check your PIN and try again.");
       }
@@ -780,6 +803,19 @@ export function StudioApp() {
       setLoadingHealth(false);
     }
   };
+
+  if (checkingPin) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-canvas p-4 text-textPrimary">
+        <div className="w-full max-w-sm rounded-2xl border border-borderSubtle bg-surface p-6 text-center shadow-2xl">
+          <div className="mx-auto mb-3 inline-flex h-10 w-10 items-center justify-center rounded-xl bg-cloud/15 text-cloud">
+            <Lock className="h-5 w-5" />
+          </div>
+          <p className="text-sm font-medium text-textPrimary">Verifying Studio session...</p>
+        </div>
+      </div>
+    );
+  }
 
   if (pinRequired && !pinAuthorized) {
     return (

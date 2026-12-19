@@ -6,12 +6,18 @@ from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, ConfigDict
 
 from app.core.config import Settings
-from app.core.dependencies import get_llm_registry, get_rate_limiter, get_settings
+from app.core.dependencies import (
+    get_llm_registry,
+    get_rate_limiter,
+    get_security_manager,
+    get_settings,
+)
 from app.core.rate_limiter import (
     InMemoryIPRateLimiter,
     RateLimitQuotaStatus,
     extract_client_ip,
 )
+from app.core.security import SecurityManager
 from app.providers.registry import BYOKProviderOverride, LLMProviderRegistry, ProviderPreset
 
 router = APIRouter(prefix="/api/v1/providers", tags=["providers"])
@@ -81,9 +87,14 @@ async def list_provider_presets(
 async def get_provider_quota(
     request: Request,
     rate_limiter: Annotated[InMemoryIPRateLimiter, Depends(get_rate_limiter)],
+    settings: Annotated[Settings, Depends(get_settings)],
 ) -> RateLimitQuotaStatus:
     """Return current IP hosted query quota without consuming a slot."""
-    client_ip = extract_client_ip(request)
+    client_ip = extract_client_ip(
+        request,
+        trust_proxy_headers=settings.trust_proxy_headers,
+        trusted_proxy_hops=settings.trusted_proxy_hops,
+    )
     has_byok = bool(request.headers.get("X-LLM-API-Key", "").strip())
     return rate_limiter.inspect(client_ip, has_byok_key=has_byok)
 
@@ -97,8 +108,17 @@ async def test_byok_provider(
     payload: ProviderTestRequest,
     request: Request,
     registry: Annotated[LLMProviderRegistry, Depends(get_llm_registry)],
+    rate_limiter: Annotated[InMemoryIPRateLimiter, Depends(get_rate_limiter)],
+    security: Annotated[SecurityManager, Depends(get_security_manager)],
+    settings: Annotated[Settings, Depends(get_settings)],
 ) -> ProviderTestResponse:
-    """Validate and ping a custom provider using X-LLM-API-Key without persisting credentials."""
+    """Validate outbound policy, rate-limit probes, and ping a custom provider."""
+    client_ip = extract_client_ip(
+        request,
+        trust_proxy_headers=settings.trust_proxy_headers,
+        trusted_proxy_hops=settings.trusted_proxy_hops,
+    )
+    rate_limiter.consume(client_ip, has_byok_key=False)
     api_key = request.headers.get("X-LLM-API-Key", "").strip()
     config = registry.resolve_override_config(
         BYOKProviderOverride(
@@ -108,6 +128,7 @@ async def test_byok_provider(
             model=payload.model,
         )
     )
+    security.validate_outbound_provider_url(config.base_url)
     adapter, temp_client = registry.build_ephemeral_adapter(config)
     try:
         reachable = await adapter.ping()

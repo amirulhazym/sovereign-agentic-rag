@@ -93,6 +93,45 @@ class TraceNotFoundError(AppError):
         )
 
 
+class AuthenticationRequiredError(AppError):
+    """Raised when a protected Studio or admin endpoint is accessed without valid credentials."""
+
+    def __init__(self, message: str = "Authentication required.") -> None:
+        super().__init__(
+            code="STUDIO_AUTH_REQUIRED",
+            message=message,
+            status_code=status.HTTP_401_UNAUTHORIZED,
+        )
+
+
+class ForbiddenOperationError(AppError):
+    """Raised when an operation or outbound destination is blocked by public demo policy."""
+
+    def __init__(
+        self,
+        message: str = "Operation forbidden.",
+        *,
+        code: str = "FORBIDDEN_OPERATION",
+    ) -> None:
+        super().__init__(
+            code=code,
+            message=message,
+            status_code=status.HTTP_403_FORBIDDEN,
+        )
+
+
+class PayloadTooLargeError(AppError):
+    """Raised when an uploaded file exceeds configured maximum byte size."""
+
+    def __init__(self, max_bytes: int) -> None:
+        max_mb = max_bytes / (1024 * 1024)
+        super().__init__(
+            code="PAYLOAD_TOO_LARGE",
+            message=f"Uploaded file exceeds the maximum allowed size ({max_mb:.1f} MB).",
+            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+        )
+
+
 class UnsupportedDocumentTypeError(AppError):
     """Raised when an uploaded file extension is outside supported enterprise formats."""
 
@@ -193,11 +232,13 @@ def _envelope_response(
     message: str,
     detail: Any | None = None,
 ) -> JSONResponse:
+    from app.core.security import redact_sensitive_text
+
     request_id = _get_request_id(request)
     payload = ErrorEnvelope(
         error=ErrorDetail(
             code=code,
-            message=message,
+            message=redact_sensitive_text(message),
             detail=detail,
             request_id=request_id,
         )

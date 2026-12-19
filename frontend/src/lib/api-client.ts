@@ -25,6 +25,77 @@ import type {
 export const DEFAULT_API_BASE_URL =
   process.env.NEXT_PUBLIC_API_URL?.replace(/\/$/, "") || "http://localhost:8000";
 
+const VISITOR_TOKEN_STORAGE_KEY = "sovereign_rag_visitor_token";
+
+let studioAuthTokenMemory: string | null = null;
+let visitorTokenMemory: string | null = null;
+
+export function setStudioAuthToken(token: string | null): void {
+  studioAuthTokenMemory = token?.trim() || null;
+}
+
+export function getStudioAuthToken(): string | null {
+  return studioAuthTokenMemory;
+}
+
+export function setVisitorToken(token: string | null): void {
+  const cleaned = token?.trim() || null;
+  visitorTokenMemory = cleaned;
+  if (typeof window !== "undefined") {
+    try {
+      if (cleaned) {
+        window.sessionStorage.setItem(VISITOR_TOKEN_STORAGE_KEY, cleaned);
+      } else {
+        window.sessionStorage.removeItem(VISITOR_TOKEN_STORAGE_KEY);
+      }
+    } catch {
+      // Ignore storage failures in sandboxed browsers
+    }
+  }
+}
+
+export function getVisitorToken(): string | null {
+  if (visitorTokenMemory) {
+    return visitorTokenMemory;
+  }
+  if (typeof window !== "undefined") {
+    try {
+      const stored = window.sessionStorage.getItem(VISITOR_TOKEN_STORAGE_KEY);
+      if (stored) {
+        visitorTokenMemory = stored;
+        return stored;
+      }
+    } catch {
+      // Ignore storage failures
+    }
+  }
+  return null;
+}
+
+export function buildAuthHeaders(): Record<string, string> {
+  const headers: Record<string, string> = {};
+  const studioToken = getStudioAuthToken();
+  if (studioToken) {
+    headers.Authorization = `Bearer ${studioToken}`;
+  }
+  const visitorToken = getVisitorToken();
+  if (visitorToken) {
+    headers["X-Visitor-Token"] = visitorToken;
+  }
+  return headers;
+}
+
+export function captureSecurityHeaders(response: Response): void {
+  try {
+    const minted = response.headers?.get?.("X-Visitor-Token");
+    if (minted && minted.trim()) {
+      setVisitorToken(minted.trim());
+    }
+  } catch {
+    // Ignore mock responses without headers.get
+  }
+}
+
 export class ApiClientError extends Error {
   readonly status: number;
   readonly code: string;
@@ -68,7 +139,19 @@ async function requestJson<T>(
   baseUrl: string = DEFAULT_API_BASE_URL,
   fetchFn: typeof fetch = fetch,
 ): Promise<T> {
-  const response = await fetchFn(`${baseUrl.replace(/\/$/, "")}${path}`, init);
+  const mergedHeaders = new Headers(init.headers);
+  const authHeaders = buildAuthHeaders();
+  for (const [k, v] of Object.entries(authHeaders)) {
+    if (!mergedHeaders.has(k)) {
+      mergedHeaders.set(k, v);
+    }
+  }
+  const response = await fetchFn(`${baseUrl.replace(/\/$/, "")}${path}`, {
+    ...init,
+    credentials: init.credentials ?? "include",
+    headers: mergedHeaders,
+  });
+  captureSecurityHeaders(response);
   if (!response.ok) {
     throw await parseErrorResponse(response);
   }
@@ -330,12 +413,12 @@ export function fetchStudioHealth(
   return requestJson<StudioHealthResponse>("/api/v1/studio/health", {}, baseUrl, fetchFn);
 }
 
-export function verifyStudioPin(
+export async function verifyStudioPin(
   pin: string,
   baseUrl?: string,
   fetchFn?: typeof fetch,
 ): Promise<StudioPinVerifyResponse> {
-  return requestJson<StudioPinVerifyResponse>(
+  const res = await requestJson<StudioPinVerifyResponse>(
     "/api/v1/studio/verify-pin",
     {
       method: "POST",
@@ -345,6 +428,12 @@ export function verifyStudioPin(
     baseUrl,
     fetchFn,
   );
+  if (res.authorized && res.auth_token) {
+    setStudioAuthToken(res.auth_token);
+  } else if (!res.authorized) {
+    setStudioAuthToken(null);
+  }
+  return res;
 }
 
 export function buildByokHeaders(
