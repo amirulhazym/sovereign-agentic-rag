@@ -10,8 +10,10 @@ from pydantic import BaseModel
 from app.core.exceptions import ProviderError
 from app.providers.base import (
     ChatMessage,
+    ProviderProbeResult,
     StreamChunk,
     ToolCallChunk,
+    classify_probe_response,
     estimate_llm_cost_usd,
     extract_json_object,
     request_with_retry,
@@ -116,14 +118,27 @@ class AnthropicLLMAdapter:
             upstream_status=upstream_status,
         ) from exc
 
-    async def ping(self) -> bool:
+    async def probe(self) -> ProviderProbeResult:
         if not self._api_key.strip():
-            return False
+            return ProviderProbeResult(
+                ok=False,
+                status_category="missing_key",
+                upstream_status=None,
+                detail="Anthropic API key is missing.",
+            )
         try:
             resp = await self._client.get("/v1/models", headers=self._headers())
-            return resp.status_code < 500
-        except httpx.HTTPError:
-            return False
+            return classify_probe_response(resp, model=self._model)
+        except httpx.HTTPError as exc:
+            return ProviderProbeResult(
+                ok=False,
+                status_category="unreachable",
+                upstream_status=None,
+                detail=f"Anthropic endpoint unreachable: {type(exc).__name__}.",
+            )
+
+    async def ping(self) -> bool:
+        return (await self.probe()).ok
 
     async def generate_structured(
         self,

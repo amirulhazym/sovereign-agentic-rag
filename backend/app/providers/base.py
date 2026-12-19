@@ -12,6 +12,96 @@ from pydantic import BaseModel, ConfigDict, Field
 TModel = TypeVar("TModel", bound=BaseModel)
 
 LLMProviderType = Literal["openai_compatible", "anthropic", "gemini", "ollama"]
+ProbeStatusCategory = Literal[
+    "ok",
+    "missing_key",
+    "auth_failed",
+    "forbidden",
+    "model_not_found",
+    "rate_limited",
+    "server_error",
+    "unreachable",
+]
+
+
+class ProviderProbeResult(BaseModel):
+    """Typed diagnostic outcome from probing an LLM endpoint (never implies full chat parity)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    ok: bool
+    status_category: ProbeStatusCategory
+    upstream_status: int | None = None
+    detail: str
+    supports_streaming: bool = True
+    supports_structured_json: bool = True
+    supports_tool_calling: bool = True
+    compatibility_verified: bool = False
+
+
+def classify_probe_response(
+    response: httpx.Response,
+    *,
+    model: str = "",
+) -> ProviderProbeResult:
+    """Classify an HTTP probe status accurately instead of treating all `< 500` as healthy."""
+    code = response.status_code
+    if 200 <= code < 300:
+        return ProviderProbeResult(
+            ok=True,
+            status_category="ok",
+            upstream_status=code,
+            detail=(
+                "Endpoint reachable and credentials accepted. "
+                "Streaming, JSON mode, and tool-calling compatibility are unverified by probe."
+            ),
+            compatibility_verified=False,
+        )
+    if code == 401:
+        return ProviderProbeResult(
+            ok=False,
+            status_category="auth_failed",
+            upstream_status=code,
+            detail="Authentication failed (HTTP 401). Check your API key.",
+        )
+    if code == 403:
+        return ProviderProbeResult(
+            ok=False,
+            status_category="forbidden",
+            upstream_status=code,
+            detail=(
+                "Access denied (HTTP 403). Your key lacks permission "
+                "for this endpoint or model."
+            ),
+        )
+    if code == 404:
+        model_label = f" '{model}'" if model else ""
+        return ProviderProbeResult(
+            ok=False,
+            status_category="model_not_found",
+            upstream_status=code,
+            detail=f"Endpoint or model{model_label} not found (HTTP 404).",
+        )
+    if code == 429:
+        return ProviderProbeResult(
+            ok=False,
+            status_category="rate_limited",
+            upstream_status=code,
+            detail="Upstream provider rate limited the probe request (HTTP 429).",
+        )
+    if code >= 500:
+        return ProviderProbeResult(
+            ok=False,
+            status_category="server_error",
+            upstream_status=code,
+            detail=f"Upstream provider returned server error (HTTP {code}).",
+        )
+    return ProviderProbeResult(
+        ok=False,
+        status_category="unreachable",
+        upstream_status=code,
+        detail=f"Unexpected HTTP {code} from provider endpoint.",
+    )
 
 _TRANSIENT_HTTP_STATUSES = frozenset({429, 500, 502, 503, 504})
 
@@ -223,6 +313,15 @@ class FakeLLMProvider:
 
     async def ping(self) -> bool:
         return True
+
+    async def probe(self) -> ProviderProbeResult:
+        return ProviderProbeResult(
+            ok=True,
+            status_category="ok",
+            upstream_status=200,
+            detail="Deterministic test provider ready.",
+            compatibility_verified=False,
+        )
 
     async def generate_structured(
         self,

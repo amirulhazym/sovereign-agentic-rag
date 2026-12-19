@@ -17,7 +17,7 @@ from app.core.rate_limiter import (
     RateLimitQuotaStatus,
     extract_client_ip,
 )
-from app.core.security import SecurityManager
+from app.core.security import SecurityManager, redact_sensitive_text
 from app.providers.registry import BYOKProviderOverride, LLMProviderRegistry, ProviderPreset
 
 router = APIRouter(prefix="/api/v1/providers", tags=["providers"])
@@ -45,7 +45,7 @@ class ProviderTestRequest(BaseModel):
 
 
 class ProviderTestResponse(BaseModel):
-    """Result of probing a custom BYOK endpoint via adapter.ping()."""
+    """Result of probing a custom BYOK endpoint via adapter.probe()."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -53,6 +53,9 @@ class ProviderTestResponse(BaseModel):
     provider: str
     model: str
     detail: str
+    status_category: str = "ok"
+    upstream_status: int | None = None
+    compatibility_verified: bool = False
 
 
 @router.get(
@@ -131,13 +134,30 @@ async def test_byok_provider(
     security.validate_outbound_provider_url(config.base_url, provider_type=config.provider_type)
     adapter, temp_client = registry.build_ephemeral_adapter(config)
     try:
-        reachable = await adapter.ping()
+        if hasattr(adapter, "probe"):
+            probe_result = await adapter.probe()
+        else:
+            reachable = await adapter.ping()
+            from app.providers.base import ProviderProbeResult
+
+            probe_result = ProviderProbeResult(
+                ok=reachable,
+                status_category="ok" if reachable else "unreachable",
+                detail=(
+                    "Endpoint reachable (compatibility unverified by probe)."
+                    if reachable
+                    else "Endpoint unreachable or key rejected."
+                ),
+            )
     finally:
         if temp_client is not None:
             await temp_client.aclose()
     return ProviderTestResponse(
-        ok=reachable,
+        ok=probe_result.ok,
         provider=config.provider_id or config.provider_type,
         model=config.model,
-        detail="Connection verified." if reachable else "Endpoint unreachable or key rejected.",
+        detail=redact_sensitive_text(probe_result.detail),
+        status_category=probe_result.status_category,
+        upstream_status=probe_result.upstream_status,
+        compatibility_verified=probe_result.compatibility_verified,
     )

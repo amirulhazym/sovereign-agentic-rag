@@ -16,7 +16,9 @@ from pydantic import BaseModel
 from app.core.exceptions import ProviderError
 from app.providers.base import (
     ChatMessage,
+    ProviderProbeResult,
     StreamChunk,
+    classify_probe_response,
     extract_json_object,
 )
 
@@ -145,12 +147,59 @@ class LocalOnPremLLMAdapter:
     def _endpoint(self, path: str) -> str:
         return resolve_ollama_native_url(self._client.base_url, path)
 
-    async def ping(self) -> bool:
+    async def probe(self) -> ProviderProbeResult:
         try:
             resp = await self._client.get(self._endpoint("/api/tags"))
-            return resp.status_code < 500
-        except httpx.HTTPError:
-            return False
+            result = classify_probe_response(resp, model=self._model)
+            if not result.ok:
+                return result
+            try:
+                data = resp.json()
+            except ValueError:
+                return result
+            models_raw = data.get("models") if isinstance(data, dict) else None
+            if isinstance(models_raw, list) and models_raw:
+                names = {
+                    str(item.get("name") or item.get("model") or "").strip()
+                    for item in models_raw
+                    if isinstance(item, dict)
+                }
+                base_target = self._model.split(":", 1)[0]
+                matched = any(
+                    n == self._model or n.split(":", 1)[0] == base_target for n in names if n
+                )
+                if not matched:
+                    return ProviderProbeResult(
+                        ok=False,
+                        status_category="model_not_found",
+                        upstream_status=resp.status_code,
+                        detail=(
+                            f"Ollama endpoint reachable, but model '{self._model}' "
+                            "is not present in /api/tags."
+                        ),
+                    )
+            return ProviderProbeResult(
+                ok=True,
+                status_category="ok",
+                upstream_status=resp.status_code,
+                detail=(
+                    "Ollama endpoint reachable. Streaming, JSON mode, and tool-calling "
+                    "compatibility are unverified by probe."
+                    if isinstance(models_raw, list) and models_raw
+                    else "Ollama endpoint reachable; model availability unverified by /api/tags."
+                ),
+                compatibility_verified=False,
+            )
+        except httpx.HTTPError as exc:
+            return ProviderProbeResult(
+                ok=False,
+                status_category="unreachable",
+                upstream_status=None,
+                detail=f"Ollama endpoint unreachable: {type(exc).__name__}.",
+            )
+
+    async def ping(self) -> bool:
+        return (await self.probe()).ok
 
     async def generate_structured(
         self,
