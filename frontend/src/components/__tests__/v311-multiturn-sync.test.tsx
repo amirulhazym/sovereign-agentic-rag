@@ -431,7 +431,7 @@ describe("v3.1.1 Frontend Error Harness, Collapsible Trace, Bilingual Refusal & 
     expect(screen.getByText("0.9123")).toBeInTheDocument();
 
     // 2. Switching mode in /chat persists to shared key and syncs /studio live!
-    await user.click(screen.getByRole("button", { name: /Fast Cloud/i }));
+    await user.selectOptions(screen.getByRole("combobox", { name: "Inference mode" }), "CLOUD_API");
     expect(window.localStorage.getItem(SHARED_MODE_STORAGE_KEY)).toBe("CLOUD_API");
     await waitFor(() => {
       expect(screen.getByText(/DeepSeek Chat · Prefix Caching On/i)).toBeInTheDocument();

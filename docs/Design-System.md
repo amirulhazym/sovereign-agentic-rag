@@ -1,4 +1,14 @@
-# Design System & UI Architecture: `sovereign-agentic-rag`
+# Agentic RAG interface
+
+The current workspace pairs white surfaces and warm gray navigation with orange primary actions. Inter handles controls and prose. Lora is reserved for the opening question. The illustrated horizon appears only before the first message. See [the frontend guide](../frontend/README.md) for routes and configuration.
+
+The composer keeps collection scope and retrieval strategy together. Inference remains independent. On phones, the sidebar opens on demand, retrieval controls occupy a second row, sources open from below and Studio presents its four tabs in two rows. Preserve English and Bahasa Melayu content, page citations, refusal recovery and the trace link when changing answer layouts.
+
+[Global styles](../frontend/src/app/globals.css) and the [Tailwind palette](../frontend/tailwind.config.ts) define the current theme. The original specification below documents earlier versions and retains historical pipeline examples.
+
+---
+
+# Historical design system and UI architecture for `sovereign-agentic-rag`
 
 > **Aesthetic Direction:** **Glass-Box Enterprise Precision** — inspired by sovereign on-premises AI consoles and modern developer workbenches. High contrast, zero clutter, explicit system observability, and bilingual (EN/BM) clarity.
 

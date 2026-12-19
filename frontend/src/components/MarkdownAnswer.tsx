@@ -92,7 +92,7 @@ export function MarkdownAnswer({
           ),
           li: ({ children }) => <li className="leading-7">{children}</li>,
           strong: ({ children }) => (
-            <strong className="font-semibold text-white">{children}</strong>
+            <strong className="font-semibold text-textPrimary">{children}</strong>
           ),
           blockquote: ({ children }) => (
             <blockquote className="border-l-2 border-sovereign/60 pl-3 text-textSecondary italic">

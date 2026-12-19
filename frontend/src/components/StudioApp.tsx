@@ -100,7 +100,7 @@ function AttemptWaterfallPanel({
   if (attempts.length === 0 && (!nodeEvents || nodeEvents.length === 0)) {
     return (
       <p className="rounded-lg border border-dashed border-borderSubtle bg-canvas/50 p-4 text-center font-mono text-xs text-textSecondary">
-        Run a query or select a persisted trace to inspect the Attempt 0 -&gt; 1 -&gt; 2 waterfall.
+        Run a query or select a saved trace to see each retrieval attempt.
       </p>
     );
   }
@@ -188,7 +188,7 @@ function AttemptWaterfallPanel({
 
           {att.grader_reason && (
             <p className="text-xs text-textSecondary">
-              <span className="font-mono text-[10px] uppercase text-textSecondary">Grader: </span>
+              <span className="text-xs font-medium text-textSecondary">Grader: </span>
               {att.grader_reason}
             </p>
           )}
@@ -266,9 +266,7 @@ export function StudioApp() {
   const [pgRagMode, setPgRagMode] = useState<RagMode>("fast");
   const [pgLangFilter, setPgLangFilter] = useState<"" | LanguageCode>("");
   const [pgDocTypeFilter, setPgDocTypeFilter] = useState<"" | DocType>("");
-  const [pgPrompt, setPgPrompt] = useState(
-    "Apa prosedur tuntutan OT kalau kerja public holiday?",
-  );
+  const [pgPrompt, setPgPrompt] = useState("How do I claim holiday overtime?");
   const [pgStreaming, setPgStreaming] = useState(false);
   const [pgAnswer, setPgAnswer] = useState("");
   const [pgCitations, setPgCitations] = useState<CitationItem[]>([]);
@@ -313,49 +311,46 @@ export function StudioApp() {
     broadcastSyncEvent({ type: "MODE_CHANGED", mode, source: "studio" });
   }, []);
 
-  const syncTracesNow = useCallback(
-    async (preferredTraceId?: string, autoSelectNewest = false) => {
-      try {
-        const latest = await fetchStudioTraces(undefined, 30);
-        const prevKnown = knownTraceIdsRef.current;
-        const incomingNew = latest.find((t) => !prevKnown.has(t.trace_id));
-        knownTraceIdsRef.current = new Set(latest.map((t) => t.trace_id));
-        setTraces(latest);
+  const syncTracesNow = useCallback(async (preferredTraceId?: string, autoSelectNewest = false) => {
+    try {
+      const latest = await fetchStudioTraces(undefined, 30);
+      const prevKnown = knownTraceIdsRef.current;
+      const incomingNew = latest.find((t) => !prevKnown.has(t.trace_id));
+      knownTraceIdsRef.current = new Set(latest.map((t) => t.trace_id));
+      setTraces(latest);
 
-        if (preferredTraceId) {
-          const matched = latest.find((t) => t.trace_id === preferredTraceId);
-          if (matched) {
-            setSelectedTrace(matched);
-            setHighlightedTraceId(matched.trace_id);
-            setActiveTab("playground");
-            return;
-          }
-          try {
-            const fetched = await fetchStudioTraceById(preferredTraceId);
-            setTraces((prev) => [fetched, ...prev.filter((t) => t.trace_id !== fetched.trace_id)]);
-            knownTraceIdsRef.current.add(fetched.trace_id);
-            setSelectedTrace(fetched);
-            setHighlightedTraceId(fetched.trace_id);
-            setActiveTab("playground");
-            return;
-          } catch {
-            // Fall through if specific trace not found
-          }
+      if (preferredTraceId) {
+        const matched = latest.find((t) => t.trace_id === preferredTraceId);
+        if (matched) {
+          setSelectedTrace(matched);
+          setHighlightedTraceId(matched.trace_id);
+          setActiveTab("playground");
+          return;
         }
-
-        if (autoSelectNewest && latest.length > 0 && !pgStreamingRef.current) {
-          const target = incomingNew ?? latest[0];
-          setSelectedTrace(target);
-          setHighlightedTraceId(target.trace_id);
-        } else if (incomingNew) {
-          setHighlightedTraceId(incomingNew.trace_id);
+        try {
+          const fetched = await fetchStudioTraceById(preferredTraceId);
+          setTraces((prev) => [fetched, ...prev.filter((t) => t.trace_id !== fetched.trace_id)]);
+          knownTraceIdsRef.current.add(fetched.trace_id);
+          setSelectedTrace(fetched);
+          setHighlightedTraceId(fetched.trace_id);
+          setActiveTab("playground");
+          return;
+        } catch {
+          // Fall through if specific trace not found
         }
-      } catch {
-        // Ignore transient polling failures
       }
-    },
-    [],
-  );
+
+      if (autoSelectNewest && latest.length > 0 && !pgStreamingRef.current) {
+        const target = incomingNew ?? latest[0];
+        setSelectedTrace(target);
+        setHighlightedTraceId(target.trace_id);
+      } else if (incomingNew) {
+        setHighlightedTraceId(incomingNew.trace_id);
+      }
+    } catch {
+      // Ignore transient polling failures
+    }
+  }, []);
 
   const loadBootstrap = useCallback(async () => {
     const deepLinkTraceId =
@@ -417,6 +412,7 @@ export function StudioApp() {
   }, []);
 
   useEffect(() => {
+    if (new URLSearchParams(window.location.search).get("tab") === "kb") setActiveTab("kb");
     const savedMode = readPersistedInferenceMode();
     if (savedMode) {
       setInferenceMode(savedMode);
@@ -465,9 +461,13 @@ export function StudioApp() {
       } else if (ev.type === "TRACE_CREATED") {
         void syncTracesNow(ev.traceId || undefined, true);
       } else if (ev.type === "FEEDBACK_UPDATED") {
-        void fetchStudioFeedback(100).then(setFeedbackItems).catch(() => {});
+        void fetchStudioFeedback(100)
+          .then(setFeedbackItems)
+          .catch(() => {});
       } else if (ev.type === "KB_UPDATED") {
-        void fetchCollections().then(setCollections).catch(() => {});
+        void fetchCollections()
+          .then(setCollections)
+          .catch(() => {});
         if (kbCollectionIdRef.current) {
           void refreshKbDocs(kbCollectionIdRef.current);
         }
@@ -477,7 +477,9 @@ export function StudioApp() {
     const handleFocus = () => {
       if (!liveSyncEnabled) return;
       void syncTracesNow(undefined, false);
-      void fetchStudioFeedback(100).then(setFeedbackItems).catch(() => {});
+      void fetchStudioFeedback(100)
+        .then(setFeedbackItems)
+        .catch(() => {});
     };
 
     const handlePopState = () => {
@@ -507,7 +509,9 @@ export function StudioApp() {
         return;
       }
       void syncTracesNow(undefined, false);
-      void fetchStudioFeedback(100).then(setFeedbackItems).catch(() => {});
+      void fetchStudioFeedback(100)
+        .then(setFeedbackItems)
+        .catch(() => {});
     }, 3000);
     return () => window.clearInterval(timer);
   }, [liveSyncEnabled, syncTracesNow]);
@@ -558,7 +562,9 @@ export function StudioApp() {
             setPgCitations(event.payload.sources);
           } else if (event.type === "done") {
             setPgDone(event.payload);
-            void fetchStudioTraces(undefined, 30).then(setTraces).catch(() => {});
+            void fetchStudioTraces(undefined, 30)
+              .then(setTraces)
+              .catch(() => {});
           }
         },
       });
@@ -583,7 +589,9 @@ export function StudioApp() {
     if (kbChunks?.document.doc_id === doc.doc_id) {
       setKbChunks(null);
     }
-    void fetchCollections().then(setCollections).catch(() => {});
+    void fetchCollections()
+      .then(setCollections)
+      .catch(() => {});
     broadcastSyncEvent({
       type: "KB_UPDATED",
       collectionId: doc.collection_id,
@@ -591,16 +599,18 @@ export function StudioApp() {
     });
   };
 
+  const [kbError, setKbError] = useState("");
   const handleCreateCollection = async (e: React.FormEvent) => {
     e.preventDefault();
+    setKbError("");
     const trimmed = newColName.trim();
-    if (trimmed.length < 2) return;
+    if (trimmed.length < 2) return setKbError("Enter at least two characters.");
     const slug = trimmed
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, "_")
       .replace(/^_+|_+$/g, "")
       .slice(0, 60);
-    if (slug.length < 2) return;
+    if (slug.length < 2) return setKbError("Include at least two English letters or numbers.");
     const created = await createCollection({
       id: slug,
       name: trimmed,
@@ -619,11 +629,14 @@ export function StudioApp() {
   };
 
   const handleSeed = async () => {
+    setKbError("");
     setIsSeeding(true);
     try {
       await seedCollections();
       await loadBootstrap();
       broadcastSyncEvent({ type: "KB_UPDATED", source: "studio" });
+    } catch {
+      setKbError("Could not load demos. Check the API connection and try again.");
     } finally {
       setIsSeeding(false);
     }
@@ -686,7 +699,7 @@ export function StudioApp() {
             </Link>
             <button
               type="submit"
-              className="rounded-lg bg-sovereign px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-emerald-400"
+              className="rounded-lg bg-sovereign px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-400"
             >
               Unlock Studio
             </button>
@@ -699,10 +712,10 @@ export function StudioApp() {
   const activeReport: EvalReportPayload | null = evalReports[selectedReportIdx] ?? null;
   const activeAttempts: AttemptTraceRecord[] = selectedTrace
     ? selectedTrace.attempts
-    : pgDone?.attempts ?? [];
+    : (pgDone?.attempts ?? []);
 
   return (
-    <div className="flex h-screen flex-col overflow-hidden bg-canvas text-textPrimary">
+    <div className="studio flex h-dvh flex-col overflow-hidden bg-canvas text-textPrimary">
       {/* Studio Top Bar */}
       <header className="flex min-h-14 shrink-0 flex-wrap items-center justify-between gap-3 border-b border-borderSubtle bg-surface px-4 py-2">
         <div className="flex items-center gap-3">
@@ -716,9 +729,9 @@ export function StudioApp() {
           <div className="min-w-0">
             <div className="flex items-center gap-2">
               <Terminal className="h-4 w-4 text-sovereign" aria-hidden="true" />
-              <span className="font-mono text-sm font-semibold">Developer Studio</span>
+              <span className="text-lg font-semibold tracking-tight">Developer Studio</span>
               <span className="hidden rounded bg-sovereign/15 px-1.5 py-0.5 font-mono text-[10px] text-sovereign sm:inline">
-                v3.2 Glass-Box
+                Agentic RAG
               </span>
             </div>
             <p className="hidden text-[11px] text-textSecondary md:block">
@@ -728,7 +741,7 @@ export function StudioApp() {
           </div>
         </div>
 
-        <div className="flex items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2.5">
           <button
             type="button"
             aria-label="Provider Settings"
@@ -771,6 +784,7 @@ export function StudioApp() {
 
       {/* 4 Crisp Studio Tabs */}
       <nav
+        role="tablist"
         aria-label="Developer Studio tabs"
         className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-borderSubtle bg-surface/60 px-4 py-2"
       >
@@ -789,16 +803,29 @@ export function StudioApp() {
               key={tab.id}
               type="button"
               role="tab"
+              aria-label={tab.label}
               aria-selected={active}
               onClick={() => setActiveTab(tab.id)}
               className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition ${
                 active
-                  ? "bg-elevated text-textPrimary ring-1 ring-sovereign/50"
+                  ? "bg-sovereign/10 text-sovereign"
                   : "text-textSecondary hover:bg-elevated/50 hover:text-textPrimary"
               }`}
             >
-              <Icon className={`h-3.5 w-3.5 ${active ? "text-sovereign" : ""}`} aria-hidden="true" />
-              <span>{tab.label}</span>
+              <Icon
+                className={`h-3.5 w-3.5 ${active ? "text-sovereign" : ""}`}
+                aria-hidden="true"
+              />
+              <span>
+                {
+                  {
+                    playground: "Playground",
+                    kb: "Knowledge base",
+                    eval: "Evaluation",
+                    health: "Health",
+                  }[tab.id]
+                }
+              </span>
             </button>
           );
         })}
@@ -806,7 +833,7 @@ export function StudioApp() {
 
       {/* Main Content + Auto-Hidden Evidence Drawer */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
-        <div className="min-w-0 flex-1 overflow-y-auto p-5">
+        <div className="min-w-0 flex-1 overflow-y-auto p-3 sm:p-5">
           {/* ==================== TAB 1: PLAYGROUND & TRACE INSPECTOR ==================== */}
           {activeTab === "playground" && (
             <div className="mx-auto grid max-w-7xl gap-5 lg:grid-cols-12">
@@ -815,8 +842,8 @@ export function StudioApp() {
                 <div className="rounded-xl border border-borderSubtle bg-surface p-4 space-y-3">
                   <div className="grid gap-2.5 sm:grid-cols-4">
                     <div>
-                      <label className="mb-1 block font-mono text-[10px] uppercase text-textSecondary">
-                        rag_mode
+                      <label className="mb-1 block text-xs font-medium text-textSecondary">
+                        Retrieval mode
                       </label>
                       <select
                         aria-label="Playground RAG mode"
@@ -824,12 +851,12 @@ export function StudioApp() {
                         onChange={(e) => setPgRagMode(e.target.value as RagMode)}
                         className="w-full rounded-lg border border-borderSubtle bg-canvas px-2.5 py-1.5 text-xs text-textPrimary"
                       >
-                        <option value="fast">fast (Fast RAG)</option>
-                        <option value="agentic">agentic (Agentic Tools)</option>
+                        <option value="fast">Fast RAG</option>
+                        <option value="agentic">Agentic Tools</option>
                       </select>
                     </div>
                     <div>
-                      <label className="mb-1 block font-mono text-[10px] uppercase text-textSecondary">
+                      <label className="mb-1 block text-xs font-medium text-textSecondary">
                         Collection Scope
                       </label>
                       <select
@@ -838,7 +865,7 @@ export function StudioApp() {
                         onChange={(e) => setPgScope(e.target.value)}
                         className="w-full rounded-lg border border-borderSubtle bg-canvas px-2.5 py-1.5 text-xs text-textPrimary"
                       >
-                        <option value="auto">auto (Auto-Route)</option>
+                        <option value="auto">Automatic</option>
                         {collections.map((c) => (
                           <option key={c.id} value={c.id}>
                             {c.id}
@@ -847,8 +874,8 @@ export function StudioApp() {
                       </select>
                     </div>
                     <div>
-                      <label className="mb-1 block font-mono text-[10px] uppercase text-textSecondary">
-                        language_filter
+                      <label className="mb-1 block text-xs font-medium text-textSecondary">
+                        Language
                       </label>
                       <select
                         aria-label="Language filter"
@@ -857,14 +884,14 @@ export function StudioApp() {
                         className="w-full rounded-lg border border-borderSubtle bg-canvas px-2.5 py-1.5 text-xs text-textPrimary"
                       >
                         <option value="">Any</option>
-                        <option value="en">en</option>
-                        <option value="ms">ms</option>
-                        <option value="mixed">mixed</option>
+                        <option value="en">English</option>
+                        <option value="ms">Bahasa Melayu</option>
+                        <option value="mixed">Mixed</option>
                       </select>
                     </div>
                     <div>
-                      <label className="mb-1 block font-mono text-[10px] uppercase text-textSecondary">
-                        doc_type_filter
+                      <label className="mb-1 block text-xs font-medium text-textSecondary">
+                        File type
                       </label>
                       <select
                         aria-label="Document type filter"
@@ -887,11 +914,11 @@ export function StudioApp() {
 
                   <div className="flex gap-2">
                     <textarea
-                      rows={2}
+                      rows={3}
                       value={pgPrompt}
                       onChange={(e) => setPgPrompt(e.target.value)}
                       placeholder="Enter evaluation or debugging query..."
-                      className="flex-1 resize-none rounded-lg border border-borderSubtle bg-canvas px-3 py-2 text-xs text-textPrimary focus:border-sovereign focus:outline-none"
+                      className="min-w-0 flex-1 resize-none rounded-lg border border-borderSubtle bg-canvas px-3 py-2 text-xs text-textPrimary focus:border-sovereign focus:outline-none"
                     />
                     {pgStreaming ? (
                       <button
@@ -906,7 +933,7 @@ export function StudioApp() {
                       <button
                         type="button"
                         onClick={() => void handleRunPlayground()}
-                        className="inline-flex items-center gap-1.5 rounded-lg bg-sovereign px-4 text-xs font-semibold text-slate-950 hover:bg-emerald-400"
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-sovereign px-4 text-xs font-semibold text-white hover:bg-emerald-400"
                       >
                         <Play className="h-3.5 w-3.5" aria-hidden="true" />
                         Run Trace
@@ -921,24 +948,24 @@ export function StudioApp() {
                     {[
                       {
                         label: "TTFT",
-                        value: `${selectedTrace ? selectedTrace.ttft_ms : pgDone?.ttft_ms ?? 0}ms`,
+                        value: `${selectedTrace ? selectedTrace.ttft_ms : (pgDone?.ttft_ms ?? 0)}ms`,
                       },
                       {
                         label: "Total Latency",
                         value: `${(
                           (selectedTrace
                             ? selectedTrace.total_latency_ms
-                            : pgDone?.total_latency_ms ?? 0) / 1000
+                            : (pgDone?.total_latency_ms ?? 0)) / 1000
                         ).toFixed(2)}s`,
                       },
                       {
                         label: "Prompt / Out Tok",
                         value: `${
-                          selectedTrace ? selectedTrace.prompt_tokens : pgDone?.prompt_tokens ?? 0
+                          selectedTrace ? selectedTrace.prompt_tokens : (pgDone?.prompt_tokens ?? 0)
                         } / ${
                           selectedTrace
                             ? selectedTrace.completion_tokens
-                            : pgDone?.completion_tokens ?? 0
+                            : (pgDone?.completion_tokens ?? 0)
                         }`,
                       },
                       {
@@ -946,24 +973,20 @@ export function StudioApp() {
                         value: `${
                           selectedTrace
                             ? selectedTrace.cache_hit_tokens
-                            : pgDone?.cache_hit_tokens ?? 0
+                            : (pgDone?.cache_hit_tokens ?? 0)
                         }`,
                       },
                       {
                         label: "Routed Scope",
                         value:
-                          selectedTrace?.collection_id ||
-                          pgDone?.routed_collection_id ||
-                          pgScope,
+                          selectedTrace?.collection_id || pgDone?.routed_collection_id || pgScope,
                       },
                     ].map((kpi) => (
                       <div
                         key={kpi.label}
                         className="rounded-lg border border-borderSubtle bg-surface p-2.5"
                       >
-                        <p className="font-mono text-[10px] uppercase text-textSecondary">
-                          {kpi.label}
-                        </p>
+                        <p className="text-xs font-medium text-textSecondary">{kpi.label}</p>
                         <p className="mt-0.5 truncate font-mono text-xs font-semibold text-sovereign">
                           {kpi.value}
                         </p>
@@ -975,10 +998,10 @@ export function StudioApp() {
                 {/* Non-Overwriting Attempt Waterfall */}
                 <div className="rounded-xl border border-borderSubtle bg-surface p-4 space-y-3">
                   <div className="flex items-center justify-between">
-                    <h2 className="font-mono text-xs font-semibold uppercase tracking-wider text-textSecondary">
+                    <h2 className="text-[15px] font-semibold tracking-tight text-textPrimary">
                       {selectedTrace
                         ? `Persisted Trace: ${selectedTrace.trace_id}`
-                        : "Attempt 0 -> 1 -> 2 Execution Waterfall"}
+                        : "Execution timeline"}
                     </h2>
                     {selectedTrace && (
                       <button
@@ -999,7 +1022,7 @@ export function StudioApp() {
                 {/* Live Answer + Exact Citations */}
                 {!selectedTrace && (pgAnswer || pgStreaming) && (
                   <div className="rounded-xl border border-borderSubtle bg-surface p-4 space-y-3">
-                    <h3 className="font-mono text-xs font-semibold uppercase tracking-wider text-textSecondary">
+                    <h3 className="text-[15px] font-semibold tracking-tight text-textPrimary">
                       Grounded Response ({pgCitations.length} Citations)
                     </h3>
                     <MarkdownAnswer
@@ -1038,8 +1061,8 @@ export function StudioApp() {
               {/* Right Column: Persisted Trace History */}
               <div className="rounded-xl border border-borderSubtle bg-surface p-4 lg:col-span-4">
                 <div className="mb-3 flex items-center justify-between">
-                  <h2 className="font-mono text-xs font-semibold uppercase tracking-wider text-textSecondary">
-                    Recent Persisted Traces ({traces.length})
+                  <h2 className="text-[15px] font-semibold tracking-tight text-textPrimary">
+                    Recent traces ({traces.length})
                   </h2>
                   <button
                     type="button"
@@ -1081,7 +1104,7 @@ export function StudioApp() {
                               {tr.question}
                             </p>
                             {isHighlighted && (
-                              <span className="shrink-0 rounded bg-sovereign px-1.5 py-0.5 font-mono text-[9px] font-bold text-slate-950">
+                              <span className="shrink-0 rounded bg-sovereign px-1.5 py-0.5 font-mono text-[9px] font-bold text-white">
                                 NEW
                               </span>
                             )}
@@ -1117,8 +1140,8 @@ export function StudioApp() {
               <div className="space-y-4 lg:col-span-5">
                 <div className="rounded-xl border border-borderSubtle bg-surface p-4 space-y-3">
                   <div className="flex items-center justify-between">
-                    <h2 className="font-mono text-xs font-semibold uppercase tracking-wider text-textSecondary">
-                      Collections & Upload
+                    <h2 className="text-[15px] font-semibold tracking-tight text-textPrimary">
+                      Collections
                     </h2>
                     <div className="flex items-center gap-1.5">
                       <button
@@ -1136,14 +1159,20 @@ export function StudioApp() {
                         className="inline-flex items-center gap-1 rounded border border-sovereign/40 bg-sovereign/10 px-2 py-1 text-[11px] text-sovereign hover:bg-sovereign/20"
                       >
                         <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-                        {isSeeding ? "Seeding..." : "Seed Demos"}
+                        {isSeeding ? "Seeding..." : "Load demos"}
                       </button>
                     </div>
                   </div>
 
                   {showCreateCol && (
                     <form
-                      onSubmit={(e) => void handleCreateCollection(e)}
+                      onSubmit={(e) =>
+                        void handleCreateCollection(e).catch(() =>
+                          setKbError(
+                            "Could not create this collection. Check the connection and choose a unique name.",
+                          ),
+                        )
+                      }
                       className="space-y-2 rounded-lg border border-borderSubtle bg-canvas p-3"
                     >
                       <input
@@ -1162,28 +1191,39 @@ export function StudioApp() {
                       />
                       <button
                         type="submit"
-                        className="rounded bg-sovereign px-3 py-1 text-xs font-semibold text-slate-950"
+                        className="rounded bg-sovereign px-3 py-1 text-xs font-semibold text-white"
                       >
                         Create Collection
                       </button>
                     </form>
                   )}
 
-                  <select
-                    aria-label="Knowledge Base collection"
-                    value={kbCollectionId}
-                    onChange={(e) => {
-                      setKbCollectionId(e.target.value);
-                      setKbChunks(null);
-                    }}
-                    className="w-full rounded-lg border border-borderSubtle bg-canvas px-3 py-2 text-xs text-textPrimary"
-                  >
-                    {collections.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.name} ({c.document_count} docs)
-                      </option>
-                    ))}
-                  </select>
+                  {kbError && (
+                    <p role="alert" className="text-sm text-danger">
+                      {kbError}
+                    </p>
+                  )}
+                  {collections.length === 0 ? (
+                    <p className="text-sm leading-6 text-textSecondary">
+                      Create a collection for your files or load sample HR policies and IT runbooks.
+                    </p>
+                  ) : (
+                    <select
+                      aria-label="Knowledge Base collection"
+                      value={kbCollectionId}
+                      onChange={(e) => {
+                        setKbCollectionId(e.target.value);
+                        setKbChunks(null);
+                      }}
+                      className="w-full rounded-lg border border-borderSubtle bg-canvas px-3 py-2 text-xs text-textPrimary"
+                    >
+                      {collections.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.name} ({c.document_count} docs)
+                        </option>
+                      ))}
+                    </select>
+                  )}
 
                   {kbCollectionId && (
                     <DocumentUploader
@@ -1211,7 +1251,7 @@ export function StudioApp() {
 
                 {/* Indexed Documents List with Inspect + Delete */}
                 <div className="rounded-xl border border-borderSubtle bg-surface p-4 space-y-2.5">
-                  <h3 className="font-mono text-xs font-semibold uppercase tracking-wider text-textSecondary">
+                  <h3 className="text-[15px] font-semibold tracking-tight text-textPrimary">
                     Documents ({kbDocuments.length})
                   </h3>
                   {kbDocuments.length === 0 ? (
@@ -1280,8 +1320,8 @@ export function StudioApp() {
 
               {/* Right Column: Live ParentChunk & ChildChunk + Breadcrumb Inspector */}
               <div className="rounded-xl border border-borderSubtle bg-surface p-4 lg:col-span-7">
-                <h2 className="mb-3 font-mono text-xs font-semibold uppercase tracking-wider text-textSecondary">
-                  Docling + RapidOCR ParentChunk &amp; ChildChunk Inspector
+                <h2 className="mb-3 text-[15px] font-semibold tracking-tight text-textPrimary">
+                  Chunk inspector
                 </h2>
                 {loadingChunks ? (
                   <p className="py-10 text-center font-mono text-xs text-textSecondary">
@@ -1289,8 +1329,8 @@ export function StudioApp() {
                   </p>
                 ) : !kbChunks ? (
                   <p className="rounded-lg border border-dashed border-borderSubtle bg-canvas/50 py-12 text-center text-xs text-textSecondary">
-                    Click any READY document on the left to inspect its ParentChunk &amp;
-                    Breadcrumb-prefixed ChildChunk splits.
+                    Select a ready document to see how Docling and RapidOCR split it into parent and
+                    child chunks.
                   </p>
                 ) : (
                   <div className="space-y-4">
@@ -1325,7 +1365,7 @@ export function StudioApp() {
                             {view.parent.content}
                           </pre>
                           <div className="space-y-1.5 border-t border-borderSubtle/60 pt-2">
-                            <p className="font-mono text-[10px] uppercase text-textSecondary">
+                            <p className="text-xs font-medium text-textSecondary">
                               ChildChunks Indexed in Qdrant ({view.children.length})
                             </p>
                             {view.children.map((ch) => (
@@ -1393,15 +1433,13 @@ export function StudioApp() {
                   {/* High-Level Cascade & Agreement KPI Cards */}
                   <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
                     <div className="rounded-xl border border-borderSubtle bg-surface p-4">
-                      <p className="font-mono text-[10px] uppercase text-textSecondary">
-                        Samples x Runs
-                      </p>
+                      <p className="text-xs font-medium text-textSecondary">Samples x Runs</p>
                       <p className="mt-1 font-mono text-xl font-bold text-textPrimary">
                         {activeReport.sample_count} x {activeReport.runs_per_sample}
                       </p>
                     </div>
                     <div className="rounded-xl border border-borderSubtle bg-surface p-4">
-                      <p className="font-mono text-[10px] uppercase text-textSecondary">
+                      <p className="text-xs font-medium text-textSecondary">
                         Inter-Judge Cohen&apos;s Kappa
                       </p>
                       <p className="mt-1 font-mono text-xl font-bold text-sovereign">
@@ -1411,7 +1449,7 @@ export function StudioApp() {
                       </p>
                     </div>
                     <div className="rounded-xl border border-borderSubtle bg-surface p-4">
-                      <p className="font-mono text-[10px] uppercase text-textSecondary">
+                      <p className="text-xs font-medium text-textSecondary">
                         Cascade Escalation Rate
                       </p>
                       <p className="mt-1 font-mono text-xl font-bold text-indigo-300">
@@ -1421,9 +1459,7 @@ export function StudioApp() {
                       </p>
                     </div>
                     <div className="rounded-xl border border-borderSubtle bg-surface p-4">
-                      <p className="font-mono text-[10px] uppercase text-textSecondary">
-                        Cascade Cost Savings
-                      </p>
+                      <p className="text-xs font-medium text-textSecondary">Cascade Cost Savings</p>
                       <p className="mt-1 font-mono text-xl font-bold text-sovereign">
                         {activeReport.cascade_stats
                           ? `${activeReport.cascade_stats.cost_savings_pct.toFixed(1)}%`
@@ -1435,7 +1471,7 @@ export function StudioApp() {
                   {/* Side-by-Side Judge Comparison Table */}
                   <div className="overflow-x-auto rounded-xl border border-borderSubtle bg-surface">
                     <table className="min-w-full divide-y divide-borderSubtle text-left text-xs">
-                      <thead className="bg-elevated/80 font-mono text-[10px] uppercase text-textSecondary">
+                      <thead className="bg-elevated/80 text-xs font-medium text-textSecondary">
                         <tr>
                           <th className="px-3.5 py-2.5">Judge</th>
                           <th className="px-3.5 py-2.5">Pass Rate</th>
@@ -1476,7 +1512,7 @@ export function StudioApp() {
               <div className="rounded-xl border border-borderSubtle bg-surface p-4 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
-                    <h3 className="font-mono text-xs font-semibold uppercase tracking-wider text-textSecondary">
+                    <h3 className="text-[15px] font-semibold tracking-tight text-textPrimary">
                       User Feedback Calibration Queue ({feedbackItems.length})
                     </h3>
                     <p className="text-xs text-textSecondary">
@@ -1487,7 +1523,7 @@ export function StudioApp() {
                     type="button"
                     disabled={feedbackItems.length === 0}
                     onClick={handleExportFeedbackJsonl}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-sovereign px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-40"
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-sovereign px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-400 disabled:opacity-40"
                   >
                     <Download className="h-3.5 w-3.5" aria-hidden="true" />
                     Export golden_dataset.jsonl
@@ -1571,10 +1607,7 @@ export function StudioApp() {
                               {service}
                             </span>
                             {ok ? (
-                              <CheckCircle2
-                                className="h-4 w-4 text-sovereign"
-                                aria-hidden="true"
-                              />
+                              <CheckCircle2 className="h-4 w-4 text-sovereign" aria-hidden="true" />
                             ) : (
                               <XCircle className="h-4 w-4 text-warning" aria-hidden="true" />
                             )}
@@ -1592,7 +1625,7 @@ export function StudioApp() {
                   </div>
 
                   <div className="rounded-xl border border-borderSubtle bg-surface p-4">
-                    <h3 className="mb-3 font-mono text-xs font-semibold uppercase tracking-wider text-textSecondary">
+                    <h3 className="mb-3 text-[15px] font-semibold tracking-tight text-textPrimary">
                       Active Runtime Parameters (v{health.app_version})
                     </h3>
                     <dl className="grid gap-3 font-mono text-xs sm:grid-cols-2">

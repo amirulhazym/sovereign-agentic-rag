@@ -193,7 +193,7 @@ export function ProviderSettingsDrawer({
       aria-label="Custom Provider & BYOK Settings"
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
     >
-      <div className="w-full max-w-lg rounded-2xl border border-borderSubtle bg-surface p-5 shadow-2xl">
+      <div className="max-h-[90dvh] overflow-y-auto w-full max-w-lg rounded-2xl border border-borderSubtle bg-surface p-5 shadow-2xl">
         <div className="mb-4 flex items-center justify-between border-b border-borderSubtle pb-3">
           <div className="flex items-center gap-2">
             <Sliders className="h-4 w-4 text-sovereign" aria-hidden="true" />

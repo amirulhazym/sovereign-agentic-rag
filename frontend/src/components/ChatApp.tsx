@@ -22,19 +22,22 @@ import {
   Plus,
   RefreshCw,
   Search,
-  Send,
-  Shield,
+  ArrowUp,
+  BrainCircuit,
+  Zap,
+  Settings2,
+  Paperclip,
+  BookOpen,
+  Github,
   ShieldCheck,
-  Sliders,
-  Sparkles,
   Square,
   Terminal,
   ThumbsDown,
   ThumbsUp,
   Trash2,
-  Upload,
   X,
 } from "lucide-react";
+import { Signup, Welcome, Suggestions } from "./Welcome";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AutoHideEvidenceDrawer } from "@/components/AutoHideEvidenceDrawer";
@@ -124,19 +127,19 @@ const SLASH_COMMANDS: SlashCommandOption[] = [
 const STARTERS_BY_SCOPE: Record<string, Array<{ title: string; prompt: string }>> = {
   auto: [
     {
-      title: "Overtime & Public Holiday Claim",
-      prompt: "Apa prosedur tuntutan OT kalau kerja public holiday?",
+      title: "Overtime claims",
+      prompt: "How do I claim overtime for working on a public holiday?",
     },
     {
-      title: "Disaster Recovery SLA Targets",
+      title: "Disaster recovery",
       prompt: "What are the RPO and RTO targets for Tier-1 Critical workloads?",
     },
     {
-      title: "PDPA Data Sovereignty Rules",
+      title: "Data privacy",
       prompt: "Which inference mode is permitted for CONFIDENTIAL NRIC/salary records under PDPA?",
     },
     {
-      title: "Compare Hardware Specifications",
+      title: "Compare specs",
       prompt:
         "Compare the capacity and max case temperature of Boot-M2-Enterprise-480 versus Enterprise-NVMe-U2-3840.",
     },
@@ -156,7 +159,8 @@ const STARTERS_BY_SCOPE: Record<string, Array<{ title: string; prompt: string }>
     },
     {
       title: "PDPA Section 12B Deadline",
-      prompt: "What is the notification deadline under PDPA Section 12B for a personal data breach?",
+      prompt:
+        "What is the notification deadline under PDPA Section 12B for a personal data breach?",
     },
   ],
   it_infra_sops: [
@@ -170,7 +174,8 @@ const STARTERS_BY_SCOPE: Record<string, Array<{ title: string; prompt: string }>
     },
     {
       title: "Hot-Swap Safety Checks",
-      prompt: "List the three mandatory safety pre-conditions before hot-swapping a failed U.2 NVMe bay.",
+      prompt:
+        "List the three mandatory safety pre-conditions before hot-swapping a failed U.2 NVMe bay.",
     },
     {
       title: "STONITH Quorum Fencing",
@@ -423,6 +428,7 @@ export function ChatApp() {
   const [selectedCitation, setSelectedCitation] = useState<CitationItem | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
+  const [searchOpen, setSearchOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [showUploadModal, setShowUploadModal] = useState(false);
@@ -511,7 +517,7 @@ export function ChatApp() {
           citations: m.citations ?? [],
           citationMode:
             m.citations && m.citations.length > 0
-              ? m.citations[0].citation_mode ?? "inline"
+              ? (m.citations[0].citation_mode ?? "inline")
               : "none",
           routedCollectionName,
           searchedCollectionNames,
@@ -640,12 +646,15 @@ export function ChatApp() {
       await refreshBootstrap();
       broadcastSyncEvent({ type: "KB_UPDATED", source: "chat" });
       flashNotice("Demo HR & IT collections are ready.");
+    } catch {
+      flashNotice("Could not load demo documents. Check the API connection and retry.");
     } finally {
       setIsSeeding(false);
     }
   };
 
   const handleNewChat = () => {
+    setDraft("");
     abortControllerRef.current?.abort();
     setIsStreaming(false);
     setStreamingNodes([]);
@@ -678,9 +687,7 @@ export function ChatApp() {
     }
     try {
       const updated = await renameSession(sessionId, trimmed);
-      setSessions((prev) =>
-        prev.map((s) => (s.session_id === sessionId ? updated : s)),
-      );
+      setSessions((prev) => prev.map((s) => (s.session_id === sessionId ? updated : s)));
     } finally {
       setEditingSessionId(null);
     }
@@ -916,7 +923,9 @@ export function ChatApp() {
               mode: event.payload.mode,
               source: "chat",
             });
-            void fetchAllSessions(100).then(setSessions).catch(() => {});
+            void fetchAllSessions(100)
+              .then(setSessions)
+              .catch(() => {});
             refreshQuota(byokConfig);
           } else if (event.type === "error") {
             receivedError = true;
@@ -954,7 +963,10 @@ export function ChatApp() {
         );
       }
     } catch (err) {
-      if (!(err instanceof DOMException && err.name === "AbortError") && !controller.signal.aborted) {
+      if (
+        !(err instanceof DOMException && err.name === "AbortError") &&
+        !controller.signal.aborted
+      ) {
         setMessages((prev) =>
           prev.map((m) =>
             m.id === assistantTempId
@@ -964,9 +976,7 @@ export function ChatApp() {
                   errorBanner: {
                     code: "CONNECTION_ERROR",
                     message:
-                      err instanceof Error
-                        ? err.message
-                        : "Unable to reach the assistant server.",
+                      err instanceof Error ? err.message : "Unable to reach the assistant server.",
                     recoverable: true,
                   },
                 }
@@ -1107,113 +1117,61 @@ export function ChatApp() {
     return sessions.filter((s) => s.title.toLowerCase().includes(q));
   }, [sessions, sessionSearch]);
 
-  const groupedSessions = useMemo(
-    () => groupSessionsByDate(filteredSessions),
-    [filteredSessions],
-  );
+  const groupedSessions = useMemo(() => groupSessionsByDate(filteredSessions), [filteredSessions]);
 
   const starters = STARTERS_BY_SCOPE[activeScope] ?? STARTERS_BY_SCOPE.auto;
 
   const renderSidebarContent = () => (
-    <div className="flex h-full w-[260px] flex-col border-r border-borderSubtle bg-surface">
-      {/* Top Action: New Chat + Workspace Scope */}
-      <div className="space-y-3 border-b border-borderSubtle p-3">
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <Shield className="h-4 w-4 text-sovereign" aria-hidden="true" />
-            <span className="text-sm font-semibold tracking-tight text-textPrimary">
-              Sovereign AI
-            </span>
-          </div>
-          <button
-            type="button"
-            aria-label="Collapse sidebar"
-            onClick={() => {
-              setSidebarCollapsed(true);
-              setMobileMenuOpen(false);
-            }}
-            className="rounded-md p-1 text-textSecondary transition hover:bg-elevated hover:text-textPrimary"
-          >
-            <PanelLeftClose className="h-4 w-4" aria-hidden="true" />
-          </button>
-        </div>
-
+    <aside className="rail">
+      <div className="brand">
+        <span className="brandMark" />
+        Agentic RAG
         <button
-          type="button"
-          onClick={handleNewChat}
-          className="flex w-full items-center justify-center gap-2 rounded-lg bg-sovereign px-3 py-2 text-xs font-semibold text-slate-950 transition hover:bg-emerald-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sovereign"
+          aria-label="Collapse sidebar"
+          onClick={() => (mobileMenuOpen ? setMobileMenuOpen(false) : setSidebarCollapsed(true))}
         >
-          <Plus className="h-4 w-4" aria-hidden="true" />
-          <span>New Chat</span>
+          <PanelLeftClose />
         </button>
-
-        {/* Clean Workspace / Collection Selector */}
-        <div className="space-y-1.5">
-          <div className="flex items-center justify-between">
-            <label
-              htmlFor="chat-scope-select"
-              className="text-[11px] font-medium text-textSecondary"
-            >
-              Knowledge Scope
-            </label>
-            <button
-              type="button"
-              onClick={() => setShowUploadModal(true)}
-              className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-sovereign hover:bg-sovereign/10"
-            >
-              <Upload className="h-3 w-3" aria-hidden="true" />
-              <span>Upload</span>
-            </button>
-          </div>
-          <select
-            id="chat-scope-select"
-            aria-label="Knowledge Scope"
-            value={activeScope}
-            onChange={(e) => setActiveScope(e.target.value)}
-            className="w-full rounded-lg border border-borderSubtle bg-canvas px-2.5 py-1.5 text-xs text-textPrimary focus:border-sovereign focus:outline-none"
-          >
-            <option value="auto">All Collections (Auto)</option>
-            {collections.map((col) => (
-              <option key={col.id} value={col.id}>
-                {friendlyCollectionName(col)} ({col.document_count})
-              </option>
-            ))}
-          </select>
-        </div>
-
-        {collections.length === 0 && (
-          <button
-            type="button"
-            disabled={isSeeding}
-            onClick={() => void handleSeedDemos()}
-            className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-sovereign/40 bg-sovereign/10 px-2.5 py-1.5 text-xs font-medium text-sovereign transition hover:bg-sovereign/20 disabled:opacity-50"
-          >
-            <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>{isSeeding ? "Loading Demo Docs..." : "Load Demo Knowledge Base"}</span>
-          </button>
-        )}
       </div>
-
-      {/* Middle: Search + Past Sessions Grouped by Date */}
-      <div className="flex min-h-0 flex-1 flex-col p-3">
-        <div className="relative mb-2.5">
-          <Search
-            className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-textSecondary"
-            aria-hidden="true"
-          />
+      <button className="newChat" onClick={handleNewChat}>
+        <Plus />
+        New chat
+      </button>
+      <nav>
+        <button
+          onClick={() => {
+            setSearchOpen(!searchOpen);
+            setSessionSearch("");
+          }}
+          aria-expanded={searchOpen}
+        >
+          <Search />
+          Search chats
+        </button>
+        {searchOpen && (
           <input
             type="search"
+            autoFocus
             value={sessionSearch}
             onChange={(e) => setSessionSearch(e.target.value)}
             placeholder="Search conversations..."
             aria-label="Search conversations"
-            className="w-full rounded-lg border border-borderSubtle bg-canvas py-1.5 pl-8 pr-2.5 text-xs text-textPrimary placeholder:text-textSecondary focus:border-sovereign focus:outline-none"
           />
-        </div>
-
+        )}
+        <Link href="/studio?tab=kb">
+          <BookOpen />
+          Knowledge base
+        </Link>
+        <Link href="/studio">
+          <Terminal />
+          Developer Studio
+        </Link>
+      </nav>
+      <div className="recent">
+        <h2>Recent chats</h2>
         <div className="min-h-0 flex-1 space-y-4 overflow-y-auto pr-0.5">
           {groupedSessions.length === 0 ? (
-            <p className="py-6 text-center text-xs text-textSecondary">
+            <p className="px-2 text-[13px] leading-5 text-textSecondary">
               {sessionSearch ? "No matching chats." : "Your recent conversations appear here."}
             </p>
           ) : (
@@ -1266,7 +1224,7 @@ export function ChatApp() {
                             />
                             <span className="truncate">{sess.title}</span>
                           </button>
-                          <div className="flex shrink-0 items-center gap-0.5 opacity-70 transition group-hover:opacity-100">
+                          <div className="flex shrink-0 items-center gap-0.5 transition md:opacity-0 group-hover:opacity-100 group-focus-within:opacity-100">
                             <button
                               type="button"
                               aria-label={`Rename ${sess.title}`}
@@ -1298,57 +1256,33 @@ export function ChatApp() {
         </div>
       </div>
 
-      {/* Bottom: Friendly Privacy Mode Toggle + Developer Studio Link */}
-      <div className="space-y-2 border-t border-borderSubtle p-3">
-        <div
-          role="group"
-          aria-label="Privacy and speed mode"
-          className="grid grid-cols-2 gap-1 rounded-lg border border-borderSubtle bg-canvas p-1"
+      <nav className="railFoot">
+        <button
+          aria-label="Provider Settings"
+          onClick={() => {
+            setMobileMenuOpen(false);
+            setShowProviderDrawer(true);
+          }}
         >
-          <button
-            type="button"
-            disabled={isStreaming}
-            onClick={() => setModePersisted("LOCAL_ONPREM")}
-            className={`flex items-center justify-center gap-1 rounded-md px-2 py-1.5 text-[11px] font-medium transition ${
-              inferenceMode === "LOCAL_ONPREM"
-                ? "bg-sovereign/20 text-sovereign ring-1 ring-sovereign/40"
-                : "text-textSecondary hover:text-textPrimary"
-            }`}
-          >
-            <ShieldCheck className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            <span>Private Local</span>
-          </button>
-          <button
-            type="button"
-            disabled={isStreaming}
-            onClick={() => setModePersisted("CLOUD_API")}
-            className={`flex items-center justify-center gap-1 rounded-md px-2 py-1.5 text-[11px] font-medium transition ${
-              inferenceMode === "CLOUD_API"
-                ? "bg-cloud/20 text-indigo-300 ring-1 ring-cloud/40"
-                : "text-textSecondary hover:text-textPrimary"
-            }`}
-          >
-            <CloudLightning className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            <span>Fast Cloud</span>
-          </button>
-        </div>
-
-        <Link
-          href="/studio"
-          className="flex w-full items-center justify-between rounded-lg border border-borderSubtle/80 bg-canvas/60 px-3 py-2 text-xs font-medium text-textSecondary transition hover:border-sovereign/40 hover:text-textPrimary"
+          <Settings2 />
+          Provider settings
+        </button>
+        <a
+          href="https://github.com/amirulhazym/sovereign-agentic-rag"
+          target="_blank"
+          rel="noreferrer"
         >
-          <span className="flex items-center gap-2">
-            <Terminal className="h-3.5 w-3.5 text-sovereign" aria-hidden="true" />
-            <span>Developer Studio</span>
-          </span>
-          <span aria-hidden="true">-&gt;</span>
-        </Link>
-      </div>
-    </div>
+          <HelpCircle />
+          Help &amp; docs
+          <ArrowUpRight className="ml-auto" />
+        </a>
+      </nav>
+    </aside>
   );
 
+  const empty = messages.length === 0;
   return (
-    <div className="flex h-screen overflow-hidden bg-canvas text-textPrimary">
+    <div className="flex h-dvh overflow-hidden bg-canvas text-textPrimary">
       {/* Desktop Collapsible Left Sidebar */}
       {!sidebarCollapsed && <div className="hidden lg:flex">{renderSidebarContent()}</div>}
 
@@ -1367,9 +1301,8 @@ export function ChatApp() {
 
       {/* Center Main Chat Canvas */}
       <main className="flex min-w-0 flex-1 flex-col bg-canvas">
-        {/* Minimal Calm Header */}
-        <header className="flex h-14 shrink-0 items-center justify-between border-b border-borderSubtle/70 bg-canvas/90 px-4">
-          <div className="flex items-center gap-2.5">
+        <header className="chatBar">
+          <div className="flex items-center gap-2">
             <button
               type="button"
               aria-label="Open menu"
@@ -1388,16 +1321,27 @@ export function ChatApp() {
                 <PanelLeftOpen className="h-4 w-4" aria-hidden="true" />
               </button>
             )}
-            <div className="flex items-center gap-2">
-              <span className="text-sm font-medium text-textPrimary">{activeScopeLabel}</span>
-            </div>
+            <label className="modePicker">
+              {inferenceMode === "LOCAL_ONPREM" ? <ShieldCheck /> : <CloudLightning />}
+              {inferenceMode === "LOCAL_ONPREM" ? "Private local" : "Fast cloud"}
+              <ChevronDown />
+              <select
+                aria-label="Inference mode"
+                disabled={isStreaming}
+                value={inferenceMode}
+                onChange={(e) => setModePersisted(e.target.value as InferenceMode)}
+              >
+                <option value="LOCAL_ONPREM">Private Local Mode</option>
+                <option value="CLOUD_API">Fast Cloud Mode</option>
+              </select>
+            </label>
           </div>
 
           <div className="flex items-center gap-2">
             {statusNotice && (
               <span
                 role="status"
-                className="rounded-full border border-sovereign/30 bg-sovereign/10 px-2.5 py-1 text-[11px] text-emerald-200"
+                className="fixed left-1/2 top-4 z-[70] -translate-x-1/2 rounded-xl bg-textPrimary px-4 py-3 text-sm text-white shadow-lg"
               >
                 {statusNotice}
               </span>
@@ -1415,468 +1359,423 @@ export function ChatApp() {
                 {quotaStatus.daily_remaining}/{quotaStatus.daily_limit} day
               </span>
             ) : null}
-            <button
-              type="button"
-              aria-label="Provider Settings"
-              onClick={() => setShowProviderDrawer(true)}
-              className="inline-flex items-center gap-1 rounded-full border border-borderSubtle bg-surface px-2.5 py-1 text-[11px] font-medium text-textSecondary transition hover:border-sovereign/50 hover:text-textPrimary"
+            <a
+              className="repoLink"
+              href="https://github.com/amirulhazym/sovereign-agentic-rag"
+              aria-label="View on GitHub"
+              target="_blank"
+              rel="noreferrer"
             >
-              <Sliders className="h-3 w-3 text-sovereign" aria-hidden="true" />
-              <span className="hidden md:inline">Provider / BYOK</span>
-            </button>
-            <span
-              className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium ${
-                inferenceMode === "LOCAL_ONPREM"
-                  ? "border-sovereign/35 bg-sovereign/10 text-sovereign"
-                  : "border-cloud/35 bg-cloud/10 text-indigo-300"
-              }`}
-            >
-              {inferenceMode === "LOCAL_ONPREM" ? (
-                <>
-                  <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Private Local Mode</span>
-                </>
-              ) : (
-                <>
-                  <CloudLightning className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Fast Cloud Mode</span>
-                </>
-              )}
-            </span>
+              <Github size={19} />
+            </a>
+            <Signup />
           </div>
         </header>
-
-        {/* Scrollable Conversation Area */}
-        <div className="flex-1 overflow-y-auto px-4 py-6">
-          {messages.length === 0 ? (
-            <div className="mx-auto flex max-w-2xl flex-col items-center justify-center py-12 text-center">
-              <div className="mb-4 flex h-12 w-12 items-center justify-center rounded-2xl border border-sovereign/30 bg-sovereign/10">
-                <Shield className="h-6 w-6 text-sovereign" aria-hidden="true" />
-              </div>
-              <h1 className="text-2xl font-semibold tracking-tight text-textPrimary">
-                How can I help with your documents today?
-              </h1>
-              <p className="mt-2 max-w-lg text-sm text-textSecondary">
-                Ask in English, Bahasa Melayu, or mixed workplace BM-EN. Every answer is grounded
-                strictly in your verified internal documents with clickable page citations.
-              </p>
-
-              <div className="mt-8 grid w-full gap-3 text-left sm:grid-cols-2">
-                {starters.map((item) => (
-                  <button
-                    key={item.title}
-                    type="button"
-                    disabled={isStreaming}
-                    onClick={() => void handleSendQuestion(item.prompt)}
-                    className="group rounded-xl border border-borderSubtle bg-surface/80 p-4 transition hover:border-sovereign/50 hover:bg-elevated focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sovereign disabled:opacity-50"
-                  >
-                    <p className="text-xs font-semibold text-textPrimary group-hover:text-sovereign">
-                      {item.title}
-                    </p>
-                    <p className="mt-1 text-xs leading-relaxed text-textSecondary">{item.prompt}</p>
-                  </button>
-                ))}
-              </div>
-            </div>
+        <div className={empty ? "start" : "thread"}>
+          {empty ? (
+            <Welcome />
           ) : (
-            <div className="mx-auto max-w-3xl space-y-6 pb-4">
-              {messages.map((turn, idx) => {
-                const isLastAssistant =
-                  turn.role === "assistant" && idx === messages.length - 1;
-                const isActivelyStreamingTurn = isLastAssistant && isStreaming;
+            <div className="flex-1 overflow-y-auto px-4 py-6">
+              <div className="mx-auto max-w-3xl space-y-6 pb-4">
+                {messages.map((turn, idx) => {
+                  const isLastAssistant = turn.role === "assistant" && idx === messages.length - 1;
+                  const isActivelyStreamingTurn = isLastAssistant && isStreaming;
 
-                if (turn.role === "user") {
-                  return (
-                    <div key={turn.id} className="flex justify-end">
-                      <div className="max-w-[82%] rounded-2xl rounded-tr-sm bg-elevated px-4 py-3 text-[14.5px] leading-relaxed text-textPrimary">
-                        {turn.content}
+                  if (turn.role === "user") {
+                    return (
+                      <div key={turn.id} className="flex justify-end">
+                        <div className="max-w-[82%] rounded-2xl rounded-tr-sm bg-elevated px-4 py-3 text-[14.5px] leading-relaxed text-textPrimary">
+                          {turn.content}
+                        </div>
                       </div>
-                    </div>
-                  );
-                }
+                    );
+                  }
 
-                const showTracePill =
-                  !isActivelyStreamingTurn &&
-                  turn.streamStatus === "completed" &&
-                  !turn.errorBanner &&
-                  Boolean(
-                    turn.routedCollectionName ||
+                  const showTracePill =
+                    !isActivelyStreamingTurn &&
+                    turn.streamStatus === "completed" &&
+                    !turn.errorBanner &&
+                    Boolean(
+                      turn.routedCollectionName ||
                       turn.intentRoute ||
                       (turn.searchedCollectionNames && turn.searchedCollectionNames.length > 0),
+                    );
+                  const isTraceExpanded = Boolean(expandedTraces[turn.id]);
+                  const topScore = showTracePill ? computeTopRerankerScore(turn) : null;
+                  const rewrittenQueries = showTracePill ? extractRewrittenQueries(turn) : [];
+                  const isRefusalCard = Boolean(
+                    turn.refusalTriggered && turn.citations.length === 0,
                   );
-                const isTraceExpanded = Boolean(expandedTraces[turn.id]);
-                const topScore = showTracePill ? computeTopRerankerScore(turn) : null;
-                const rewrittenQueries = showTracePill ? extractRewrittenQueries(turn) : [];
-                const isRefusalCard = Boolean(turn.refusalTriggered && turn.citations.length === 0);
-                const isErrorCard = Boolean(turn.errorBanner);
-                const canSearchAll =
-                  (turn.requestedScope && turn.requestedScope !== "auto") ||
-                  activeScope !== "auto";
-                const canExplainPrevious = hasPriorGroundedTurnBefore(idx);
+                  const isErrorCard = Boolean(turn.errorBanner);
+                  const canSearchAll =
+                    (turn.requestedScope && turn.requestedScope !== "auto") ||
+                    activeScope !== "auto";
+                  const canExplainPrevious = hasPriorGroundedTurnBefore(idx);
 
-                return (
-                  <div key={turn.id} className="space-y-2">
-                    {/* Calm Human-Friendly Live Streaming Status */}
-                    {isActivelyStreamingTurn && (
-                      <div className="inline-flex items-center gap-2 rounded-full border border-borderSubtle bg-surface px-3 py-1 text-xs text-textSecondary">
-                        <Loader2
-                          className="h-3.5 w-3.5 animate-spin text-sovereign"
-                          aria-hidden="true"
-                        />
-                        <span>
-                          {translateNodeToFriendlyStatus(streamingNodes, activeScopeLabel)}
-                        </span>
-                      </div>
-                    )}
-
-                    {/* Sleek 1-Line Collapsible Agentic Trace Pill (Collapsed by Default) */}
-                    {showTracePill && (
-                      <div className="space-y-1.5">
-                        <div className="inline-flex flex-wrap items-center gap-2 rounded-full border border-borderSubtle/80 bg-surface/90 px-3 py-1 text-[11px] text-textSecondary">
-                          <FolderOpen
-                            className={`h-3 w-3 shrink-0 ${
-                              isRefusalCard ? "text-warning" : "text-sovereign"
-                            }`}
+                  return (
+                    <div key={turn.id} className="space-y-2">
+                      {/* Calm Human-Friendly Live Streaming Status */}
+                      {isActivelyStreamingTurn && (
+                        <div className="inline-flex items-center gap-2 rounded-full border border-borderSubtle bg-surface px-3 py-1 text-xs text-textSecondary">
+                          <Loader2
+                            className="h-3.5 w-3.5 animate-spin text-sovereign"
                             aria-hidden="true"
                           />
-                          <span className="text-textPrimary/90">
-                            {buildCollapsedTraceLabel(turn)}
+                          <span>
+                            {translateNodeToFriendlyStatus(streamingNodes, activeScopeLabel)}
                           </span>
-                          <button
-                            type="button"
-                            aria-expanded={isTraceExpanded}
-                            onClick={() =>
-                              setExpandedTraces((prev) => ({
-                                ...prev,
-                                [turn.id]: !prev[turn.id],
-                              }))
-                            }
-                            className="inline-flex items-center gap-0.5 rounded-full border border-borderSubtle bg-canvas px-2 py-0.5 text-[10px] font-medium text-textSecondary transition hover:border-sovereign/50 hover:text-textPrimary"
-                          >
-                            <span>Steps</span>
-                            {isTraceExpanded ? (
-                              <ChevronUp className="h-3 w-3" aria-hidden="true" />
-                            ) : (
-                              <ChevronDown className="h-3 w-3" aria-hidden="true" />
-                            )}
-                          </button>
-                          <Link
-                            href={
-                              turn.traceId
-                                ? `/studio?trace=${encodeURIComponent(turn.traceId)}`
-                                : "/studio"
-                            }
-                            className="inline-flex items-center gap-0.5 rounded-full px-1.5 py-0.5 text-[10px] font-medium text-sovereign transition hover:bg-sovereign/10 hover:text-emerald-300"
-                          >
-                            <span>Inspect in Studio</span>
-                            <ArrowUpRight className="h-3 w-3" aria-hidden="true" />
-                          </Link>
                         </div>
-
-                        {isTraceExpanded && (
-                          <div className="rounded-xl border border-borderSubtle bg-surface/90 px-3.5 py-2.5 text-[11px] text-textSecondary">
-                            <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 font-mono">
-                              <span>
-                                <strong className="text-textPrimary">Intent:</strong>{" "}
-                                <span className="text-sovereign">
-                                  {turn.intentRoute ?? "single_collection"}
-                                </span>
-                              </span>
-                              <span>
-                                <strong className="text-textPrimary">Collections:</strong>{" "}
-                                {(turn.searchedCollectionNames &&
-                                turn.searchedCollectionNames.length > 0
-                                  ? turn.searchedCollectionNames
-                                  : [turn.routedCollectionName || activeScopeLabel]
-                                ).join(" -> ")}
-                                {turn.fallbackApplied ? " (Fallback)" : ""}
-                              </span>
-                              {topScore !== null && (
-                                <span>
-                                  <strong className="text-textPrimary">Top Reranker:</strong>{" "}
-                                  <span className="text-emerald-300">{topScore.toFixed(2)}</span>
-                                </span>
-                              )}
-                              <span>
-                                <strong className="text-textPrimary">Result:</strong>{" "}
-                                <span className={isRefusalCard ? "text-warning" : "text-sovereign"}>
-                                  {isRefusalCard
-                                    ? "Graceful Refusal"
-                                    : `Grounded (${turn.citations.length} source${turn.citations.length === 1 ? "" : "s"})`}
-                                </span>
-                              </span>
-                              {typeof turn.totalLatencyMs === "number" && turn.totalLatencyMs > 0 && (
-                                <span>{(turn.totalLatencyMs / 1000).toFixed(2)}s</span>
-                              )}
-                            </div>
-                            {rewrittenQueries.length > 0 && (
-                              <p className="mt-1.5 font-mono text-[10px] text-textSecondary">
-                                <span className="text-textPrimary">Queries: </span>
-                                {rewrittenQueries.join(" | ")}
-                              </p>
-                            )}
-                            {turn.agentTrace &&
-                              turn.agentTrace.some((s) => s.node.startsWith("Tool:")) && (
-                                <div className="mt-2 space-y-1 border-t border-borderSubtle/60 pt-2">
-                                  <p className="font-mono text-[10px] font-semibold uppercase text-textPrimary">
-                                    Agentic Tool Calls
-                                  </p>
-                                  {turn.agentTrace
-                                    .filter((s) => s.node.startsWith("Tool:"))
-                                    .map((step, sIdx) => (
-                                      <div
-                                        key={`${step.node}-${step.attempt}-${sIdx}`}
-                                        className="flex flex-wrap items-center justify-between gap-2 rounded border border-borderSubtle/60 bg-canvas/70 px-2 py-1 font-mono text-[10px]"
-                                      >
-                                        <span className="font-semibold text-sovereign">
-                                          Step {step.attempt}: {step.node.slice(5)}
-                                        </span>
-                                        <span className="truncate text-textSecondary">
-                                          {step.metadata?.arguments
-                                            ? JSON.stringify(step.metadata.arguments)
-                                            : step.detail}
-                                        </span>
-                                        <span className="text-textSecondary">
-                                          {step.latency_ms}ms
-                                        </span>
-                                      </div>
-                                    ))}
-                                </div>
-                              )}
-                          </div>
-                        )}
-                      </div>
-                    )}
-
-                    {/* Assistant Answer Body */}
-                    <div className="rounded-2xl border border-borderSubtle/70 bg-surface/60 px-5 py-4">
-                      {turn.content ? (
-                        <MarkdownAnswer
-                          content={turn.content}
-                          citations={turn.citations}
-                          onSelectCitation={setSelectedCitation}
-                          friendlyCitations={true}
-                        />
-                      ) : isActivelyStreamingTurn ? (
-                        <p className="text-sm text-textSecondary">Preparing response...</p>
-                      ) : turn.stoppedByUser && !turn.errorBanner ? (
-                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-warning">
-                          <span>Generation stopped before any text was received.</span>
-                          <button
-                            type="button"
-                            onClick={() => handleRegenerate(idx)}
-                            className="rounded-md border border-borderSubtle bg-canvas px-2.5 py-1 text-[11px] font-medium text-textPrimary hover:bg-elevated"
-                          >
-                            Retry
-                          </button>
-                        </div>
-                      ) : null}
-
-                      {turn.stoppedByUser && turn.content && (
-                        <p className="mt-2 text-xs text-warning">Generation stopped.</p>
                       )}
 
-                      {/* Localized Honest Refusal Callout + Actionable Recovery Buttons */}
-                      {isRefusalCard && (
-                        <div className="mt-3 space-y-2.5 rounded-xl border border-warning/35 bg-warning/10 px-3.5 py-3 text-xs text-amber-200">
-                          <div className="flex items-start gap-2">
-                            <AlertTriangle
-                              className="mt-0.5 h-4 w-4 shrink-0 text-warning"
+                      {/* Sleek 1-Line Collapsible Agentic Trace Pill (Collapsed by Default) */}
+                      {showTracePill && (
+                        <div className="space-y-1.5">
+                          <div className="inline-flex flex-wrap items-center gap-2 rounded-full border border-borderSubtle/80 bg-surface/90 px-3 py-1 text-[11px] text-textSecondary">
+                            <FolderOpen
+                              className={`h-3 w-3 shrink-0 ${
+                                isRefusalCard ? "text-warning" : "text-sovereign"
+                              }`}
                               aria-hidden="true"
                             />
-                            <span>{buildLocalizedRefusalWarning(turn)}</span>
-                          </div>
-                          <div className="flex flex-wrap items-center gap-2 pl-6">
-                            {canSearchAll && (
-                              <button
-                                type="button"
-                                disabled={isStreaming}
-                                onClick={() => handleRegenerate(idx, "auto")}
-                                className="inline-flex items-center gap-1 rounded-lg border border-warning/40 bg-canvas px-2.5 py-1 text-[11px] font-medium text-textPrimary transition hover:border-sovereign hover:text-sovereign disabled:opacity-50"
-                              >
-                                <Layers className="h-3 w-3" aria-hidden="true" />
-                                <span>Search All Collections</span>
-                              </button>
-                            )}
-                            {canExplainPrevious && (
-                              <button
-                                type="button"
-                                disabled={isStreaming}
-                                onClick={() =>
-                                  void handleSendQuestion(
-                                    "Can you simply explain the previous answer?",
-                                  )
-                                }
-                                className="inline-flex items-center gap-1 rounded-lg border border-sovereign/40 bg-sovereign/10 px-2.5 py-1 text-[11px] font-medium text-emerald-200 transition hover:bg-sovereign/20 disabled:opacity-50"
-                              >
-                                <HelpCircle className="h-3 w-3" aria-hidden="true" />
-                                <span>Explain Previous Answer</span>
-                              </button>
-                            )}
+                            <span className="text-textPrimary/90">
+                              {buildCollapsedTraceLabel(turn)}
+                            </span>
                             <button
                               type="button"
-                              disabled={isStreaming}
-                              onClick={() => handleRegenerate(idx)}
-                              className="inline-flex items-center gap-1 rounded-lg border border-borderSubtle bg-canvas px-2.5 py-1 text-[11px] font-medium text-textPrimary transition hover:bg-elevated disabled:opacity-50"
+                              aria-expanded={isTraceExpanded}
+                              onClick={() =>
+                                setExpandedTraces((prev) => ({
+                                  ...prev,
+                                  [turn.id]: !prev[turn.id],
+                                }))
+                              }
+                              className="inline-flex items-center gap-0.5 rounded-full border border-borderSubtle bg-canvas px-2 py-0.5 text-[10px] font-medium text-textSecondary transition hover:border-sovereign/50 hover:text-textPrimary"
                             >
-                              <RefreshCw className="h-3 w-3" aria-hidden="true" />
-                              <span>Retry</span>
+                              <span>Steps</span>
+                              {isTraceExpanded ? (
+                                <ChevronUp className="h-3 w-3" aria-hidden="true" />
+                              ) : (
+                                <ChevronDown className="h-3 w-3" aria-hidden="true" />
+                              )}
                             </button>
+                            <Link
+                              href={
+                                turn.traceId
+                                  ? `/studio?trace=${encodeURIComponent(turn.traceId)}`
+                                  : "/studio"
+                              }
+                              className="inline-flex items-center gap-0.5 rounded-full px-1.5 py-0.5 text-[10px] font-medium text-sovereign transition hover:bg-sovereign/10 hover:text-emerald-300"
+                            >
+                              <span>Inspect in Studio</span>
+                              <ArrowUpRight className="h-3 w-3" aria-hidden="true" />
+                            </Link>
                           </div>
+
+                          {isTraceExpanded && (
+                            <div className="rounded-xl border border-borderSubtle bg-surface/90 px-3.5 py-2.5 text-[11px] text-textSecondary">
+                              <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 font-mono">
+                                <span>
+                                  <strong className="text-textPrimary">Intent:</strong>{" "}
+                                  <span className="text-sovereign">
+                                    {turn.intentRoute ?? "single_collection"}
+                                  </span>
+                                </span>
+                                <span>
+                                  <strong className="text-textPrimary">Collections:</strong>{" "}
+                                  {(turn.searchedCollectionNames &&
+                                  turn.searchedCollectionNames.length > 0
+                                    ? turn.searchedCollectionNames
+                                    : [turn.routedCollectionName || activeScopeLabel]
+                                  ).join(" -> ")}
+                                  {turn.fallbackApplied ? " (Fallback)" : ""}
+                                </span>
+                                {topScore !== null && (
+                                  <span>
+                                    <strong className="text-textPrimary">Top Reranker:</strong>{" "}
+                                    <span className="text-emerald-300">{topScore.toFixed(2)}</span>
+                                  </span>
+                                )}
+                                <span>
+                                  <strong className="text-textPrimary">Result:</strong>{" "}
+                                  <span
+                                    className={isRefusalCard ? "text-warning" : "text-sovereign"}
+                                  >
+                                    {isRefusalCard
+                                      ? "Graceful Refusal"
+                                      : `Grounded (${turn.citations.length} source${turn.citations.length === 1 ? "" : "s"})`}
+                                  </span>
+                                </span>
+                                {typeof turn.totalLatencyMs === "number" &&
+                                  turn.totalLatencyMs > 0 && (
+                                    <span>{(turn.totalLatencyMs / 1000).toFixed(2)}s</span>
+                                  )}
+                              </div>
+                              {rewrittenQueries.length > 0 && (
+                                <p className="mt-1.5 font-mono text-[10px] text-textSecondary">
+                                  <span className="text-textPrimary">Queries: </span>
+                                  {rewrittenQueries.join(" | ")}
+                                </p>
+                              )}
+                              {turn.agentTrace &&
+                                turn.agentTrace.some((s) => s.node.startsWith("Tool:")) && (
+                                  <div className="mt-2 space-y-1 border-t border-borderSubtle/60 pt-2">
+                                    <p className="font-mono text-[10px] font-semibold uppercase text-textPrimary">
+                                      Agentic Tool Calls
+                                    </p>
+                                    {turn.agentTrace
+                                      .filter((s) => s.node.startsWith("Tool:"))
+                                      .map((step, sIdx) => (
+                                        <div
+                                          key={`${step.node}-${step.attempt}-${sIdx}`}
+                                          className="flex flex-wrap items-center justify-between gap-2 rounded border border-borderSubtle/60 bg-canvas/70 px-2 py-1 font-mono text-[10px]"
+                                        >
+                                          <span className="font-semibold text-sovereign">
+                                            Step {step.attempt}: {step.node.slice(5)}
+                                          </span>
+                                          <span className="truncate text-textSecondary">
+                                            {step.metadata?.arguments
+                                              ? JSON.stringify(step.metadata.arguments)
+                                              : step.detail}
+                                          </span>
+                                          <span className="text-textSecondary">
+                                            {step.latency_ms}ms
+                                          </span>
+                                        </div>
+                                      ))}
+                                  </div>
+                                )}
+                            </div>
+                          )}
                         </div>
                       )}
 
-                      {/* Recoverable Stream / Connection Error Card */}
-                      {turn.errorBanner && (
-                        <div
-                          role="alert"
-                          className="mt-3 space-y-2.5 rounded-xl border border-danger/40 bg-danger/10 px-3.5 py-3 text-xs text-rose-200"
-                        >
-                          <div className="flex items-start gap-2">
-                            <AlertCircle
-                              className="mt-0.5 h-4 w-4 shrink-0 text-danger"
-                              aria-hidden="true"
-                            />
-                            <div>
-                              <p className="font-mono text-[10px] uppercase tracking-wider text-rose-300">
-                                {turn.errorBanner.code}
-                              </p>
-                              <p className="mt-0.5">{turn.errorBanner.message}</p>
-                            </div>
-                          </div>
-                          <div className="flex flex-wrap items-center gap-2 pl-6">
+                      {/* Assistant Answer Body */}
+                      <div className="rounded-2xl border border-borderSubtle/70 bg-surface/60 px-5 py-4">
+                        {turn.content ? (
+                          <MarkdownAnswer
+                            content={turn.content}
+                            citations={turn.citations}
+                            onSelectCitation={setSelectedCitation}
+                            friendlyCitations={true}
+                          />
+                        ) : isActivelyStreamingTurn ? (
+                          <p className="text-sm text-textSecondary">Preparing response...</p>
+                        ) : turn.stoppedByUser && !turn.errorBanner ? (
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-warning">
+                            <span>Generation stopped before any text was received.</span>
                             <button
                               type="button"
-                              disabled={isStreaming}
                               onClick={() => handleRegenerate(idx)}
-                              className="rounded-md border border-danger/40 bg-surface px-2.5 py-1 text-[11px] font-medium text-textPrimary transition hover:bg-elevated disabled:opacity-50"
+                              className="rounded-md border border-borderSubtle bg-canvas px-2.5 py-1 text-[11px] font-medium text-textPrimary hover:bg-elevated"
                             >
                               Retry
                             </button>
-                            {inferenceMode === "LOCAL_ONPREM" && (
+                          </div>
+                        ) : null}
+
+                        {turn.stoppedByUser && turn.content && (
+                          <p className="mt-2 text-xs text-warning">Generation stopped.</p>
+                        )}
+
+                        {/* Localized Honest Refusal Callout + Actionable Recovery Buttons */}
+                        {isRefusalCard && (
+                          <div className="mt-3 space-y-2.5 rounded-xl border border-warning/35 bg-warning/10 px-3.5 py-3 text-xs text-amber-200">
+                            <div className="flex items-start gap-2">
+                              <AlertTriangle
+                                className="mt-0.5 h-4 w-4 shrink-0 text-warning"
+                                aria-hidden="true"
+                              />
+                              <span>{buildLocalizedRefusalWarning(turn)}</span>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-2 pl-6">
+                              {canSearchAll && (
+                                <button
+                                  type="button"
+                                  disabled={isStreaming}
+                                  onClick={() => handleRegenerate(idx, "auto")}
+                                  className="inline-flex items-center gap-1 rounded-lg border border-warning/40 bg-canvas px-2.5 py-1 text-[11px] font-medium text-textPrimary transition hover:border-sovereign hover:text-sovereign disabled:opacity-50"
+                                >
+                                  <Layers className="h-3 w-3" aria-hidden="true" />
+                                  <span>Search All Collections</span>
+                                </button>
+                              )}
+                              {canExplainPrevious && (
+                                <button
+                                  type="button"
+                                  disabled={isStreaming}
+                                  onClick={() =>
+                                    void handleSendQuestion(
+                                      "Can you simply explain the previous answer?",
+                                    )
+                                  }
+                                  className="inline-flex items-center gap-1 rounded-lg border border-sovereign/40 bg-sovereign/10 px-2.5 py-1 text-[11px] font-medium text-emerald-200 transition hover:bg-sovereign/20 disabled:opacity-50"
+                                >
+                                  <HelpCircle className="h-3 w-3" aria-hidden="true" />
+                                  <span>Explain Previous Answer</span>
+                                </button>
+                              )}
                               <button
                                 type="button"
                                 disabled={isStreaming}
-                                onClick={() => handleRegenerate(idx, undefined, "CLOUD_API")}
-                                className="inline-flex items-center gap-1 rounded-md border border-cloud/50 bg-cloud/20 px-2.5 py-1 text-[11px] font-medium text-indigo-200 transition hover:bg-cloud/30 disabled:opacity-50"
+                                onClick={() => handleRegenerate(idx)}
+                                className="inline-flex items-center gap-1 rounded-lg border border-borderSubtle bg-canvas px-2.5 py-1 text-[11px] font-medium text-textPrimary transition hover:bg-elevated disabled:opacity-50"
                               >
-                                <CloudLightning className="h-3 w-3" aria-hidden="true" />
-                                <span>Switch to Cloud Mode</span>
+                                <RefreshCw className="h-3 w-3" aria-hidden="true" />
+                                <span>Retry</span>
+                              </button>
+                            </div>
+                          </div>
+                        )}
+
+                        {/* Recoverable Stream / Connection Error Card */}
+                        {turn.errorBanner && (
+                          <div
+                            role="alert"
+                            className="mt-3 space-y-2.5 rounded-xl border border-danger/40 bg-danger/10 px-3.5 py-3 text-xs text-rose-200"
+                          >
+                            <div className="flex items-start gap-2">
+                              <AlertCircle
+                                className="mt-0.5 h-4 w-4 shrink-0 text-danger"
+                                aria-hidden="true"
+                              />
+                              <div>
+                                <p className="font-mono text-[10px] uppercase tracking-wider text-rose-300">
+                                  {turn.errorBanner.code}
+                                </p>
+                                <p className="mt-0.5">{turn.errorBanner.message}</p>
+                              </div>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-2 pl-6">
+                              <button
+                                type="button"
+                                disabled={isStreaming}
+                                onClick={() => handleRegenerate(idx)}
+                                className="rounded-md border border-danger/40 bg-surface px-2.5 py-1 text-[11px] font-medium text-textPrimary transition hover:bg-elevated disabled:opacity-50"
+                              >
+                                Retry
+                              </button>
+                              {inferenceMode === "LOCAL_ONPREM" && (
+                                <button
+                                  type="button"
+                                  disabled={isStreaming}
+                                  onClick={() => handleRegenerate(idx, undefined, "CLOUD_API")}
+                                  className="inline-flex items-center gap-1 rounded-md border border-cloud/50 bg-cloud/20 px-2.5 py-1 text-[11px] font-medium text-indigo-200 transition hover:bg-cloud/30 disabled:opacity-50"
+                                >
+                                  <CloudLightning className="h-3 w-3" aria-hidden="true" />
+                                  <span>Switch to Cloud Mode</span>
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        )}
+
+                        {/* Verified Sources Strip */}
+                        {turn.citations.length > 0 && (
+                          <div className="mt-4 border-t border-borderSubtle/70 pt-3">
+                            <p className="mb-2 text-[11px] font-medium text-textSecondary">
+                              {turn.citationMode === "retrieved_reference"
+                                ? "Referenced Workspace Documents"
+                                : "Sources"}
+                            </p>
+                            <div className="flex flex-wrap gap-2">
+                              {turn.citations.map((cit) => (
+                                <button
+                                  key={cit.citation_key}
+                                  type="button"
+                                  onClick={() => setSelectedCitation(cit)}
+                                  className="citation-pill inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium transition hover:brightness-125 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400"
+                                >
+                                  <FileText className="h-3 w-3 shrink-0" aria-hidden="true" />
+                                  <span>
+                                    {formatFriendlyDocLabel(cit.filename || cit.doc_id)} · p.
+                                    {cit.page}
+                                  </span>
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+
+                        {/* Response Action Bar (Copy hidden on Refusal & Error Cards!) */}
+                        {!isStreaming && turn.content && !isErrorCard && (
+                          <div className="mt-3 flex items-center gap-1 border-t border-borderSubtle/40 pt-2.5">
+                            {!isRefusalCard && (
+                              <button
+                                type="button"
+                                aria-label="Copy response"
+                                onClick={() => void handleCopy(turn)}
+                                className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] text-textSecondary transition hover:bg-elevated hover:text-textPrimary"
+                              >
+                                {copiedId === turn.id ? (
+                                  <>
+                                    <Check
+                                      className="h-3.5 w-3.5 text-sovereign"
+                                      aria-hidden="true"
+                                    />
+                                    <span className="text-sovereign">Copied</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                                    <span>Copy</span>
+                                  </>
+                                )}
                               </button>
                             )}
-                          </div>
-                        </div>
-                      )}
 
-                      {/* Verified Sources Strip */}
-                      {turn.citations.length > 0 && (
-                        <div className="mt-4 border-t border-borderSubtle/70 pt-3">
-                          <p className="mb-2 text-[11px] font-medium text-textSecondary">
-                            {turn.citationMode === "retrieved_reference"
-                              ? "Referenced Workspace Documents"
-                              : "Sources"}
-                          </p>
-                          <div className="flex flex-wrap gap-2">
-                            {turn.citations.map((cit) => (
-                              <button
-                                key={cit.citation_key}
-                                type="button"
-                                onClick={() => setSelectedCitation(cit)}
-                                className="citation-pill inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium transition hover:brightness-125 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400"
-                              >
-                                <FileText className="h-3 w-3 shrink-0" aria-hidden="true" />
-                                <span>
-                                  {formatFriendlyDocLabel(cit.filename || cit.doc_id)} · p.{cit.page}
-                                </span>
-                              </button>
-                            ))}
-                          </div>
-                        </div>
-                      )}
-
-                      {/* Response Action Bar (Copy hidden on Refusal & Error Cards!) */}
-                      {!isStreaming && turn.content && !isErrorCard && (
-                        <div className="mt-3 flex items-center gap-1 border-t border-borderSubtle/40 pt-2.5">
-                          {!isRefusalCard && (
                             <button
                               type="button"
-                              aria-label="Copy response"
-                              onClick={() => void handleCopy(turn)}
+                              aria-label="Regenerate response"
+                              onClick={() => handleRegenerate(idx)}
                               className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] text-textSecondary transition hover:bg-elevated hover:text-textPrimary"
                             >
-                              {copiedId === turn.id ? (
-                                <>
-                                  <Check
-                                    className="h-3.5 w-3.5 text-sovereign"
-                                    aria-hidden="true"
-                                  />
-                                  <span className="text-sovereign">Copied</span>
-                                </>
-                              ) : (
-                                <>
-                                  <Copy className="h-3.5 w-3.5" aria-hidden="true" />
-                                  <span>Copy</span>
-                                </>
-                              )}
+                              <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                              <span>Regenerate</span>
                             </button>
-                          )}
 
-                          <button
-                            type="button"
-                            aria-label="Regenerate response"
-                            onClick={() => handleRegenerate(idx)}
-                            className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] text-textSecondary transition hover:bg-elevated hover:text-textPrimary"
-                          >
-                            <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-                            <span>Regenerate</span>
-                          </button>
-
-                          <div className="ml-auto flex items-center gap-1">
-                            <button
-                              type="button"
-                              aria-label="Helpful response"
-                              onClick={() => void handleFeedback(turn, "up")}
-                              className={`rounded-md p-1.5 transition ${
-                                turn.feedbackRating === "up"
-                                  ? "bg-sovereign/20 text-sovereign"
-                                  : "text-textSecondary hover:bg-elevated hover:text-textPrimary"
-                              }`}
-                            >
-                              <ThumbsUp className="h-3.5 w-3.5" aria-hidden="true" />
-                            </button>
-                            <button
-                              type="button"
-                              aria-label="Needs improvement"
-                              onClick={() => void handleFeedback(turn, "down")}
-                              className={`rounded-md p-1.5 transition ${
-                                turn.feedbackRating === "down"
-                                  ? "bg-danger/20 text-danger"
-                                  : "text-textSecondary hover:bg-elevated hover:text-textPrimary"
-                              }`}
-                            >
-                              <ThumbsDown className="h-3.5 w-3.5" aria-hidden="true" />
-                            </button>
+                            <div className="ml-auto flex items-center gap-1">
+                              <button
+                                type="button"
+                                aria-label="Helpful response"
+                                onClick={() => void handleFeedback(turn, "up")}
+                                className={`rounded-md p-1.5 transition ${
+                                  turn.feedbackRating === "up"
+                                    ? "bg-sovereign/20 text-sovereign"
+                                    : "text-textSecondary hover:bg-elevated hover:text-textPrimary"
+                                }`}
+                              >
+                                <ThumbsUp className="h-3.5 w-3.5" aria-hidden="true" />
+                              </button>
+                              <button
+                                type="button"
+                                aria-label="Needs improvement"
+                                onClick={() => void handleFeedback(turn, "down")}
+                                className={`rounded-md p-1.5 transition ${
+                                  turn.feedbackRating === "down"
+                                    ? "bg-danger/20 text-danger"
+                                    : "text-textSecondary hover:bg-elevated hover:text-textPrimary"
+                                }`}
+                              >
+                                <ThumbsDown className="h-3.5 w-3.5" aria-hidden="true" />
+                              </button>
+                            </div>
                           </div>
-                        </div>
-                      )}
+                        )}
+                      </div>
                     </div>
-                  </div>
-                );
-              })}
-              <div ref={chatEndRef} />
+                  );
+                })}
+                <div ref={chatEndRef} />
+              </div>
             </div>
           )}
-        </div>
-
-        {/* Bottom Composer with Floating Slash Command Palette */}
-        <div className="shrink-0 border-t border-borderSubtle/70 bg-canvas px-4 py-3.5">
-          <div className="relative mx-auto max-w-3xl">
+          <div className="composerWrap">
             {/* Slash Command Popover */}
             {slashMenuMatches.length > 0 && (
               <div
                 role="listbox"
                 aria-label="Slash commands"
-                className="absolute bottom-full left-0 right-0 z-20 mb-2 overflow-hidden rounded-xl border border-borderSubtle bg-surface shadow-2xl"
+                className="absolute bottom-full left-0 right-0 z-20 mb-2 overflow-y-auto rounded-xl border border-borderSubtle bg-surface shadow-2xl"
               >
                 <div className="border-b border-borderSubtle/70 px-3 py-1.5 text-[11px] font-medium text-textSecondary">
                   Quick Commands
@@ -1906,47 +1805,7 @@ export function ChatApp() {
               </div>
             )}
 
-            <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-              <div
-                role="group"
-                aria-label="Retrieval mode"
-                className="inline-flex items-center rounded-lg border border-borderSubtle bg-surface p-0.5 text-[11px]"
-              >
-                <button
-                  type="button"
-                  disabled={isStreaming}
-                  aria-pressed={ragMode === "fast"}
-                  onClick={() => setRagMode("fast")}
-                  className={`rounded-md px-2.5 py-1 font-medium transition ${
-                    ragMode === "fast"
-                      ? "bg-sovereign/20 text-sovereign"
-                      : "text-textSecondary hover:text-textPrimary"
-                  }`}
-                >
-                  Fast RAG
-                </button>
-                <button
-                  type="button"
-                  disabled={isStreaming}
-                  aria-pressed={ragMode === "agentic"}
-                  onClick={() => setRagMode("agentic")}
-                  className={`rounded-md px-2.5 py-1 font-medium transition ${
-                    ragMode === "agentic"
-                      ? "bg-indigo-500/20 text-indigo-300"
-                      : "text-textSecondary hover:text-textPrimary"
-                  }`}
-                >
-                  Agentic Tools
-                </button>
-              </div>
-              <span className="text-[11px] text-textSecondary">
-                {ragMode === "agentic"
-                  ? "Multi-step tool calling (max 5 steps, hybrid search + tabular SQL)"
-                  : "Bounded adaptive LangGraph pipeline (fast single-pass default)"}
-              </span>
-            </div>
-
-            <div className="flex items-end gap-2 rounded-2xl border border-borderSubtle bg-surface p-2 focus-within:border-sovereign/70">
+            <div className="composer">
               <textarea
                 ref={textareaRef}
                 rows={1}
@@ -1956,37 +1815,96 @@ export function ChatApp() {
                   setSlashIndex(0);
                 }}
                 onKeyDown={handleComposerKeyDown}
-                placeholder="Ask a question or type / for quick commands (/hr, /it, /auto, /local, /cloud)..."
-                className="max-h-36 min-h-[40px] flex-1 resize-none bg-transparent px-2.5 py-2 text-sm text-textPrimary placeholder:text-textSecondary focus:outline-none"
+                placeholder="Ask a question or type / for commands"
+                aria-label="Ask a question"
               />
-
-              {isStreaming ? (
+              <div className="tools">
                 <button
-                  type="button"
-                  onClick={handleStopStreaming}
-                  aria-label="Stop generating"
-                  className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-danger px-3.5 text-xs font-semibold text-white transition hover:bg-rose-500"
+                  aria-label="Upload documents"
+                  title="Upload documents"
+                  onClick={() => {
+                    if (activeScope !== "auto") setUploadTargetCollection(activeScope);
+                    setShowUploadModal(true);
+                  }}
                 >
-                  <Square className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
-                  <span>Stop</span>
+                  <Paperclip />
                 </button>
-              ) : (
-                <button
-                  type="button"
-                  disabled={!draft.trim()}
-                  onClick={() => void handleSendQuestion(draft)}
-                  aria-label="Send message"
-                  className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-sovereign px-4 text-xs font-semibold text-slate-950 transition hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-40"
-                >
-                  <Send className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Send</span>
-                </button>
-              )}
+                <label className="scope">
+                  <Layers />
+                  <span>{activeScope === "auto" ? "All collections" : activeScopeLabel}</span>
+                  <ChevronDown />
+                  <select
+                    aria-label="Knowledge Scope"
+                    value={activeScope}
+                    disabled={isStreaming}
+                    onChange={(e) => setActiveScope(e.target.value)}
+                  >
+                    <option value="auto">All Collections (Auto)</option>
+                    {collections.map((col) => (
+                      <option key={col.id} value={col.id}>
+                        {friendlyCollectionName(col)} ({col.document_count})
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <div role="group" aria-label="Retrieval mode" className="ragModes">
+                  <button
+                    aria-label="Fast RAG"
+                    title="Quick answers from your documents"
+                    disabled={isStreaming}
+                    aria-pressed={ragMode === "fast"}
+                    onClick={() => setRagMode("fast")}
+                  >
+                    <Zap />
+                    Fast<span>RAG</span>
+                  </button>
+                  <button
+                    aria-label="Agentic Tools"
+                    title="Multi-step search and table queries"
+                    disabled={isStreaming}
+                    aria-pressed={ragMode === "agentic"}
+                    onClick={() => setRagMode("agentic")}
+                  >
+                    <BrainCircuit />
+                    Agentic<span>Tools</span>
+                  </button>
+                </div>
+                {isStreaming ? (
+                  <button
+                    type="button"
+                    onClick={handleStopStreaming}
+                    aria-label="Stop generating"
+                    className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-danger px-3.5 text-xs font-semibold text-white transition hover:bg-rose-500"
+                  >
+                    <Square className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
+                    <span>Stop</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={!draft.trim()}
+                    onClick={() => void handleSendQuestion(draft)}
+                    aria-label="Send message"
+                    className="sendButton"
+                  >
+                    <ArrowUp />
+                  </button>
+                )}
+              </div>
             </div>
-            <p className="mt-1.5 text-center text-[11px] text-textSecondary">
-              Answers are grounded strictly in your uploaded workspace documents. Click any source
-              badge to verify the original excerpt.
-            </p>
+            {empty ? (
+              <Suggestions
+                items={starters}
+                onSelect={(prompt) => {
+                  setDraft(prompt);
+                  textareaRef.current?.focus();
+                }}
+              />
+            ) : (
+              <p className="py-2 text-center text-xs text-textSecondary">
+                Check the cited sources for important details.
+              </p>
+            )}
           </div>
         </div>
       </main>
@@ -2018,7 +1936,7 @@ export function ChatApp() {
       {/* Clean Upload Documents Modal */}
       {showUploadModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
-          <div className="w-full max-w-lg rounded-2xl border border-borderSubtle bg-surface p-5 shadow-2xl">
+          <div className="max-h-[90dvh] overflow-y-auto w-full max-w-lg rounded-2xl border border-borderSubtle bg-surface p-5 shadow-2xl">
             <div className="mb-4 flex items-center justify-between">
               <h2 className="text-sm font-semibold text-textPrimary">Upload Knowledge Documents</h2>
               <button
@@ -2034,7 +1952,11 @@ export function ChatApp() {
             {collections.length === 0 ? (
               <div className="space-y-3 py-4 text-center">
                 <p className="text-xs text-textSecondary">
-                  Load the demo collections first or create a collection in Developer Studio.
+                  Load the demo collections first or create a collection in{" "}
+                  <Link href="/studio?tab=kb" className="underline">
+                    Developer Studio
+                  </Link>
+                  .
                 </p>
                 <button
                   type="button"
@@ -2072,7 +1994,10 @@ export function ChatApp() {
                   <DocumentUploader
                     collectionId={uploadTargetCollection}
                     onUploaded={(doc) => {
-                      setUploadDocs((prev) => [doc, ...prev.filter((d) => d.doc_id !== doc.doc_id)]);
+                      setUploadDocs((prev) => [
+                        doc,
+                        ...prev.filter((d) => d.doc_id !== doc.doc_id),
+                      ]);
                       void refreshBootstrap();
                       broadcastSyncEvent({
                         type: "KB_UPDATED",
@@ -2081,9 +2006,7 @@ export function ChatApp() {
                       });
                     }}
                     onStatusUpdated={(doc) => {
-                      setUploadDocs((prev) =>
-                        prev.map((d) => (d.doc_id === doc.doc_id ? doc : d)),
-                      );
+                      setUploadDocs((prev) => prev.map((d) => (d.doc_id === doc.doc_id ? doc : d)));
                     }}
                   />
                 )}

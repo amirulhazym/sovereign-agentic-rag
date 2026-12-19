@@ -9,17 +9,17 @@ const config: Config = {
   theme: {
     extend: {
       colors: {
-        canvas: "var(--bg-canvas)",
-        surface: "var(--bg-surface)",
-        elevated: "var(--bg-elevated)",
-        borderSubtle: "var(--border-subtle)",
-        textPrimary: "var(--text-primary)",
-        textSecondary: "var(--text-secondary)",
-        sovereign: "var(--accent-sovereign)",
-        cloud: "var(--accent-cloud)",
-        warning: "var(--accent-warning)",
-        danger: "var(--accent-danger)",
-        citationBg: "var(--citation-pill-bg)",
+        canvas: "#fff",
+        surface: "#fff",
+        elevated: "#f6f4f0",
+        borderSubtle: "#e7e4df",
+        textPrimary: "#202126",
+        textSecondary: "#676767",
+        sovereign: "#b5450c",
+        cloud: "#315584",
+        warning: "#925000",
+        danger: "#bd2d44",
+        citationBg: "#fff4ea",
       },
       fontFamily: {
         sans: ["var(--font-sans)", "Inter", "system-ui", "sans-serif"],

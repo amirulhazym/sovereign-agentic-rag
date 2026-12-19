@@ -1,6 +1,6 @@
 # Frontend Workspace (`frontend/`)
 
-Glass-Box **Next.js App Router + TypeScript + Tailwind CSS** console for `sovereign-agentic-rag`, built from [docs/Design-System.md](../docs/Design-System.md).
+Agentic RAG uses Next.js App Router, TypeScript and Tailwind CSS. Both chat and Developer Studio share the same FastAPI client.
 
 ---
 
@@ -8,7 +8,7 @@ Glass-Box **Next.js App Router + TypeScript + Tailwind CSS** console for `sovere
 
 ```bash
 cd frontend
-npm install
+npm ci
 
 # Typed SSE client + component unit tests (Vitest + React Testing Library)
 npm test
@@ -26,18 +26,19 @@ Set `NEXT_PUBLIC_API_URL` (defaults to `http://localhost:8000`) when pointing th
 
 ---
 
-## 2. Implemented Workspace Architecture
+## 2. Sign-up destination
 
-- **[`src/types/api.ts`](src/types/api.ts):** Strict TypeScript interfaces and discriminated `SSEEvent` union (`node_status`, `token`, `citations`, `done`, `error`) mirroring FastAPI Pydantic v2 payloads.
-- **[`src/lib/sse-client.ts`](src/lib/sse-client.ts) & [`src/lib/api-client.ts`](src/lib/api-client.ts):** `fetch()` + `ReadableStream` SSE consumer supporting chunked frame boundaries, `AbortController` cancellation, and REST helpers (`collections`, `seed`, async upload + polling, `/ready`, session history).
-- **[`src/components/InferenceModeSwitch.tsx`](src/components/InferenceModeSwitch.tsx):** Top header toggle switching between `LOCAL_ONPREM` (`Ollama Qwen3.8-4B-Distill + FastEmbed bge-m3`) and `CLOUD_API` (`DeepSeek Chat · Prefix Caching On`) without clearing conversation state.
-- **[`src/components/CollectionSidebar.tsx`](src/components/CollectionSidebar.tsx) & [`src/components/DocumentUploader.tsx`](src/components/DocumentUploader.tsx):** Multi-tenant workspace switcher, `+ New Collection` form, `Seed Demo Collections` trigger, drag-and-drop `.pdf`/`.md`/`.txt` upload, SHA-256 deduplication notice, and `1500ms` ingestion status polling (`PENDING -> INDEXING -> READY | FAILED`).
-- **[`src/components/AgentExecutionStepper.tsx`](src/components/AgentExecutionStepper.tsx):** Live Glass-Box stepper rendering the 6 LangGraph nodes, latency badges, `Attempt N/2` retry loops, `GracefulRefusal`, and collapsible summary pill.
-- **[`src/components/ChatWorkspace.tsx`](src/components/ChatWorkspace.tsx) & [`src/components/EvidenceInspectorDrawer.tsx`](src/components/EvidenceInspectorDrawer.tsx):** Collection-tailored starter prompts, inline clickable `[doc_id:pX]` pills, Stop button (`AbortController`), Graceful Refusal callout, SSE error alert with Retry, and collapsible Evidence Inspector drawer (`Escape` closes).
+Set `NEXT_PUBLIC_SIGNUP_URL` to the full HTTPS URL of your registration or interest form. For local development, set it in `frontend/.env.local` and restart Next.js. For Vercel, set it before building. For Compose, set it in the root `.env` and rebuild the frontend. The URL is public. Keep keys and tokens out of it.
 
----
+When configured, **Sign up** opens that page. When unset, **Sign up for updates** explains how to watch releases on GitHub. The fallback collects no email addresses. Accounts, session isolation and access control remain outside the frontend. Anyone with access to this shared deployment may see its documents and conversations.
 
-## 3. Known UX Gaps & `v3.1` Roadmap
+## 3. Interface map
 
-- Current `v3.0` displays raw Markdown characters (`whitespace-pre-wrap`), uses a minimal `<select>` dropdown for recent threads, overwrites prior retry attempts in `AgentExecutionStepper`, and mixes developer telemetry into the primary chat pane.
-- Planned `v3.1` separates `/chat` (clean End-User UI with Markdown rendering, full session sidebar, metadata filters, 👍/👎 feedback) from `/studio` (RBAC Developer Trace/Log Inspector, KB Chunk Manager, and `eval/` Hub) backed by structured `execution_traces` and auth/CRUD APIs.
+- `/` and `/chat` mount [ChatApp](src/components/ChatApp.tsx). The welcome screen lets users edit suggested questions before submitting. Use the paperclip to upload, the collection menu to scope retrieval, and Fast RAG or Agentic Tools to choose the pipeline. The header selects local or cloud inference. The sidebar opens session history and provider settings.
+- [MarkdownAnswer](src/components/MarkdownAnswer.tsx) renders answers and citations. [AutoHideEvidenceDrawer](src/components/AutoHideEvidenceDrawer.tsx) shows the original excerpt in a side panel or a mobile sheet.
+- `/studio` mounts [StudioApp](src/components/StudioApp.tsx). Open `/studio?tab=kb` to create a collection or load demo data. Open `/studio?trace=<id>` to inspect a chat trace. Evaluation and Health use the existing Studio endpoints.
+- [API client](src/lib/api-client.ts), [stream reader](src/lib/sse-client.ts) and [cross-tab sync](src/lib/sync-channel.ts) retain their existing contracts. Inter and Lora are bundled locally via Fontsource.
+
+## 4. Manual verification
+
+Start FastAPI as described in the [root README](../README.md), run `npm run dev` here and open `http://localhost:3000/chat`. Load demo data in Knowledge base, choose a collection and send a suggested question. Check the cited excerpt and the Studio trace. Repeat on a phone with a reachable API URL and an allowed CORS origin. Test both sign-up configurations in separate builds.
