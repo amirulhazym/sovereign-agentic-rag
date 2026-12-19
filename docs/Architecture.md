@@ -104,7 +104,8 @@ sovereign-agentic-rag/
 ├── AGENTS.md                     # Engineering & security invariants, TDD loop, verification commands
 ├── GLOSSARY.md                   # Canonical vocabulary
 ├── README.md                     # Overview, v3.2 screenshots, benchmarks, quickstart
-├── Dockerfile.hf                 # Hugging Face Spaces image (port 7860, non-root user)
+├── Dockerfile.altare             # Active Altare Free Singapore image (port 8000, /data volume, single worker)
+├── Dockerfile.hf                 # Optional HF PRO / remote Qdrant image (port 7860, non-root user)
 ├── docker-compose.yml            # frontend, backend, qdrant, optional ollama profile
 ├── .env.example                  # Local development environment template (zero secrets)
 ├── .env.production.example       # Hardened public-demo deployment template (zero secrets)
@@ -226,7 +227,7 @@ erDiagram
 
 ### 6.2 Qdrant (`sovereign_rag_chunks`)
 
-- **Connection:** `QDRANT_URL` (plus optional `QDRANT_API_KEY` for Qdrant Cloud HTTPS clusters), or embedded disk storage via `QDRANT_LOCAL_PATH`.
+- **Connection:** Embedded disk storage via `QDRANT_LOCAL_PATH` (default `/data/qdrant` on Altare Free Singapore) or external `QDRANT_URL` (plus optional `QDRANT_API_KEY` for Qdrant Cloud HTTPS clusters).
 - **Vectors:** Named `dense` (`BAAI/bge-m3`, `1024`-dim, cosine; quantized `Xenova/bge-m3` ONNX `0.54 GB` on FastEmbed `0.9+`) and `sparse` (`Qdrant/bm25`, IDF modifier), reranked with `BAAI/bge-reranker-v2-m3-int8` (`0.57 GB`).
 - **Payload Indexes:** Keyword indexes for `collection_id`, `doc_id`, `parent_id`, `language`, `doc_type`; integer index for `page_number`.
 - **Hybrid RRF Fusion:** Single `query_points` call with two `Prefetch` branches (`dense` + `sparse`, both filtered by `collection_id`) fused server-side via Reciprocal Rank Fusion:

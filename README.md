@@ -2,7 +2,7 @@
 
 **A bilingual (EN / BM / BM-EN Code-Switching), provider-agnostic Agentic RAG platform built for `$0/mo` hosting infrastructure paired with controlled owner-funded DeepSeek cloud inference (zero signup, zero API key required for first-time visitors), local Ollama Qwen on-prem sovereignty, optional session-only BYOK (free or paid models), Level 2 `Fast RAG` + Level 3 `Agentic Tools`, Docling + RapidOCR ingestion with deterministic SQL tabular aggregation, server-enforced public-demo security, and a 3-Judge Hybrid evaluation pipeline.**
 
-> **Release Status (`v3.2`):** End-to-end across **Backend (`backend/`)**, **Dual-Surface Next.js UI (`frontend/`: `/chat` Workspace + `/studio` Developer Console)**, **Standalone Evaluation Pipeline (`eval/`)**, **21 Curated Real Public KB Manifest (`data/real_kb_manifest.json`)**, **Server-Enforced Public Demo Security (`R2`)**, and **`$0/mo` Hosting Templates (`Dockerfile.hf`, `frontend/vercel.json`, `.env.production.example`, `docker-compose.yml`)**. Verified locally with **148 automated tests** (`92` backend, `25` eval, `31` frontend) and **14-viewport Playwright Chromium emulation** (`320px` to `1920px`, mobile landscape, and `200%` text scaling with `0px` horizontal overflow).
+> **Release Status (`v3.2`):** End-to-end across **Backend (`backend/`)**, **Dual-Surface Next.js UI (`frontend/`: `/chat` Workspace + `/studio` Developer Console)**, **Standalone Evaluation Pipeline (`eval/`)**, **21 Curated Real Public KB Manifest (`data/real_kb_manifest.json`)**, **Server-Enforced Public Demo Security**, **SQLite-Persisted Rate/Spend Safeguards**, and **`$0/mo` Altare Singapore Deployment Templates (`Dockerfile.altare`, `.env.altare.example`, `docs/Deployment-Altare.md`, `frontend/vercel.json`)**. Live Altare/Vercel public deployment and Docker image build verification remain pending owner approval / container tooling.
 
 ---
 
@@ -10,10 +10,10 @@
 
 | Dimension | Implemented Strategy |
 | :--- | :--- |
-| **Hosting Infrastructure (`$0/mo`)** | **Vercel Free** (`frontend/`), **Hugging Face Spaces Free** (`16 GB RAM, 2 vCPU`, `Dockerfile.hf`), and **Qdrant Cloud Free Forever** (`1 GB RAM, 4 GB Disk`). Zero hosting subscription fees. |
+| **Hosting Infrastructure (`$0/mo` Target)** | **Vercel Free** (`frontend/`), **Altare Free Singapore** (`linux/amd64`, `4096 MiB` RAM, ~`1.25` CPU, `15360 MiB` disk, `Dockerfile.altare`), and **Embedded Qdrant** on persistent `/data` volume (replaces HF Spaces Free Docker, which now requires paid PRO, and distant Qdrant Cloud free regions). |
 | **Public Default Cloud Inference (`Fast cloud`)** | **Server-managed DeepSeek (`deepseek-flash` -> `DeepSeek-V4.1-Flash-1214`)** funded by the project owner with Prefix Context Caching (`72% to 84%` measured hit rate). Recruiters and hiring teams open the site and get real grounded answers, citations, and multi-turn chat **immediately without an account or API key**. |
 | **Local / On-Prem Inference (`Private local`)** | **Ollama Qwen3.8 (`Qwen3.8-4B-Distill` / `9B`)** + local FastEmbed ONNX (`bge-m3` + `bge-reranker-v2-m3-int8`) preserved for air-gapped local development and on-premises deployments; exempt from paid cloud quotas (`RATE_LIMIT_EXEMPT_LOCAL_MODE=true`). |
-| **3-Layer Cost & Abuse Safeguards** | (1) **Per-IP Cloud Quota:** `10/hr, 25/day` (`1` question = `1` quota for both `Fast RAG` and `Agentic Tools`) with friendly `429` wait guidance + 1-click **`Use your own API key (BYOK)`** recovery button. (2) **Global Daily Safeguards:** `GLOBAL_DAILY_SPEND_CAP_USD=0.70` (~RM 3/day) and `GLOBAL_DAILY_HOSTED_QUERIES=500` across all visitors combined. (3) **Separate Anti-Abuse Guard:** `60 req/hr` per IP applied to all traffic including BYOK and `/providers/test`. |
+| **3-Layer Cost & Abuse Safeguards** | (1) **Per-IP Cloud Quota:** `10/hr, 25/day` (`1` question = `1` quota for both `Fast RAG` and `Agentic Tools`) with friendly `429` wait guidance + 1-click **`Use your own API key (BYOK)`** recovery button. (2) **Global Daily Safeguards (SQLite-Persisted):** `GLOBAL_DAILY_SPEND_CAP_USD=0.70` (~RM 3/day) with pre-execution conservative reservation and `GLOBAL_DAILY_HOSTED_QUERIES=500` (up to `20` users hitting `25/day` each). (3) **Separate Anti-Abuse Guard:** `60 req/hr` per IP applied to all traffic including BYOK and `/providers/test`. |
 | **First-Class Optional BYOK (Free & Paid Models)** | Visitors, developers, and reviewers can supply any compatible free-tier or paid provider key (DeepSeek, OpenAI, Anthropic, Google Gemini, OpenRouter free/paid, Groq, Together AI, Ollama, or custom OpenAI-compatible) in React memory only (never stored in `localStorage`, cookies, or SQLite). BYOK bypasses owner-funded DeepSeek quotas while remaining under platform anti-abuse and SSRF controls. |
 
 ---
@@ -27,7 +27,7 @@
 | **Dual Retrieval: `Fast RAG` vs `Agentic Tools` (`R3`)** | **Level 2 `Fast RAG`** (bounded LangGraph state machine, `max_retries=2`, `<5ms` deterministic router, ONNX cross-encoder 3-band confidence gate) and **Level 3 `Agentic Tools`** (opt-in bounded native tool-calling loop, `max_steps=5`, with 4 strictly read-only, collection-scoped tools: `list_kb_documents`, `hybrid_search`, `read_document_section`, `query_tabular_data`). |
 | **Public-Demo Security Controls (`R2` Hardening)** | Server-enforced Studio Admin authentication (`HttpOnly` HMAC-SHA256 signed cookies + Bearer tokens via `POST /api/v1/studio/verify-pin`, fail-closed when `PUBLIC_DEMO_MODE=true`), per-visitor chat session isolation (`visitor_id` scoping via signed cookie + `X-Visitor-Token`), read-only public demo KB protection (`403` for anonymous KB mutations), strict outbound HTTPS + host allowlist + IP/DNS SSRF guard on BYOK overrides, proxy-aware rate limiting (`TRUST_PROXY_HEADERS`), `413` upload size caps, and automatic secret redaction in error envelopes. |
 | **Provider-Agnostic Evaluation Pipeline (`R4`)** | Decoupled `eval/` CLI exposing vendor-agnostic **`LLM-as-a-Judge` (`LLMAsAJudge`)** (OpenAI-compat, Anthropic, Gemini, Ollama) and **`DecisionModel-as-a-Judge` (`DecisionModelAsJudge`)** (OpenRouter `POST https://openrouter.ai/api/v1/decisions` with `typesafe/jev-1.16`, Google Gemini `v1beta` `gemini-decision-2`, and air-gapped local ONNX NLI `mDeBERTa-v3`), plus `ConfidenceCascadeEvaluator` and `eval/datasets/golden_dataset_v32_multiformat.jsonl` (18 multi-format samples alongside 36 bilingual samples in `golden_dataset.jsonl`). |
-| **Zero-Cost (`$0/mo`) Deployment Templates (`R5`)** | Ready-to-deploy templates for **Vercel Free** (`frontend/vercel.json`), **Hugging Face Spaces Free** (`16 GB RAM, 2 vCPU`, `Dockerfile.hf`), **Qdrant Cloud Free Forever** (`1 GB RAM, 4 GB Disk`), and hardened `.env.production.example`. |
+| **Zero-Cost (`$0/mo`) Deployment Templates (`R5`)** | Active target templates for **Altare Free Singapore** (`Dockerfile.altare`, `.env.altare.example`, `docs/Deployment-Altare.md`) with embedded Qdrant on `/data` and **Vercel Free** (`frontend/vercel.json`). Optional `Dockerfile.hf` retained for paid HF PRO / remote Qdrant setups. |
 
 ---
 
@@ -63,7 +63,7 @@ flowchart TD
     end
 
     subgraph Security_Edge["2. Security & Policy Enforcement Layer (FastAPI)"]
-        Sec["SecurityManager + InMemoryIPRateLimiter<br/>Studio HMAC Auth | Visitor Session Scoping | Public Read-Only KB Guard<br/>BYOK Outbound HTTPS + SSRF Allowlist | 10/hr, 25/day Per-IP Quota | 413 Upload Cap"]
+        Sec["SecurityManager + SQLiteRateLimiter<br/>Studio HMAC Auth | Visitor Session Scoping | Public Read-Only KB Guard<br/>BYOK Outbound HTTPS + SSRF Allowlist | Persisted 10/hr, 25/day & Spend Caps | 413 Upload Cap"]
     end
 
     subgraph Ingest_Track["3. Multi-Format Ingestion Pipeline (BackgroundTasks -> asyncio.to_thread)"]
@@ -184,15 +184,16 @@ python scripts/curate_real_kb.py --seed-api http://localhost:8000
 # FastAPI OpenAPI Docs: http://localhost:8000/docs
 ```
 
-### Option B: Zero-Cost (`$0/mo`) Public Cloud Hosting
+### Option B: Zero-Cost (`$0/mo`) Public Cloud Hosting (Altare Singapore + Vercel)
 
-Follow **[docs/Deployment-Zero-Cost.md](docs/Deployment-Zero-Cost.md)** and **[.env.production.example](.env.production.example)** to deploy `frontend/` to Vercel Free, `backend/` (`Dockerfile.hf`) to Hugging Face Spaces Free (`16 GB RAM, 2 vCPU`), and hybrid vectors to Qdrant Cloud Free Forever (`1 GB RAM, 4 GB Disk`) with `PUBLIC_DEMO_MODE=true`, `PUBLIC_DEMO_READONLY_KB=true`, and `STUDIO_DEV_PIN` enabled.
+Follow **[docs/Deployment-Altare.md](docs/Deployment-Altare.md)** and **[.env.altare.example](.env.altare.example)** to deploy `backend/` (`Dockerfile.altare` with embedded Qdrant + SQLite WAL on persistent `/data`) to Altare Free Singapore (`4096 MiB` RAM, `linux/amd64`) and `frontend/` to Vercel Free with `PUBLIC_DEMO_MODE=true`, `PUBLIC_DEMO_READONLY_KB=true`, `SERVER_LOCAL_LLM_ENABLED=false`, and `STUDIO_DEV_PIN` enabled. (Optional Hugging Face PRO / Qdrant Cloud reference remains in **[docs/Deployment-Zero-Cost.md](docs/Deployment-Zero-Cost.md)**.)
 
 ---
 
 ## Documentation Index
 
-- **[Zero-Cost (`$0/mo`) Deployment Guide (`docs/Deployment-Zero-Cost.md`)](docs/Deployment-Zero-Cost.md)** - Vercel Free + HF Spaces Free 16GB CPU Docker + Qdrant Cloud Free Forever + public-demo security checklist.
+- **[Altare Free Singapore Deployment Guide (`docs/Deployment-Altare.md`)](docs/Deployment-Altare.md)** - Active `$0/mo` target: Altare `linux/amd64` + embedded Qdrant on `/data` + Vercel Free + beginner checklist.
+- **[Optional HF/Qdrant Cloud Reference (`docs/Deployment-Zero-Cost.md`)](docs/Deployment-Zero-Cost.md)** - Legacy alternative when a paid HF PRO Space or remote Qdrant cluster is used.
 - **[Product Requirements Document (`docs/PRD.md`)](docs/PRD.md)** - Problem statement, user stories, locked specifications, and non-functional requirements.
 - **[System Architecture Guide (`docs/Architecture.md`)](docs/Architecture.md)** - Component seams, SQLite & Qdrant schemas, LangGraph workflow, Agentic Tools, security boundaries, and SSE contracts.
 - **[Design System (`docs/Design-System.md`)](docs/Design-System.md)** - Approved warm-orange visual identity, dual-surface layout, responsive rules, and accessibility coverage.
@@ -204,10 +205,10 @@ Follow **[docs/Deployment-Zero-Cost.md](docs/Deployment-Zero-Cost.md)** and **[.
 
 ---
 
-## Verified Test Suites (`148` Automated Tests)
+## Verified Test Suites (`163` Automated Tests)
 
 ```bash
-# Backend unit, ingestion, Docling/RapidOCR, tabular SQL, LangGraph, Agentic Tools, SSE & R2 security tests (92 tests, ruff clean)
+# Backend unit, ingestion, Docling/RapidOCR, tabular SQL, LangGraph, Agentic Tools, SSE, persistent quota & security tests (107 tests, ruff clean)
 cd backend && pytest tests -v && ruff check app tests
 
 # Standalone provider-agnostic evaluation pipeline tests & lint (25 tests, ruff clean)
@@ -224,7 +225,9 @@ python scripts/curate_real_kb.py --output-dir data/real_kb
 
 ## Known Limitations & Production Roadmap
 
-- **Single-Node Persistence & In-Memory Rate Limiter:** SQLite WAL, FastAPI `BackgroundTasks`, and `InMemoryIPRateLimiter` are designed for single-container deployment (local workstation or single HF Space). Multi-replica horizontal scaling requires PostgreSQL, Redis-backed rate-limit counters, and an external worker queue (ARQ/Celery).
+- **Public Local LLM Feasibility & In-Process Ingestion RAM (`4,096 MiB` Free Container):** Serving-only (`bge-m3` + `bm25` + `bge-reranker-v2-m3`) measured `1,998.2 MB` RSS idle-loaded and `2,625.9 MB` RSS under `N=3` concurrent queries on Native Windows 11 (`OMP_NUM_THREADS=1`, `ORT_NUM_THREADS=1`). Heavy PDF/RapidOCR ingestion inside the same live serving process spiked to `4,154.7 MB` RSS (exceeding `4,096 MiB`), so production containers should serve pre-indexed knowledge bases or restart cleanly after admin uploads. Option A (co-hosting Ollama `Qwen3.8-4B-Distill`) is unsuitable inside `4,096 MiB` RAM.
+- **Single-Node Persistence & SQLite Rate Limiter:** SQLite WAL (now backing `collections`, `parent_chunks`, `tabular_datasets`, sessions, traces, AND persistent rate-limit/spend events) and FastAPI `BackgroundTasks` are designed for single-container deployment. Multi-replica horizontal scaling requires PostgreSQL, Redis-backed rate-limit counters, and an external worker queue (ARQ/Celery).
+- **Public Local LLM Feasibility (Option A vs Option B):** Option B (`Fast cloud` DeepSeek + optional BYOK, `SERVER_LOCAL_LLM_ENABLED=false`) is the active public launch configuration. Option A (co-hosting Ollama `Qwen3.8-4B-Distill` inside a public free container alongside FastEmbed ONNX) requires dedicated Linux AMD64 container RAM validation and currently exceeds free `4096 MiB` container memory budgets comfortably.
 - **Visitor Identity vs Full Enterprise SSO:** Public demonstration mode enforces signed per-visitor session isolation (`visitor_id` cookie + `X-Visitor-Token`) and HMAC-signed Studio Admin auth (`STUDIO_DEV_PIN`), which protects anonymous portfolio visitors from reading each other's chats or mutating the shared KB. Full multi-tenant enterprise SaaS requires OAuth2/OIDC SSO and per-organization RBAC.
 - **GPU Multimodal VLM OCR (`PaddleOCR-VL-1.6`):** `DoclingRapidOCRParser` runs reliably inside 16 GB CPU RAM; `PaddleOCR-VL-1.6` (0.9B VLM) remains an optional GPU extension seam in `DocumentParserRegistry` to prevent 8 to 10 GB RAM OOM failures on free CPU tiers.
 - **Upstream `ragas` Adapter & Live Paid Decision Benchmarks:** `DecisionModelAsJudge` (`typesafe/jev-1.16` via OpenRouter Decisions and `gemini-decision-2` via Gemini) and non-DeepSeek `LLMAsAJudge` adapters are verified via mocked HTTP contract tests; live paid runs over `golden_dataset_v32_multiformat.jsonl` require user-supplied API keys. A rate-limited upstream `ragas` adapter remains planned.

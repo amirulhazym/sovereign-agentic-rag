@@ -51,7 +51,7 @@ Auditing `malay-qa-bot-rag` (`v1`/`v2`) and early `v3` prototypes surfaced five 
 | **Level 3 `Agentic Tools` (`R3`)** | `AgenticToolRunner` (`max_steps=5`) with four strictly read-only, collection-scoped tools: `list_kb_documents`, `hybrid_search`, `read_document_section`, and `query_tabular_data`. |
 | **Dual-Surface Responsive UI** | Approved warm white / soft gray / `#f5611b` orange Next.js 15 interface (`/chat` and `/studio`), verified across 14 viewports (`320px` to `1920px`, landscape, `200%` text scaling). |
 | **Evaluation Pipeline (`R4`)** | Standalone `eval/` CLI with `LLMAsAJudge`, `DecisionModelAsJudge` (OpenRouter `typesafe/jev-1.16`, Gemini `gemini-decision-2`, local ONNX NLI), `ConfidenceCascadeEvaluator`, and Cohen's Kappa reporting. |
-| **`$0/mo` Hosting (`R5`)** | Vercel Free (frontend) + Hugging Face Spaces CPU Basic 16 GB (backend) + Qdrant Cloud Free Forever (vectors). See [Deployment-Zero-Cost.md](Deployment-Zero-Cost.md). |
+| **`$0/mo` Hosting (`R5`)** | Vercel Free (frontend) + Altare Free Singapore (`linux/amd64`, `Dockerfile.altare`, embedded Qdrant + SQLite WAL on `/data`). See [Deployment-Altare.md](Deployment-Altare.md) and [Deployment-Zero-Cost.md](Deployment-Zero-Cost.md). |
 
 ### 3.1 Inference Modes & Model Provenance
 
@@ -93,7 +93,7 @@ Auditing `malay-qa-bot-rag` (`v1`/`v2`) and early `v3` prototypes surfaced five 
 
 | Requirement | Target | Status |
 | :--- | :--- | :--- |
-| Infrastructure hosting cost | `$0/mo` | Ready (Vercel Free + HF Spaces Free + Qdrant Cloud Free) |
+| Infrastructure hosting cost | `$0/mo` | Ready (Vercel Free + Altare Free Singapore + embedded Qdrant; live deploy pending approval) |
 | Local memory footprint | Stable on 16 GB RAM CPU-only host | Verified (`Qwen3.8-4B-Distill` Q4_K_M + ONNX FastEmbed) |
 | Hosted LLM spend protection | Bounded per visitor IP | Verified (`10/hr, 25/day`, proxy-header safe, BYOK bypass) |
 | Public demo security controls | Studio auth, visitor isolation, read-only KB, SSRF block, 413 cap | Verified (`backend/tests/test_r2_security_hardening.py`) |

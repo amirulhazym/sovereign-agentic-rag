@@ -1,6 +1,8 @@
 # Zero-Cost Hosting (`$0/mo`) & Controlled Cloud Inference Deployment Guide
 
-This guide deploys **Sovereign Agentic RAG (`v3.2`)** on **`$0/mo` hosting infrastructure** (Vercel Free + Hugging Face Spaces Free + Qdrant Cloud Free Forever) paired with **controlled, owner-funded DeepSeek cloud inference** so recruiters and visitors can test immediately without accounts or API keys, backed by server-enforced public-demo security (`R2`), per-IP + global spend caps, and first-class optional BYOK (free or paid models).
+> **Dec 2026 Hosting Update:** Hugging Face Spaces Docker SDK now requires a paid PRO plan (`$9/mo`), and Qdrant Cloud Free clusters are distant for Malaysia (`Seoul`/`Sydney`/US/EU) with account friction. **Use [Deployment-Altare.md](Deployment-Altare.md) as the active `$0/mo` deployment target** (Altare Free Singapore `linux/amd64` with embedded Qdrant on `/data` + Vercel Free frontend). The HF Spaces / Qdrant Cloud steps below are retained strictly as an optional alternative when a paid PRO Space or remote Qdrant cluster is available.
+
+This guide documents **Sovereign Agentic RAG (`v3.2`)** on **`$0/mo` hosting infrastructure** paired with **controlled, owner-funded DeepSeek cloud inference** so recruiters and visitors can test immediately without accounts or API keys, backed by server-enforced public-demo security, SQLite-persisted per-IP + global spend caps, and first-class optional BYOK (free or paid models).
 
 ---
 
@@ -33,7 +35,7 @@ Before exposing the backend publicly, verify EVERY setting below (see [.env.prod
 1. **`PUBLIC_DEMO_MODE=true`:** Activates fail-closed Studio authentication, HTTPS + host-allowlist + DNS/IP SSRF blocking on BYOK overrides, and `Secure; SameSite=None` cookies.
 2. **`PUBLIC_DEMO_READONLY_KB=true`:** Blocks anonymous visitors (`403`) from creating collections, seeding, uploading/deleting documents, or dumping raw chunks. Authenticated Studio Admins retain full KB access.
 3. **`STUDIO_DEV_PIN=<strong-random-pin>` & `STUDIO_SESSION_SECRET=<32+-byte-random-hex>`:** Never leave `STUDIO_DEV_PIN` blank in public demo mode (empty PIN fails closed with `401`). Generate a strong `STUDIO_SESSION_SECRET` (for example, `python -c "import secrets; print(secrets.token_hex(32))"`).
-4. **`TRUST_PROXY_HEADERS=true` & `TRUSTED_PROXY_HOPS=1`:** Required behind HF Spaces / reverse proxies so per-IP rate limiting extracts the real client IP safely without allowing spoofed `X-Forwarded-For` prefixes.
+4. **`TRUST_PROXY_HEADERS=false` initially (verify hops live before enabling):** Keep `false` until you verify your reverse proxy's exact `X-Forwarded-For` hop count, then set `TRUST_PROXY_HEADERS=true` and `TRUSTED_PROXY_HOPS=<exact_hops>` so per-IP rate limiting extracts the real client IP safely without allowing spoofed prefixes.
 5. **`CORS_ORIGINS=["https://<your-vercel-domain>.vercel.app"]`:** Exact HTTPS origin only (never `*` with credentials).
 6. **`MAX_UPLOAD_BYTES=15728640`:** Enforces a 15 MB upload cap (`413 PAYLOAD_TOO_LARGE`).
 
@@ -67,7 +69,7 @@ Before exposing the backend publicly, verify EVERY setting below (see [.env.prod
    - `RATE_LIMIT_QUERIES_PER_HOUR=10`
    - `RATE_LIMIT_QUERIES_PER_DAY=25`
    - `ABUSE_RATE_LIMIT_PER_HOUR=60`
-   - `GLOBAL_DAILY_HOSTED_QUERIES=500`
+   - `GLOBAL_DAILY_HOSTED_QUERIES=500` *(supports up to 20 users hitting 25/day each, or more visitors sending fewer queries)*
    - `GLOBAL_DAILY_SPEND_CAP_USD=0.70` *(approx. RM 3.00/day across all public visitors combined; automatically halts server-paid spend while keeping BYOK operational)*
    - `CORS_ORIGINS=["https://<your-vercel-domain>.vercel.app"]`
 4. Verify health and seed collections as authenticated Studio Admin:
