@@ -461,4 +461,44 @@ describe("Phase 2A Functional Fixes (F2, F3, U1, U2, U3, U4, R1)", () => {
     );
     expect(screen.getByRole("button", { name: "Five" })).toBeInTheDocument();
   });
+
+  it("U4 quota truth: keyless local BYOK does NOT claim Quota bypassed when backend reports bypassed_byok=false", async () => {
+    const user = userEvent.setup();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith("/api/v1/collections")) {
+          return Response.json(DEMO_COLLECTIONS);
+        }
+        if (url.endsWith("/api/v1/providers/quota")) {
+          return Response.json({
+            enabled: true,
+            hourly_limit: 10,
+            daily_limit: 25,
+            hourly_used: 2,
+            daily_used: 5,
+            hourly_remaining: 8,
+            daily_remaining: 20,
+            bypassed_byok: false,
+            retry_after_seconds: 0,
+          });
+        }
+        return Response.json([]);
+      }),
+    );
+
+    render(<ChatApp />);
+    await user.click(screen.getByRole("button", { name: /Provider Settings/i }));
+    await user.selectOptions(screen.getByLabelText(/Provider Preset/i), "ollama");
+    // Leave Session API Key blank (keyless local provider)
+    await user.click(screen.getByRole("button", { name: /Apply Session Provider/i }));
+
+    await user.click(screen.getByRole("button", { name: "Open menu" }));
+    const mobileNav = await screen.findByRole("dialog", { name: "Navigation menu" });
+    const statusCard = within(mobileNav).getByLabelText("Provider and quota status");
+    expect(within(statusCard).getByText(/BYOK: ollama/i)).toBeInTheDocument();
+    expect(within(statusCard).getByText(/8\/10 hr/i)).toBeInTheDocument();
+    expect(statusCard.textContent).not.toMatch(/Quota bypassed/i);
+  });
 });

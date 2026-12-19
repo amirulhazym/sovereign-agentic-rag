@@ -245,7 +245,8 @@ export function ProviderSettingsDrawer({
               <code className="font-mono text-sovereign">X-LLM-API-Key</code> request header, are
               never written to localStorage or SQLite, and bypass the hosted demo quota (
               {quotaStatus ? `${quotaStatus.hourly_limit}/hr, ${quotaStatus.daily_limit}/day` : "10/hr, 25/day"}
-              ).
+              ) only when an API key is supplied. Note: Private local runs on the server&apos;s
+              local runtime, not inside your browser.
             </p>
           </div>
         </div>

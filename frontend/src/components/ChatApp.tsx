@@ -477,6 +477,7 @@ export function ChatApp() {
   const chatEndRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const mainRef = useRef<HTMLElement | null>(null);
+  const desktopSidebarRef = useRef<HTMLDivElement | null>(null);
   const mobileMenuTriggerRef = useRef<HTMLButtonElement | null>(null);
   const mobileDialogRef = useRef<HTMLDivElement | null>(null);
   const uploadTriggerRef = useRef<HTMLButtonElement | null>(null);
@@ -668,11 +669,15 @@ export function ChatApp() {
     refreshQuota(null);
   }, [refreshBootstrap, refreshQuota]);
 
-  // Real modal accessibility (Escape, focus containment, inert background, return focus)
+  // Real modal accessibility (Escape, dynamic focus containment, inert background, return focus)
   useEffect(() => {
     const mainEl = mainRef.current as (HTMLElement & { inert?: boolean }) | null;
     if (mainEl) {
       mainEl.inert = mobileMenuOpen || showUploadModal;
+    }
+    const sidebarEl = desktopSidebarRef.current as (HTMLElement & { inert?: boolean }) | null;
+    if (sidebarEl) {
+      sidebarEl.inert = showUploadModal;
     }
   }, [mobileMenuOpen, showUploadModal]);
 
@@ -684,10 +689,11 @@ export function ChatApp() {
         : null;
 
     if (activeDialog) {
-      const focusables = activeDialog.querySelectorAll<HTMLElement>(
-        'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
-      );
-      focusables[0]?.focus();
+      const getFocusables = () =>
+        activeDialog.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        );
+      getFocusables()[0]?.focus();
 
       const handleDialogKeyDown = (event: KeyboardEvent) => {
         if (event.key === "Escape") {
@@ -699,15 +705,18 @@ export function ChatApp() {
           }
           return;
         }
-        if (event.key === "Tab" && focusables.length > 0) {
-          const first = focusables[0];
-          const last = focusables[focusables.length - 1];
-          if (event.shiftKey && document.activeElement === first) {
-            event.preventDefault();
-            last.focus();
-          } else if (!event.shiftKey && document.activeElement === last) {
-            event.preventDefault();
-            first.focus();
+        if (event.key === "Tab") {
+          const focusables = getFocusables();
+          if (focusables.length > 0) {
+            const first = focusables[0];
+            const last = focusables[focusables.length - 1];
+            if (event.shiftKey && document.activeElement === first) {
+              event.preventDefault();
+              last.focus();
+            } else if (!event.shiftKey && document.activeElement === last) {
+              event.preventDefault();
+              first.focus();
+            }
           }
         }
       };
@@ -1530,21 +1539,26 @@ export function ChatApp() {
             aria-label="Provider and quota status"
             className="mb-2 rounded-lg border border-borderSubtle bg-canvas px-2.5 py-2 text-[11px] text-textSecondary"
           >
-            <p className="truncate font-mono font-medium text-textPrimary">
+            <p className="font-mono font-medium text-textPrimary">
               {byokConfig?.enabled
                 ? `BYOK: ${byokConfig.provider}${byokConfig.model ? ` (${byokConfig.model})` : ""}`
                 : inferenceMode === "LOCAL_ONPREM"
-                  ? "Provider: Private local (server)"
-                  : "Provider: Fast cloud (server)"}
+                  ? "Provider: Private local (server runtime)"
+                  : "Provider: Fast cloud (server runtime)"}
             </p>
-            {byokConfig?.enabled ? (
+            {quotaStatus?.bypassed_byok ? (
               <p className="mt-0.5 font-mono text-[10px] text-sovereign">
-                Session key in memory only · Quota bypassed
+                Session API key in memory · Quota bypassed
               </p>
             ) : quotaStatus ? (
               <p className="mt-0.5 font-mono text-[10px] text-textSecondary">
+                {byokConfig?.enabled ? "Keyless override · " : ""}
                 Quota: {quotaStatus.hourly_remaining}/{quotaStatus.hourly_limit} hr ·{" "}
                 {quotaStatus.daily_remaining}/{quotaStatus.daily_limit} day
+              </p>
+            ) : byokConfig?.enabled ? (
+              <p className="mt-0.5 font-mono text-[10px] text-textSecondary">
+                Session provider active (memory only)
               </p>
             ) : null}
           </div>
@@ -1577,7 +1591,11 @@ export function ChatApp() {
   return (
     <div className="flex h-dvh overflow-hidden bg-canvas text-textPrimary">
       {/* Desktop Collapsible Left Sidebar */}
-      {!sidebarCollapsed && <div className="hidden lg:flex">{renderSidebarContent(false)}</div>}
+      {!sidebarCollapsed && (
+        <div ref={desktopSidebarRef} className="hidden lg:flex">
+          {renderSidebarContent(false)}
+        </div>
+      )}
 
       {/* Mobile Slide-Over Sidebar */}
       {mobileMenuOpen && (
@@ -1621,7 +1639,14 @@ export function ChatApp() {
                 <PanelLeftOpen className="h-4 w-4" aria-hidden="true" />
               </button>
             )}
-            <label className="modePicker">
+            <label
+              className="modePicker"
+              title={
+                inferenceMode === "LOCAL_ONPREM"
+                  ? "Private local runs on the server's local inference runtime (not in your browser)"
+                  : "Fast cloud routes queries to the configured cloud LLM provider"
+              }
+            >
               {inferenceMode === "LOCAL_ONPREM" ? <ShieldCheck /> : <CloudLightning />}
               {inferenceMode === "LOCAL_ONPREM" ? "Private local" : "Fast cloud"}
               <ChevronDown />

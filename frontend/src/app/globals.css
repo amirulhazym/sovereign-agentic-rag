@@ -676,3 +676,14 @@ button.bg-sovereign:hover {
   .chatBar {padding-inline: 8px}
   .chatBar .modePicker {font-size: 12px; padding-inline: 0}
 }
+
+/* Provider status is informational, not a horizontal navigation action. */
+.rail nav.railFoot > div[aria-label="Provider and quota status"] {
+  display: block;
+  padding: 8px 10px;
+  overflow-wrap: anywhere;
+}
+.rail .railFoot > div[aria-label="Provider and quota status"] p {
+  white-space: normal;
+  overflow: visible;
+}
