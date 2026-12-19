@@ -185,14 +185,26 @@ class SecurityManager:
         )
 
     def issue_visitor_token(self, visitor_id: str | None = None) -> tuple[str, str]:
+        now = int(time.time())
+        ttl = max(int(self._settings.visitor_token_ttl_seconds), 60)
         vid = visitor_id or f"vis_{uuid4().hex[:24]}"
-        token = self._sign_payload({"scope": "visitor", "vid": vid, "iat": int(time.time())})
+        token = self._sign_payload({"scope": "visitor", "vid": vid, "iat": now, "exp": now + ttl})
         return vid, token
 
     def verify_visitor_token(self, token: str) -> str | None:
         payload = self._verify_signed_payload(token)
         if payload is None or payload.get("scope") != "visitor":
             return None
+        now = int(time.time())
+        exp = payload.get("exp")
+        if exp is not None:
+            if not isinstance(exp, int) or exp <= now:
+                return None
+        else:
+            iat = payload.get("iat")
+            ttl = max(int(self._settings.visitor_token_ttl_seconds), 60)
+            if not isinstance(iat, int) or (iat + ttl) <= now:
+                return None
         vid = payload.get("vid")
         if isinstance(vid, str) and vid.startswith("vis_") and len(vid) >= 12:
             return vid
@@ -227,7 +239,7 @@ class SecurityManager:
             httponly=True,
             secure=bool(self._settings.public_demo_mode),
             samesite="none" if self._settings.public_demo_mode else "lax",
-            max_age=30 * 24 * 3600,
+            max_age=max(int(self._settings.visitor_token_ttl_seconds), 60),
             path="/",
         )
 

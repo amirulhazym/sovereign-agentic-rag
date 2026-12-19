@@ -24,6 +24,7 @@ from app.core.exceptions import (
     CollectionNotFoundError,
     ForbiddenOperationError,
     ProviderUnavailableError,
+    SessionNotFoundError,
 )
 from app.core.rate_limiter import InMemoryIPRateLimiter
 from app.core.security import SecurityManager, redact_sensitive_text
@@ -330,19 +331,21 @@ class ChatService:
         explicit_scope = request.collection_id not in {"auto", "all"}
         if requested_session_id:
             if visitor_id is not None:
-                existing_owner = await self._sqlite.get_chat_session_owner(requested_session_id)
-                if existing_owner is not None and existing_owner != visitor_id:
+                owner_info = await self._sqlite.get_chat_session_owner(requested_session_id)
+                if owner_info is None:
+                    raise SessionNotFoundError(requested_session_id)
+                owner_session, owner_vid = owner_info
+                if not visitor_id or owner_vid != visitor_id:
                     raise ForbiddenOperationError(
                         "You do not have access to this conversation session.",
                         code="SESSION_ACCESS_DENIED",
                     )
-            if explicit_scope:
-                existing_session = await self._sqlite.get_chat_session(
-                    requested_session_id,
-                    visitor_id=visitor_id,
-                )
-                if existing_session is not None and existing_session.collection_id != collection.id:
+                if explicit_scope and owner_session.collection_id != collection.id:
                     # Isolate explicit Collection A -> Collection B switches into a fresh session
+                    requested_session_id = None
+            elif explicit_scope:
+                existing_session = await self._sqlite.get_chat_session(requested_session_id)
+                if existing_session is not None and existing_session.collection_id != collection.id:
                     requested_session_id = None
 
         session_id = requested_session_id or f"sess_{uuid4().hex[:12]}"

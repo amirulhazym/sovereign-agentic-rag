@@ -81,6 +81,7 @@ class Settings(BaseSettings):
     studio_dev_pin: str = ""
     studio_session_secret: str = ""
     studio_token_ttl_seconds: int = 28800
+    visitor_token_ttl_seconds: int = 30 * 24 * 3600
 
     # Public portfolio demonstration security controls (disabled by default for local dev)
     public_demo_mode: bool = False
