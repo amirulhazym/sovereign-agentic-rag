@@ -31,6 +31,7 @@ class ProviderPresetsResponse(BaseModel):
     default_inference_mode: str
     server_cloud_provider: str
     server_cloud_configured: bool
+    server_local_configured: bool = True
     presets: list[ProviderPreset]
 
 
@@ -64,6 +65,7 @@ class ProviderTestResponse(BaseModel):
     summary="List pluggable LLM provider presets and hosted default status",
 )
 async def list_provider_presets(
+    request: Request,
     settings: Annotated[Settings, Depends(get_settings)],
     registry: Annotated[LLMProviderRegistry, Depends(get_llm_registry)],
 ) -> ProviderPresetsResponse:
@@ -74,10 +76,12 @@ async def list_provider_presets(
         or settings.anthropic_api_key.strip()
         or settings.gemini_api_key.strip()
     )
+    local_configured = bool(getattr(request.app.state, "server_local_configured", True))
     return ProviderPresetsResponse(
         default_inference_mode=settings.default_inference_mode,
         server_cloud_provider=settings.cloud_llm_provider_type,
         server_cloud_configured=cloud_configured,
+        server_local_configured=local_configured,
         presets=registry.list_presets(),
     )
 

@@ -1,0 +1,71 @@
+# syntax=docker/dockerfile:1
+# Sovereign Agentic RAG v3.2 - Altare Free Singapore Backend Image
+# Target: linux/amd64 | 4096 MiB RAM | ~1.25 vCPU | 15360 MiB disk | persistent /data
+
+FROM python:3.11-slim AS builder
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1
+
+WORKDIR /build
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN python -m venv /opt/venv
+ENV PATH="/opt/venv/bin:$PATH"
+
+COPY backend/requirements-runtime.txt ./requirements-runtime.txt
+RUN pip install --upgrade pip && pip install -r requirements-runtime.txt
+
+
+FROM python:3.11-slim AS runtime
+
+# Single-worker and single-thread ONNX limits prevent RAM spikes inside 4096 MiB containers.
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PATH="/opt/venv/bin:$PATH" \
+    DATA_DIR="/data" \
+    PORT=8000 \
+    OMP_NUM_THREADS=1 \
+    OPENBLAS_NUM_THREADS=1 \
+    MKL_NUM_THREADS=1 \
+    ORT_NUM_THREADS=1 \
+    FASTEMBED_CACHE_PATH="/data/models/fastembed" \
+    FASTEMBED_CACHE_DIR="/data/models/fastembed" \
+    HF_HOME="/data/models/huggingface" \
+    SQLITE_URL="sqlite+aiosqlite:////data/sqlite/sovereign_rag.db" \
+    QDRANT_LOCAL_PATH="/data/qdrant" \
+    SEED_COLLECTIONS_DIR="/app/data/seed_collections" \
+    DEFAULT_INFERENCE_MODE="CLOUD_API"
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libgl1 \
+    libglib2.0-0 \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN useradd -m -u 1000 -s /bin/sh appuser
+
+WORKDIR /app
+
+COPY --from=builder /opt/venv /opt/venv
+COPY backend/app /app/app
+COPY backend/docker-entrypoint-altare.sh /app/docker-entrypoint-altare.sh
+COPY data/seed_collections /app/data/seed_collections
+COPY data/real_kb_manifest.json /app/data/real_kb_manifest.json
+COPY scripts/curate_real_kb.py /app/scripts/curate_real_kb.py
+
+RUN chmod +x /app/docker-entrypoint-altare.sh \
+    && mkdir -p /data/sqlite /data/qdrant /data/models/fastembed /data/models/huggingface /data/documents /data/cache \
+    && chown -R appuser:appuser /app /data
+
+USER appuser
+
+EXPOSE 8000
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=4 \
+    CMD python -c "import os, urllib.request; port = os.environ.get('PORT', '8000'); urllib.request.urlopen(f'http://127.0.0.1:{port}/health', timeout=3)"
+
+CMD ["/app/docker-entrypoint-altare.sh"]

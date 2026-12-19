@@ -391,6 +391,7 @@ export interface ProviderPresetsResponse {
   default_inference_mode: string;
   server_cloud_provider: string;
   server_cloud_configured: boolean;
+  server_local_configured?: boolean;
   presets: ProviderPreset[];
 }
 
@@ -411,6 +412,9 @@ export interface ProviderTestResponse {
   provider: string;
   model: string;
   detail: string;
+  status_category?: string;
+  upstream_status?: number | null;
+  compatibility_verified?: boolean;
 }
 
 export interface SessionBYOKConfig {

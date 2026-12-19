@@ -166,14 +166,18 @@ def create_app(
                     model=resolved_settings.deepseek_model,
                 )
             http_clients.extend([local_client, cloud_client])
-            resolved_llms = {
-                "LOCAL_ONPREM": LocalOnPremLLMAdapter(
+            local_enabled = (
+                resolved_settings.server_local_llm_enabled
+                if resolved_settings.server_local_llm_enabled is not None
+                else not resolved_settings.public_demo_mode
+            )
+            resolved_llms = {"CLOUD_API": cloud_adapter}
+            if local_enabled:
+                resolved_llms["LOCAL_ONPREM"] = LocalOnPremLLMAdapter(
                     client=local_client,
                     model=resolved_settings.local_llm_model,
                     api_key=resolved_settings.local_llm_api_key,
-                ),
-                "CLOUD_API": cloud_adapter,
-            }
+                )
 
         llm_registry = LLMProviderRegistry(default_providers=resolved_llms)
         security_manager = SecurityManager(resolved_settings)
@@ -192,6 +196,7 @@ def create_app(
         app.state.embedding_provider = resolved_embedder
         app.state.reranker_provider = resolved_reranker
         app.state.llm_providers = resolved_llms
+        app.state.server_local_configured = "LOCAL_ONPREM" in resolved_llms
         app.state.llm_registry = llm_registry
         app.state.security_manager = security_manager
         app.state.rate_limiter = rate_limiter

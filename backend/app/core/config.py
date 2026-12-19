@@ -25,6 +25,8 @@ class Settings(BaseSettings):
     default_inference_mode: Literal["LOCAL_ONPREM", "CLOUD_API"] = "LOCAL_ONPREM"
 
     # LOCAL_ONPREM defaults tuned for 16GB RAM edge workstations
+    # None resolves automatically to `not public_demo_mode`.
+    server_local_llm_enabled: bool | None = None
     local_llm_base_url: str = "http://localhost:11434/v1"
     local_llm_model: str = "hf.co/empero-ai/Qwen3.8-4B-Distill-GGUF:Q4_K_M"
     local_llm_api_key: str = "ollama"

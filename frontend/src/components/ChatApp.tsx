@@ -438,6 +438,7 @@ export function ChatApp() {
   const [collections, setCollections] = useState<CollectionRead[]>([]);
   const [collectionsLoaded, setCollectionsLoaded] = useState<boolean>(false);
   const [activeScope, setActiveScope] = useState<string>("auto");
+  const [serverLocalConfigured, setServerLocalConfigured] = useState(true);
   const [inferenceMode, setInferenceMode] = useState<InferenceMode>(() =>
     resolveInitialInferenceMode({
       savedMode: null,
@@ -659,23 +660,25 @@ export function ChatApp() {
     if (savedMode) {
       userSelectedModeRef.current = true;
       setInferenceMode(savedMode);
-    } else {
-      void fetchProviderPresets()
-        .then((presetsRes) => {
-          if (userSelectedModeRef.current) {
-            return;
-          }
-          const resolved = resolveInitialInferenceMode({
-            savedMode: readPersistedInferenceMode(),
-            envDefault: process.env.NEXT_PUBLIC_DEFAULT_INFERENCE_MODE,
-            backendPresets: presetsRes,
-          });
-          setInferenceMode(resolved);
-        })
-        .catch(() => {
-          // Offline fallback already handled by initial state resolver
-        });
     }
+    void fetchProviderPresets()
+      .then((presetsRes) => {
+        if (typeof presetsRes.server_local_configured === "boolean") {
+          setServerLocalConfigured(presetsRes.server_local_configured);
+        }
+        if (userSelectedModeRef.current || savedMode) {
+          return;
+        }
+        const resolved = resolveInitialInferenceMode({
+          savedMode: readPersistedInferenceMode(),
+          envDefault: process.env.NEXT_PUBLIC_DEFAULT_INFERENCE_MODE,
+          backendPresets: presetsRes,
+        });
+        setInferenceMode(resolved);
+      })
+      .catch(() => {
+        // Offline fallback already handled by initial state resolver
+      });
     void refreshBootstrap();
     refreshQuota(null);
   }, [refreshBootstrap, refreshQuota]);
@@ -1697,9 +1700,21 @@ export function ChatApp() {
                 aria-label="Inference mode"
                 disabled={isStreaming}
                 value={inferenceMode}
-                onChange={(e) => setModePersisted(e.target.value as InferenceMode)}
+                onChange={(e) => {
+                  const next = e.target.value as InferenceMode;
+                  setModePersisted(next);
+                  if (next === "LOCAL_ONPREM" && !serverLocalConfigured && !byokConfig?.enabled) {
+                    flashNotice(
+                      "Private local inference is not hosted on this server. Use Fast cloud or add a BYOK provider."
+                    );
+                  }
+                }}
               >
-                <option value="LOCAL_ONPREM">Private Local Mode</option>
+                <option value="LOCAL_ONPREM">
+                  {serverLocalConfigured
+                    ? "Private Local Mode"
+                    : "Private Local Mode (not hosted on this server)"}
+                </option>
                 <option value="CLOUD_API">Fast Cloud Mode</option>
               </select>
             </label>
