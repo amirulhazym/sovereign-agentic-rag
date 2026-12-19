@@ -14,7 +14,7 @@ jobs:
         with:
           persist-credentials: false
           ref: 5bda048ee0dd225bb186ad07c8c8025b33a5e6e2
-      - run: docker build --platform linux/amd64 -f Dockerfile.altare -t rag-check .
+      - run: docker build --label org.opencontainers.image.source=https://github.com/amirulhazym/sovereign-agentic-rag --provenance=false --platform linux/amd64 -f Dockerfile.altare -t rag-check .
       - name: Boot with disposable storage and no provider credentials
         run: |
           docker run -d --name rag --memory 4096m --memory-swap 4096m --cpus 1.25 -v rag-data:/data -e SERVER_LOCAL_LLM_ENABLED=false -p 127.0.0.1:8000:8000 rag-check
@@ -26,5 +26,5 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          docker tag rag-check ghcr.io/amirulhazym/sovereign-agentic-rag:5bda048
-          docker push ghcr.io/amirulhazym/sovereign-agentic-rag:5bda048
+          docker tag rag-check ghcr.io/amirulhazym/sovereign-agentic-rag-backend:5bda048
+          docker push ghcr.io/amirulhazym/sovereign-agentic-rag-backend:5bda048
