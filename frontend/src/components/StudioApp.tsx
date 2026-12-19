@@ -33,12 +33,13 @@ import { InferenceModeSwitch } from "@/components/InferenceModeSwitch";
 import { MarkdownAnswer } from "@/components/MarkdownAnswer";
 import { ProviderSettingsDrawer } from "@/components/ProviderSettingsDrawer";
 import {
-  buildByokHeaders,
+  ApiClientError,
   createCollection,
   deleteDocument,
   fetchCollectionDocuments,
   fetchCollections,
   fetchDocumentChunks,
+  fetchProviderPresets,
   fetchProviderQuota,
   fetchStudioEvalReports,
   fetchStudioFeedback,
@@ -48,6 +49,12 @@ import {
   seedCollections,
   verifyStudioPin,
 } from "@/lib/api-client";
+import {
+  buildSafeByokHeaders,
+  getProviderModeConflict,
+  isByokLocal,
+  resolveInitialInferenceMode,
+} from "@/lib/inference-mode";
 import { streamChatEvents } from "@/lib/sse-client";
 import {
   broadcastSyncEvent,
@@ -249,7 +256,13 @@ function AttemptWaterfallPanel({
 
 export function StudioApp() {
   const [activeTab, setActiveTab] = useState<StudioTab>("playground");
-  const [inferenceMode, setInferenceMode] = useState<InferenceMode>("LOCAL_ONPREM");
+  const [inferenceMode, setInferenceMode] = useState<InferenceMode>(() =>
+    resolveInitialInferenceMode({
+      savedMode: null,
+      envDefault: process.env.NEXT_PUBLIC_DEFAULT_INFERENCE_MODE,
+    }),
+  );
+  const userSelectedModeRef = useRef<boolean>(false);
 
   // Optional lightweight PIN gate (instant access when STUDIO_DEV_PIN is empty)
   const [pinRequired, setPinRequired] = useState(false);
@@ -298,14 +311,19 @@ export function StudioApp() {
   const [selectedReportIdx, setSelectedReportIdx] = useState(0);
   const [feedbackItems, setFeedbackItems] = useState<FeedbackExportItem[]>([]);
 
-  // Tab 4: Runtime Health
+  // Tab 4: Runtime Health & Error Recovery
   const [health, setHealth] = useState<StudioHealthResponse | null>(null);
-  const [loadingHealth, setLoadingHealth] = useState(false);
+  const [loadingHealth, setLoadingHealth] = useState(true);
+  const [healthError, setHealthError] = useState<string | null>(null);
+  const [healthStale, setHealthStale] = useState(false);
+  const [tracesError, setTracesError] = useState<string | null>(null);
+  const [pgError, setPgError] = useState<string | null>(null);
   const [showProviderDrawer, setShowProviderDrawer] = useState(false);
   const [byokConfig, setByokConfig] = useState<SessionBYOKConfig | null>(null);
   const [quotaStatus, setQuotaStatus] = useState<RateLimitQuotaStatus | null>(null);
 
   const setStudioModePersisted = useCallback((mode: InferenceMode) => {
+    userSelectedModeRef.current = true;
     setInferenceMode(mode);
     writePersistedInferenceMode(mode);
     broadcastSyncEvent({ type: "MODE_CHANGED", mode, source: "studio" });
@@ -408,14 +426,40 @@ export function StudioApp() {
     }
     if (healthRes.status === "fulfilled") {
       setHealth(healthRes.value);
+      setHealthError(null);
+      setHealthStale(false);
+    } else {
+      const reason = healthRes.reason;
+      const msg =
+        reason instanceof ApiClientError && (reason.status === 401 || reason.status === 403)
+          ? "Authentication required to read Studio runtime health."
+          : "Runtime health endpoint is unreachable. Check that the FastAPI backend is running and retry.";
+      setHealthError(msg);
     }
+    setLoadingHealth(false);
   }, []);
 
   useEffect(() => {
     if (new URLSearchParams(window.location.search).get("tab") === "kb") setActiveTab("kb");
     const savedMode = readPersistedInferenceMode();
     if (savedMode) {
+      userSelectedModeRef.current = true;
       setInferenceMode(savedMode);
+    } else {
+      void fetchProviderPresets()
+        .then((presetsRes) => {
+          if (userSelectedModeRef.current) {
+            return;
+          }
+          setInferenceMode(
+            resolveInitialInferenceMode({
+              savedMode: readPersistedInferenceMode(),
+              envDefault: process.env.NEXT_PUBLIC_DEFAULT_INFERENCE_MODE,
+              backendPresets: presetsRes,
+            }),
+          );
+        })
+        .catch(() => {});
     }
     void loadBootstrap();
     void fetchProviderQuota(null)
@@ -519,16 +563,33 @@ export function StudioApp() {
   const handlePinSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setPinError(null);
-    const res = await verifyStudioPin(pinInput);
-    if (res.authorized) {
-      setPinAuthorized(true);
-    } else {
-      setPinError("Invalid Studio Dev PIN.");
+    try {
+      const res = await verifyStudioPin(pinInput);
+      if (res.authorized) {
+        setPinAuthorized(true);
+      } else {
+        setPinError("Invalid Studio Dev PIN. Check your PIN and try again.");
+      }
+    } catch (err) {
+      if (err instanceof ApiClientError && (err.status === 401 || err.status === 403)) {
+        setPinError("Invalid Studio Dev PIN. Authentication was rejected.");
+      } else {
+        setPinError(
+          "Unable to reach the Studio PIN service right now. Check the API connection and retry.",
+        );
+      }
     }
   };
 
+  const studioProviderConflict = getProviderModeConflict(inferenceMode, byokConfig);
+
   const handleRunPlayground = async () => {
     if (!pgPrompt.trim() || pgStreaming) return;
+    if (studioProviderConflict) {
+      setPgError(studioProviderConflict.message);
+      return;
+    }
+    setPgError(null);
     setSelectedTrace(null);
     setPgStreaming(true);
     setPgAnswer("");
@@ -550,7 +611,7 @@ export function StudioApp() {
           language_filter: pgLangFilter || null,
           doc_type_filter: pgDocTypeFilter || null,
         },
-        extraHeaders: buildByokHeaders(byokConfig),
+        extraHeaders: buildSafeByokHeaders(inferenceMode, byokConfig),
         signal: controller.signal,
         onEvent: (event) => {
           setPgRawLog((prev) => [...prev, event]);
@@ -565,38 +626,60 @@ export function StudioApp() {
             void fetchStudioTraces(undefined, 30)
               .then(setTraces)
               .catch(() => {});
+          } else if (event.type === "error") {
+            setPgError(`[${event.payload.code}] ${event.payload.message}`);
           }
         },
       });
+    } catch (err) {
+      if (!(err instanceof DOMException && err.name === "AbortError")) {
+        setPgError(err instanceof Error ? err.message : "Failed to run Playground trace.");
+      }
     } finally {
       setPgStreaming(false);
     }
   };
 
   const handleInspectChunks = async (docId: string) => {
+    setKbError("");
     setLoadingChunks(true);
     try {
       const data = await fetchDocumentChunks(docId);
       setKbChunks(data);
+    } catch (err) {
+      setKbError(
+        err instanceof ApiClientError && (err.status === 401 || err.status === 403)
+          ? "Authentication required to inspect document chunks."
+          : "Could not load document chunks. Check the API connection and retry.",
+      );
     } finally {
       setLoadingChunks(false);
     }
   };
 
   const handleDeleteDocument = async (doc: DocumentRead) => {
-    await deleteDocument(doc.collection_id, doc.doc_id);
-    setKbDocuments((prev) => prev.filter((d) => d.doc_id !== doc.doc_id));
-    if (kbChunks?.document.doc_id === doc.doc_id) {
-      setKbChunks(null);
+    setKbError("");
+    try {
+      await deleteDocument(doc.collection_id, doc.doc_id);
+      setKbDocuments((prev) => prev.filter((d) => d.doc_id !== doc.doc_id));
+      if (kbChunks?.document.doc_id === doc.doc_id) {
+        setKbChunks(null);
+      }
+      void fetchCollections()
+        .then(setCollections)
+        .catch(() => {});
+      broadcastSyncEvent({
+        type: "KB_UPDATED",
+        collectionId: doc.collection_id,
+        source: "studio",
+      });
+    } catch (err) {
+      setKbError(
+        err instanceof ApiClientError && (err.status === 401 || err.status === 403)
+          ? "Authentication required to delete documents."
+          : `Could not delete ${doc.filename}. Check the API connection and retry.`,
+      );
     }
-    void fetchCollections()
-      .then(setCollections)
-      .catch(() => {});
-    broadcastSyncEvent({
-      type: "KB_UPDATED",
-      collectionId: doc.collection_id,
-      source: "studio",
-    });
   };
 
   const [kbError, setKbError] = useState("");
@@ -660,11 +743,39 @@ export function StudioApp() {
     downloadTextFile("feedback_calibration_export.jsonl", lines.join("\n") + "\n");
   };
 
+  const refreshTracesManual = async () => {
+    setTracesError(null);
+    try {
+      const latest = await fetchStudioTraces(undefined, 30);
+      setTraces(latest);
+    } catch (err) {
+      setTracesError(
+        err instanceof ApiClientError && (err.status === 401 || err.status === 403)
+          ? "Authentication required to load traces."
+          : "Could not refresh traces. Check the API connection and retry.",
+      );
+    }
+  };
+
   const refreshHealth = async () => {
     setLoadingHealth(true);
+    setHealthError(null);
     try {
       const h = await fetchStudioHealth();
       setHealth(h);
+      setHealthStale(false);
+    } catch (err) {
+      const msg =
+        err instanceof ApiClientError && (err.status === 401 || err.status === 403)
+          ? "Authentication required to read Studio runtime health."
+          : "Could not refresh runtime health. Check that the FastAPI backend is reachable and retry.";
+      setHealthError(msg);
+      setHealth((prev) => {
+        if (prev) {
+          setHealthStale(true);
+        }
+        return prev;
+      });
     } finally {
       setLoadingHealth(false);
     }
@@ -912,6 +1023,45 @@ export function StudioApp() {
                     </div>
                   </div>
 
+                  {studioProviderConflict && (
+                    <div
+                      role="alert"
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-amber-200"
+                    >
+                      <span>{studioProviderConflict.message}</span>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setStudioModePersisted(studioProviderConflict.recommendedMode)
+                          }
+                          className="rounded border border-warning/40 bg-canvas px-2 py-1 text-[11px] font-medium text-textPrimary"
+                        >
+                          Switch to {studioProviderConflict.recommendedLabel}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setByokConfig(null);
+                            setPgError(null);
+                          }}
+                          className="rounded border border-borderSubtle bg-canvas px-2 py-1 text-[11px] text-textSecondary"
+                        >
+                          Disable custom provider
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {pgError && !studioProviderConflict && (
+                    <div
+                      role="alert"
+                      className="rounded-lg border border-danger/40 bg-danger/10 px-3 py-2 text-xs text-rose-200"
+                    >
+                      {pgError}
+                    </div>
+                  )}
+
                   <div className="flex gap-2">
                     <textarea
                       rows={3}
@@ -932,8 +1082,9 @@ export function StudioApp() {
                     ) : (
                       <button
                         type="button"
+                        disabled={Boolean(studioProviderConflict)}
                         onClick={() => void handleRunPlayground()}
-                        className="inline-flex items-center gap-1.5 rounded-lg bg-sovereign px-4 text-xs font-semibold text-white hover:bg-emerald-400"
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-sovereign px-4 text-xs font-semibold text-white hover:bg-emerald-400 disabled:opacity-40"
                       >
                         <Play className="h-3.5 w-3.5" aria-hidden="true" />
                         Run Trace
@@ -1066,13 +1217,18 @@ export function StudioApp() {
                   </h2>
                   <button
                     type="button"
-                    onClick={() => void fetchStudioTraces(undefined, 30).then(setTraces)}
+                    onClick={() => void refreshTracesManual()}
                     className="rounded p-1 text-textSecondary hover:bg-elevated hover:text-textPrimary"
                     aria-label="Refresh traces"
                   >
                     <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
                   </button>
                 </div>
+                {tracesError && (
+                  <p role="alert" className="mb-2 text-xs text-danger">
+                    {tracesError}
+                  </p>
+                )}
                 <div className="max-h-[600px] space-y-2 overflow-y-auto pr-1">
                   {traces.length === 0 ? (
                     <p className="py-6 text-center text-xs text-textSecondary">
@@ -1592,6 +1748,52 @@ export function StudioApp() {
                 </button>
               </div>
 
+              {loadingHealth && !health && (
+                <div
+                  role="status"
+                  className="rounded-xl border border-borderSubtle bg-surface p-8 text-center text-xs text-textSecondary"
+                >
+                  Checking runtime health and configured providers...
+                </div>
+              )}
+
+              {!health && healthError && !loadingHealth && (
+                <div
+                  role="alert"
+                  className="space-y-3 rounded-xl border border-danger/40 bg-danger/10 p-6 text-center text-xs text-rose-200"
+                >
+                  <p className="font-semibold text-danger">Runtime health unavailable</p>
+                  <p>{healthError}</p>
+                  <button
+                    type="button"
+                    onClick={() => void refreshHealth()}
+                    className="rounded-lg border border-danger/40 bg-surface px-3 py-1.5 text-xs font-medium text-textPrimary hover:bg-elevated"
+                  >
+                    Retry health check
+                  </button>
+                </div>
+              )}
+
+              {health && healthStale && healthError && (
+                <div
+                  role="alert"
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-warning/40 bg-warning/10 px-4 py-2.5 text-xs text-amber-200"
+                >
+                  <span>
+                    <strong>Stale data:</strong> Showing last successful health snapshot.{" "}
+                    {healthError}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={loadingHealth}
+                    onClick={() => void refreshHealth()}
+                    className="rounded-md border border-warning/40 bg-surface px-2.5 py-1 text-[11px] font-medium text-textPrimary hover:bg-elevated"
+                  >
+                    Retry
+                  </button>
+                </div>
+              )}
+
               {health && (
                 <>
                   <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
@@ -1659,8 +1861,16 @@ export function StudioApp() {
         onClose={() => setShowProviderDrawer(false)}
         currentConfig={byokConfig}
         quotaStatus={quotaStatus}
+        inferenceMode={inferenceMode}
         onApply={(cfg) => {
           setByokConfig(cfg);
+          setPgError(null);
+          if (cfg?.enabled) {
+            const targetMode: InferenceMode = isByokLocal(cfg) ? "LOCAL_ONPREM" : "CLOUD_API";
+            if (targetMode !== inferenceMode) {
+              setStudioModePersisted(targetMode);
+            }
+          }
           void fetchProviderQuota(cfg)
             .then((q) => {
               if (q && typeof q.hourly_limit === "number") {

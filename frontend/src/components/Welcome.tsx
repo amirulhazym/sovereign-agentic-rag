@@ -13,21 +13,32 @@ export function Signup() {
   const destination = process.env.NEXT_PUBLIC_SIGNUP_URL;
   if (destination)
     return (
-      <a className="signup" href={destination}>
-        Sign up <ArrowUpRight />
+      <a className="signup" href={destination} target="_blank" rel="noopener noreferrer">
+        Sign up <ArrowUpRight aria-hidden="true" />
+        <span className="sr-only"> (opens in new tab)</span>
       </a>
     );
   return (
     <>
-      <button className="signup" onClick={() => dialog.current?.showModal()}>
-        Sign up for updates <ArrowUpRight />
+      <button type="button" className="signup" onClick={() => dialog.current?.showModal()}>
+        Sign up for updates <ArrowUpRight aria-hidden="true" />
       </button>
       <dialog
         ref={dialog}
+        onClick={(e) => {
+          if (e.target === dialog.current) {
+            dialog.current?.close();
+          }
+        }}
         className="m-auto w-[min(400px,92vw)] rounded-2xl p-7 text-textPrimary backdrop:bg-black/30"
       >
-        <button aria-label="Close" className="float-right" onClick={() => dialog.current?.close()}>
-          <X size={20} />
+        <button
+          type="button"
+          aria-label="Close"
+          className="float-right"
+          onClick={() => dialog.current?.close()}
+        >
+          <X size={20} aria-hidden="true" />
         </button>
         <h2 className="text-xl font-semibold">Sign up for updates</h2>
         <p className="my-4 text-sm leading-relaxed text-textSecondary">
@@ -95,10 +106,10 @@ export function Suggestions({
   return (
     <div className="suggestions">
       {items.map(({ title, prompt }, i) => {
-        const Icon = icons[i];
+        const Icon = icons[i % icons.length];
         return (
-          <button key={title} title={prompt} onClick={() => onSelect(prompt)}>
-            <Icon />
+          <button type="button" key={title} title={prompt} onClick={() => onSelect(prompt)}>
+            <Icon aria-hidden="true" />
             {title}
           </button>
         );

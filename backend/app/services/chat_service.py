@@ -26,7 +26,11 @@ from app.core.exceptions import (
 )
 from app.providers.base import ChatMessage, LLMProvider
 from app.providers.embeddings import EmbeddingProvider, RerankerProvider, ScoredParent
-from app.providers.registry import BYOKProviderOverride, LLMProviderRegistry
+from app.providers.registry import (
+    BYOKProviderOverride,
+    LLMProviderRegistry,
+    validate_byok_mode_compatibility,
+)
 from app.repositories.qdrant_repo import VectorRepository
 from app.repositories.sqlite_repo import SQLiteRepository
 from app.schemas.chat import (
@@ -298,15 +302,24 @@ class ChatService:
             request.inference_mode or self._default_mode
         )
         if byok_override is not None:
-            # Validate custom BYOK provider config before opening SSE stream (never persisted)
-            self._llm_registry.resolve_override_config(byok_override)
+            # Validate custom BYOK provider config AND mode compatibility before opening SSE
+            override_cfg = self._llm_registry.resolve_override_config(byok_override)
+            validate_byok_mode_compatibility(override_cfg, mode)
         elif mode not in self._llm_providers:
             raise ProviderUnavailableError(
                 "PROVIDER_NOT_CONFIGURED",
                 f"Inference mode '{mode}' is not configured on this server.",
             )
 
-        session_id = request.session_id or f"sess_{uuid4().hex[:12]}"
+        requested_session_id = request.session_id
+        explicit_scope = request.collection_id not in {"auto", "all"}
+        if requested_session_id and explicit_scope:
+            existing_session = await self._sqlite.get_chat_session(requested_session_id)
+            if existing_session is not None and existing_session.collection_id != collection.id:
+                # Isolate explicit Collection A -> Collection B switches into a fresh session
+                requested_session_id = None
+
+        session_id = requested_session_id or f"sess_{uuid4().hex[:12]}"
         await self._sqlite.ensure_chat_session(
             session_id=session_id,
             collection_id=collection.id,

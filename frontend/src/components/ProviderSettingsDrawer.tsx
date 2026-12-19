@@ -3,7 +3,9 @@
 import { CheckCircle2, KeyRound, Loader2, ShieldCheck, Sliders, X, XCircle } from "lucide-react";
 import { useEffect, useState } from "react";
 import { fetchProviderPresets, testCustomProvider } from "@/lib/api-client";
+import { getProviderModeConflict } from "@/lib/inference-mode";
 import type {
+  InferenceMode,
   ProviderPreset,
   ProviderTestResponse,
   RateLimitQuotaStatus,
@@ -15,6 +17,7 @@ interface ProviderSettingsDrawerProps {
   onClose: () => void;
   currentConfig: SessionBYOKConfig | null;
   quotaStatus: RateLimitQuotaStatus | null;
+  inferenceMode?: InferenceMode;
   onApply: (config: SessionBYOKConfig | null) => void;
 }
 
@@ -93,6 +96,7 @@ export function ProviderSettingsDrawer({
   onClose,
   currentConfig,
   quotaStatus,
+  inferenceMode,
   onApply,
 }: ProviderSettingsDrawerProps) {
   const [presets, setPresets] = useState<ProviderPreset[]>(FALLBACK_PRESETS);
@@ -131,9 +135,31 @@ export function ProviderSettingsDrawer({
     setTestError(null);
   }, [open, currentConfig]);
 
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [open, onClose]);
+
   if (!open) {
     return null;
   }
+
+  const draftConflict = inferenceMode
+    ? getProviderModeConflict(inferenceMode, {
+        enabled: true,
+        provider,
+        baseUrl: baseUrl.trim(),
+        model: model.trim(),
+        apiKey: apiKey.trim(),
+      })
+    : null;
 
   const handleSelectPreset = (presetId: string) => {
     setProvider(presetId);
@@ -304,6 +330,15 @@ export function ProviderSettingsDrawer({
               className="w-full rounded-lg border border-borderSubtle bg-canvas px-3 py-2 font-mono text-xs text-textPrimary focus:border-sovereign focus:outline-none"
             />
           </div>
+
+          {draftConflict && (
+            <div
+              role="note"
+              className="rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-amber-200"
+            >
+              {draftConflict.message}
+            </div>
+          )}
 
           {testResult && (
             <div

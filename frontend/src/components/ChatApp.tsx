@@ -45,17 +45,23 @@ import { DocumentUploader } from "@/components/DocumentUploader";
 import { formatFriendlyDocLabel, MarkdownAnswer } from "@/components/MarkdownAnswer";
 import { ProviderSettingsDrawer } from "@/components/ProviderSettingsDrawer";
 import {
-  buildByokHeaders,
   deleteSession,
   fetchAllSessions,
   fetchCollectionDocuments,
   fetchCollections,
+  fetchProviderPresets,
   fetchProviderQuota,
   fetchSessionMessages,
   renameSession,
   seedCollections,
   submitMessageFeedback,
 } from "@/lib/api-client";
+import {
+  buildSafeByokHeaders,
+  getProviderModeConflict,
+  isByokLocal,
+  resolveInitialInferenceMode,
+} from "@/lib/inference-mode";
 import { streamChatEvents } from "@/lib/sse-client";
 import {
   broadcastSyncEvent,
@@ -183,6 +189,25 @@ const STARTERS_BY_SCOPE: Record<string, Array<{ title: string; prompt: string }>
     },
   ],
 };
+
+const GENERIC_CUSTOM_STARTERS: Array<{ title: string; prompt: string }> = [
+  {
+    title: "Summarize key topics",
+    prompt: "Summarize the main topics and key sections in these documents.",
+  },
+  {
+    title: "Key numbers & tables",
+    prompt: "List the key figures, limits, or tabular values found in these documents.",
+  },
+  {
+    title: "Main requirements",
+    prompt: "What are the mandatory rules, procedures, or requirements documented here?",
+  },
+  {
+    title: "Compare sections",
+    prompt: "Compare the key differences between the main policies or options in this collection.",
+  },
+];
 
 function friendlyCollectionName(col: CollectionRead): string {
   if (col.id === "malaysian_enterprise_policy") {
@@ -410,13 +435,20 @@ function groupSessionsByDate(sessions: ChatSessionRead[]): Array<{
 
 export function ChatApp() {
   const [collections, setCollections] = useState<CollectionRead[]>([]);
+  const [collectionsLoaded, setCollectionsLoaded] = useState<boolean>(false);
   const [activeScope, setActiveScope] = useState<string>("auto");
-  const [inferenceMode, setInferenceMode] = useState<InferenceMode>("LOCAL_ONPREM");
+  const [inferenceMode, setInferenceMode] = useState<InferenceMode>(() =>
+    resolveInitialInferenceMode({
+      savedMode: null,
+      envDefault: process.env.NEXT_PUBLIC_DEFAULT_INFERENCE_MODE,
+    }),
+  );
   const [ragMode, setRagMode] = useState<RagMode>("fast");
 
   const [sessions, setSessions] = useState<ChatSessionRead[]>([]);
   const [sessionSearch, setSessionSearch] = useState("");
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
+  const [activeSessionCollectionId, setActiveSessionCollectionId] = useState<string | null>(null);
   const [editingSessionId, setEditingSessionId] = useState<string | null>(null);
   const [editingTitle, setEditingTitle] = useState("");
 
@@ -444,14 +476,26 @@ export function ChatApp() {
   const abortControllerRef = useRef<AbortController | null>(null);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const mainRef = useRef<HTMLElement | null>(null);
+  const mobileMenuTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const mobileDialogRef = useRef<HTMLDivElement | null>(null);
+  const uploadTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const uploadDialogRef = useRef<HTMLDivElement | null>(null);
+  const userSelectedModeRef = useRef<boolean>(false);
+  const prevMobileMenuOpenRef = useRef<boolean>(false);
+  const prevUploadModalOpenRef = useRef<boolean>(false);
 
-  const loadSessionMessages = useCallback(async (sessionId: string) => {
-    try {
-      const history = await fetchSessionMessages(sessionId);
-      setActiveSessionId(sessionId);
-      if (typeof window !== "undefined") {
-        window.localStorage.setItem(LAST_SESSION_STORAGE_KEY, sessionId);
-      }
+  const loadSessionMessages = useCallback(
+    async (sessionId: string, knownCollectionId?: string | null) => {
+      try {
+        const history = await fetchSessionMessages(sessionId);
+        setActiveSessionId(sessionId);
+        if (knownCollectionId) {
+          setActiveSessionCollectionId(knownCollectionId);
+        }
+        if (typeof window !== "undefined") {
+          window.localStorage.setItem(LAST_SESSION_STORAGE_KEY, sessionId);
+        }
       const turns: ChatTurn[] = [];
       for (let i = 0; i < history.length; i += 1) {
         const m = history[i];
@@ -561,19 +605,26 @@ export function ChatApp() {
     if (colsRes.status === "fulfilled") {
       const list = colsRes.value;
       setCollections(list);
+      setCollectionsLoaded(true);
       if (list.length > 0) {
         setUploadTargetCollection((prev) =>
           prev && list.some((c) => c.id === prev) ? prev : list[0].id,
         );
       }
+    } else {
+      setCollectionsLoaded(true);
     }
     if (sessRes.status === "fulfilled") {
       const sessList = sessRes.value;
       setSessions(sessList);
       if (typeof window !== "undefined") {
         const savedId = window.localStorage.getItem(LAST_SESSION_STORAGE_KEY);
-        if (savedId && sessList.some((s) => s.session_id === savedId)) {
-          await loadSessionMessages(savedId);
+        const restored = savedId ? sessList.find((s) => s.session_id === savedId) : undefined;
+        if (restored) {
+          if (restored.collection_id) {
+            setActiveScope(restored.collection_id);
+          }
+          await loadSessionMessages(restored.session_id, restored.collection_id);
         }
       }
     }
@@ -594,11 +645,92 @@ export function ChatApp() {
   useEffect(() => {
     const savedMode = readPersistedInferenceMode();
     if (savedMode) {
+      userSelectedModeRef.current = true;
       setInferenceMode(savedMode);
+    } else {
+      void fetchProviderPresets()
+        .then((presetsRes) => {
+          if (userSelectedModeRef.current) {
+            return;
+          }
+          const resolved = resolveInitialInferenceMode({
+            savedMode: readPersistedInferenceMode(),
+            envDefault: process.env.NEXT_PUBLIC_DEFAULT_INFERENCE_MODE,
+            backendPresets: presetsRes,
+          });
+          setInferenceMode(resolved);
+        })
+        .catch(() => {
+          // Offline fallback already handled by initial state resolver
+        });
     }
     void refreshBootstrap();
     refreshQuota(null);
   }, [refreshBootstrap, refreshQuota]);
+
+  // Real modal accessibility (Escape, focus containment, inert background, return focus)
+  useEffect(() => {
+    const mainEl = mainRef.current as (HTMLElement & { inert?: boolean }) | null;
+    if (mainEl) {
+      mainEl.inert = mobileMenuOpen || showUploadModal;
+    }
+  }, [mobileMenuOpen, showUploadModal]);
+
+  useEffect(() => {
+    const activeDialog = showUploadModal
+      ? uploadDialogRef.current
+      : mobileMenuOpen
+        ? mobileDialogRef.current
+        : null;
+
+    if (activeDialog) {
+      const focusables = activeDialog.querySelectorAll<HTMLElement>(
+        'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+      );
+      focusables[0]?.focus();
+
+      const handleDialogKeyDown = (event: KeyboardEvent) => {
+        if (event.key === "Escape") {
+          event.preventDefault();
+          if (showUploadModal) {
+            setShowUploadModal(false);
+          } else if (mobileMenuOpen) {
+            setMobileMenuOpen(false);
+          }
+          return;
+        }
+        if (event.key === "Tab" && focusables.length > 0) {
+          const first = focusables[0];
+          const last = focusables[focusables.length - 1];
+          if (event.shiftKey && document.activeElement === first) {
+            event.preventDefault();
+            last.focus();
+          } else if (!event.shiftKey && document.activeElement === last) {
+            event.preventDefault();
+            first.focus();
+          }
+        }
+      };
+
+      window.addEventListener("keydown", handleDialogKeyDown);
+      return () => window.removeEventListener("keydown", handleDialogKeyDown);
+    }
+    return undefined;
+  }, [mobileMenuOpen, showUploadModal]);
+
+  useEffect(() => {
+    if (prevUploadModalOpenRef.current && !showUploadModal) {
+      uploadTriggerRef.current?.focus();
+    }
+    prevUploadModalOpenRef.current = showUploadModal;
+  }, [showUploadModal]);
+
+  useEffect(() => {
+    if (prevMobileMenuOpenRef.current && !mobileMenuOpen) {
+      mobileMenuTriggerRef.current?.focus();
+    }
+    prevMobileMenuOpenRef.current = mobileMenuOpen;
+  }, [mobileMenuOpen]);
 
   // Live cross-tab sync from `/studio` -> `/chat` (mode & KB updates)
   useEffect(() => {
@@ -627,9 +759,54 @@ export function ChatApp() {
   }, [messages, streamingNodes]);
 
   const setModePersisted = (mode: InferenceMode) => {
+    userSelectedModeRef.current = true;
     setInferenceMode(mode);
     writePersistedInferenceMode(mode);
     broadcastSyncEvent({ type: "MODE_CHANGED", mode, source: "chat" });
+  };
+
+  const getScopeLabel = useCallback(
+    (scopeId: string): string => {
+      if (scopeId === "auto") {
+        return "All Collections (Auto)";
+      }
+      const found = collections.find((c) => c.id === scopeId);
+      return found ? friendlyCollectionName(found) : scopeId;
+    },
+    [collections],
+  );
+
+  const handleScopeChange = (nextScope: string, opts?: { preserveThread?: boolean }) => {
+    if (nextScope === activeScope) {
+      return;
+    }
+    const switchingExplicitScope =
+      !opts?.preserveThread &&
+      nextScope !== "auto" &&
+      (messages.length > 0 || activeSessionId !== null) &&
+      (activeScope !== "auto" ||
+        (activeSessionCollectionId !== null && activeSessionCollectionId !== nextScope));
+
+    if (switchingExplicitScope) {
+      abortControllerRef.current?.abort();
+      setIsStreaming(false);
+      setStreamingNodes([]);
+      setActiveSessionId(null);
+      setActiveSessionCollectionId(null);
+      setMessages([]);
+      setExpandedTraces({});
+      setSelectedCitation(null);
+      if (typeof window !== "undefined") {
+        window.localStorage.removeItem(LAST_SESSION_STORAGE_KEY);
+      }
+      setActiveScope(nextScope);
+      flashNotice(
+        `Switched scope to ${getScopeLabel(nextScope)}. Started a fresh session; previous chat saved in history.`,
+      );
+      return;
+    }
+
+    setActiveScope(nextScope);
   };
 
   const flashNotice = (text: string) => {
@@ -659,6 +836,7 @@ export function ChatApp() {
     setIsStreaming(false);
     setStreamingNodes([]);
     setActiveSessionId(null);
+    setActiveSessionCollectionId(null);
     setMessages([]);
     setExpandedTraces({});
     setSelectedCitation(null);
@@ -676,7 +854,10 @@ export function ChatApp() {
     setExpandedTraces({});
     setSelectedCitation(null);
     setMobileMenuOpen(false);
-    await loadSessionMessages(session.session_id);
+    if (session.collection_id) {
+      setActiveScope(session.collection_id);
+    }
+    await loadSessionMessages(session.session_id, session.collection_id);
   };
 
   const handleRenameSubmit = async (sessionId: string) => {
@@ -704,24 +885,28 @@ export function ChatApp() {
   const applySlashCommand = (cmd: string): string => {
     switch (cmd) {
       case "/hr":
-        setActiveScope("malaysian_enterprise_policy");
-        flashNotice("Scoped to HR & Enterprise Policies");
+        handleScopeChange("malaysian_enterprise_policy");
+        if (messages.length === 0 && activeSessionId === null) {
+          flashNotice("Scoped to HR & Enterprise Policies");
+        }
         return "";
       case "/it":
-        setActiveScope("it_infra_sops");
-        flashNotice("Scoped to IT Infrastructure SOPs");
+        handleScopeChange("it_infra_sops");
+        if (messages.length === 0 && activeSessionId === null) {
+          flashNotice("Scoped to IT Infrastructure SOPs");
+        }
         return "";
       case "/auto":
-        setActiveScope("auto");
+        handleScopeChange("auto", { preserveThread: true });
         flashNotice("Auto-Routing enabled across all collections");
         return "";
       case "/local":
         setModePersisted("LOCAL_ONPREM");
-        flashNotice("Switched to Private Local Mode");
+        flashNotice("Switched to Private local mode");
         return "";
       case "/cloud":
         setModePersisted("CLOUD_API");
-        flashNotice("Switched to Fast Cloud Mode");
+        flashNotice("Switched to Fast cloud mode");
         return "";
       case "/compare":
         return "Compare ";
@@ -753,10 +938,12 @@ export function ChatApp() {
     rawInput: string,
     overrideScope?: string,
     overrideMode?: InferenceMode,
+    options?: { forceFreshSession?: boolean },
   ) => {
     let question = rawInput.trim();
     let scopeToUse = overrideScope ?? activeScope;
     let modeToUse = overrideMode ?? inferenceMode;
+    let forceFreshSession = Boolean(options?.forceFreshSession);
 
     if (!question || isStreaming) {
       return;
@@ -769,24 +956,45 @@ export function ChatApp() {
       const remainder = rest.join(" ").trim();
       if (cmd === "/hr") {
         scopeToUse = "malaysian_enterprise_policy";
-        setActiveScope(scopeToUse);
-        flashNotice("Scoped to HR & Enterprise Policies");
+        if (
+          (messages.length > 0 || activeSessionId !== null) &&
+          activeScope !== "malaysian_enterprise_policy" &&
+          (activeScope !== "auto" ||
+            (activeSessionCollectionId !== null &&
+              activeSessionCollectionId !== "malaysian_enterprise_policy"))
+        ) {
+          forceFreshSession = true;
+        }
+        handleScopeChange(scopeToUse);
+        if (!forceFreshSession) {
+          flashNotice("Scoped to HR & Enterprise Policies");
+        }
       } else if (cmd === "/it") {
         scopeToUse = "it_infra_sops";
-        setActiveScope(scopeToUse);
-        flashNotice("Scoped to IT Infrastructure SOPs");
+        if (
+          (messages.length > 0 || activeSessionId !== null) &&
+          activeScope !== "it_infra_sops" &&
+          (activeScope !== "auto" ||
+            (activeSessionCollectionId !== null && activeSessionCollectionId !== "it_infra_sops"))
+        ) {
+          forceFreshSession = true;
+        }
+        handleScopeChange(scopeToUse);
+        if (!forceFreshSession) {
+          flashNotice("Scoped to IT Infrastructure SOPs");
+        }
       } else if (cmd === "/auto") {
         scopeToUse = "auto";
-        setActiveScope(scopeToUse);
+        handleScopeChange(scopeToUse, { preserveThread: true });
         flashNotice("Auto-Routing enabled across all collections");
       } else if (cmd === "/local") {
         modeToUse = "LOCAL_ONPREM";
         setModePersisted(modeToUse);
-        flashNotice("Switched to Private Local Mode");
+        flashNotice("Switched to Private local mode");
       } else if (cmd === "/cloud") {
         modeToUse = "CLOUD_API";
         setModePersisted(modeToUse);
-        flashNotice("Switched to Fast Cloud Mode");
+        flashNotice("Switched to Fast cloud mode");
       } else if (cmd === "/compare") {
         question = remainder ? `Compare ${remainder}` : "Compare ";
         if (!remainder) {
@@ -802,6 +1010,20 @@ export function ChatApp() {
         question = remainder;
       }
     }
+
+    // R1: Never silently execute an incompatible BYOK override under the wrong inference mode
+    const activeConflict = getProviderModeConflict(modeToUse, byokConfig);
+    if (activeConflict) {
+      flashNotice(activeConflict.message);
+      return;
+    }
+
+    const explicitScopeMismatch =
+      scopeToUse !== "auto" &&
+      activeSessionCollectionId !== null &&
+      activeSessionCollectionId !== scopeToUse;
+    const sessionIdForRequest =
+      forceFreshSession || explicitScopeMismatch ? null : activeSessionId;
 
     setDraft("");
 
@@ -824,7 +1046,16 @@ export function ChatApp() {
       agentTrace: [],
     };
 
-    setMessages((prev) => [...prev, userMsg, assistantPlaceholder]);
+    if (forceFreshSession || explicitScopeMismatch) {
+      setActiveSessionId(null);
+      setActiveSessionCollectionId(null);
+      if (typeof window !== "undefined") {
+        window.localStorage.removeItem(LAST_SESSION_STORAGE_KEY);
+      }
+      setMessages([userMsg, assistantPlaceholder]);
+    } else {
+      setMessages((prev) => [...prev, userMsg, assistantPlaceholder]);
+    }
     setIsStreaming(true);
     setStreamingNodes([]);
 
@@ -842,11 +1073,11 @@ export function ChatApp() {
         payload: {
           collection_id: scopeToUse,
           question,
-          session_id: activeSessionId,
+          session_id: sessionIdForRequest,
           inference_mode: modeToUse,
           rag_mode: ragMode,
         },
-        extraHeaders: buildByokHeaders(byokConfig),
+        extraHeaders: buildSafeByokHeaders(modeToUse, byokConfig),
         signal: controller.signal,
         onEvent: (event) => {
           if (event.type === "node_status") {
@@ -889,6 +1120,13 @@ export function ChatApp() {
           } else if (event.type === "done") {
             receivedDone = true;
             setActiveSessionId(event.payload.session_id);
+            const resolvedSessionCol =
+              scopeToUse !== "auto"
+                ? scopeToUse
+                : (event.payload.routed_collection_id ?? activeSessionCollectionId);
+            if (resolvedSessionCol) {
+              setActiveSessionCollectionId(resolvedSessionCol);
+            }
             if (typeof window !== "undefined") {
               window.localStorage.setItem(LAST_SESSION_STORAGE_KEY, event.payload.session_id);
             }
@@ -1049,13 +1287,22 @@ export function ChatApp() {
     if (isStreaming) return;
     const prevQ = findPrecedingUserQuestion(assistantIdx);
     if (prevQ) {
+      const targetScope = overrideScope ?? messages[assistantIdx]?.requestedScope ?? activeScope;
+      const forceFresh =
+        targetScope !== "auto" &&
+        activeSessionCollectionId !== null &&
+        activeSessionCollectionId !== targetScope;
       if (overrideScope) {
-        setActiveScope(overrideScope);
+        if (overrideScope === "auto") {
+          handleScopeChange("auto", { preserveThread: true });
+        } else {
+          setActiveScope(overrideScope);
+        }
       }
       if (overrideMode) {
         setModePersisted(overrideMode);
       }
-      void handleSendQuestion(prevQ, overrideScope, overrideMode);
+      void handleSendQuestion(prevQ, targetScope, overrideMode, { forceFreshSession: forceFresh });
     }
   };
 
@@ -1119,9 +1366,30 @@ export function ChatApp() {
 
   const groupedSessions = useMemo(() => groupSessionsByDate(filteredSessions), [filteredSessions]);
 
-  const starters = STARTERS_BY_SCOPE[activeScope] ?? STARTERS_BY_SCOPE.auto;
+  const hasDemoCollections = useMemo(
+    () =>
+      collections.some(
+        (c) => c.id === "malaysian_enterprise_policy" || c.id === "it_infra_sops",
+      ),
+    [collections],
+  );
 
-  const renderSidebarContent = () => (
+  const starters = useMemo(() => {
+    if (activeScope === "malaysian_enterprise_policy" || activeScope === "it_infra_sops") {
+      return STARTERS_BY_SCOPE[activeScope];
+    }
+    if (activeScope === "auto" && hasDemoCollections) {
+      return STARTERS_BY_SCOPE.auto;
+    }
+    return GENERIC_CUSTOM_STARTERS;
+  }, [activeScope, hasDemoCollections]);
+
+  const providerModeConflict = useMemo(
+    () => getProviderModeConflict(inferenceMode, byokConfig),
+    [inferenceMode, byokConfig],
+  );
+
+  const renderSidebarContent = (isMobileDrawer = false) => (
     <aside className="rail">
       <div className="brand">
         <span className="brandMark" />
@@ -1257,7 +1525,32 @@ export function ChatApp() {
       </div>
 
       <nav className="railFoot">
+        {isMobileDrawer && (
+          <div
+            aria-label="Provider and quota status"
+            className="mb-2 rounded-lg border border-borderSubtle bg-canvas px-2.5 py-2 text-[11px] text-textSecondary"
+          >
+            <p className="truncate font-mono font-medium text-textPrimary">
+              {byokConfig?.enabled
+                ? `BYOK: ${byokConfig.provider}${byokConfig.model ? ` (${byokConfig.model})` : ""}`
+                : inferenceMode === "LOCAL_ONPREM"
+                  ? "Provider: Private local (server)"
+                  : "Provider: Fast cloud (server)"}
+            </p>
+            {byokConfig?.enabled ? (
+              <p className="mt-0.5 font-mono text-[10px] text-sovereign">
+                Session key in memory only · Quota bypassed
+              </p>
+            ) : quotaStatus ? (
+              <p className="mt-0.5 font-mono text-[10px] text-textSecondary">
+                Quota: {quotaStatus.hourly_remaining}/{quotaStatus.hourly_limit} hr ·{" "}
+                {quotaStatus.daily_remaining}/{quotaStatus.daily_limit} day
+              </p>
+            ) : null}
+          </div>
+        )}
         <button
+          type="button"
           aria-label="Provider Settings"
           onClick={() => {
             setMobileMenuOpen(false);
@@ -1284,12 +1577,18 @@ export function ChatApp() {
   return (
     <div className="flex h-dvh overflow-hidden bg-canvas text-textPrimary">
       {/* Desktop Collapsible Left Sidebar */}
-      {!sidebarCollapsed && <div className="hidden lg:flex">{renderSidebarContent()}</div>}
+      {!sidebarCollapsed && <div className="hidden lg:flex">{renderSidebarContent(false)}</div>}
 
       {/* Mobile Slide-Over Sidebar */}
       {mobileMenuOpen && (
-        <div className="fixed inset-0 z-50 flex lg:hidden">
-          <div className="relative z-10 flex">{renderSidebarContent()}</div>
+        <div
+          ref={mobileDialogRef}
+          role="dialog"
+          aria-modal="true"
+          aria-label="Navigation menu"
+          className="fixed inset-0 z-50 flex lg:hidden"
+        >
+          <div className="relative z-10 flex">{renderSidebarContent(true)}</div>
           <button
             type="button"
             aria-label="Close navigation"
@@ -1300,10 +1599,11 @@ export function ChatApp() {
       )}
 
       {/* Center Main Chat Canvas */}
-      <main className="flex min-w-0 flex-1 flex-col bg-canvas">
+      <main ref={mainRef} className="flex min-w-0 flex-1 flex-col bg-canvas">
         <header className="chatBar">
           <div className="flex items-center gap-2">
             <button
+              ref={mobileMenuTriggerRef}
               type="button"
               aria-label="Open menu"
               onClick={() => setMobileMenuOpen(true)}
@@ -1770,6 +2070,34 @@ export function ChatApp() {
             </div>
           )}
           <div className="composerWrap">
+            {providerModeConflict && (
+              <div
+                role="alert"
+                className="mb-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-warning/40 bg-warning/10 px-3.5 py-2.5 text-xs text-amber-200"
+              >
+                <span className="min-w-0 flex-1">{providerModeConflict.message}</span>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setModePersisted(providerModeConflict.recommendedMode)}
+                    className="rounded-lg border border-warning/40 bg-canvas px-2.5 py-1 text-[11px] font-medium text-textPrimary hover:bg-elevated"
+                  >
+                    Switch to {providerModeConflict.recommendedLabel}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setByokConfig(null);
+                      refreshQuota(null);
+                      flashNotice("Disabled custom provider; using server default.");
+                    }}
+                    className="rounded-lg border border-borderSubtle bg-canvas px-2.5 py-1 text-[11px] font-medium text-textSecondary hover:text-textPrimary"
+                  >
+                    Disable custom provider
+                  </button>
+                </div>
+              </div>
+            )}
             {/* Slash Command Popover */}
             {slashMenuMatches.length > 0 && (
               <div
@@ -1820,6 +2148,8 @@ export function ChatApp() {
               />
               <div className="tools">
                 <button
+                  ref={uploadTriggerRef}
+                  type="button"
                   aria-label="Upload documents"
                   title="Upload documents"
                   onClick={() => {
@@ -1837,7 +2167,7 @@ export function ChatApp() {
                     aria-label="Knowledge Scope"
                     value={activeScope}
                     disabled={isStreaming}
-                    onChange={(e) => setActiveScope(e.target.value)}
+                    onChange={(e) => handleScopeChange(e.target.value)}
                   >
                     <option value="auto">All Collections (Auto)</option>
                     {collections.map((col) => (
@@ -1882,7 +2212,7 @@ export function ChatApp() {
                 ) : (
                   <button
                     type="button"
-                    disabled={!draft.trim()}
+                    disabled={!draft.trim() || Boolean(providerModeConflict)}
                     onClick={() => void handleSendQuestion(draft)}
                     aria-label="Send message"
                     className="sendButton"
@@ -1893,13 +2223,42 @@ export function ChatApp() {
               </div>
             </div>
             {empty ? (
-              <Suggestions
-                items={starters}
-                onSelect={(prompt) => {
-                  setDraft(prompt);
-                  textareaRef.current?.focus();
-                }}
-              />
+              collectionsLoaded && collections.length === 0 ? (
+                <div
+                  role="region"
+                  aria-label="Workspace setup guidance"
+                  className="mt-5 flex flex-col items-center gap-2.5 text-center"
+                >
+                  <p className="text-xs text-textSecondary">
+                    No document collections yet. Load sample policies or add your own files to start
+                    asking grounded questions.
+                  </p>
+                  <div className="flex flex-wrap items-center justify-center gap-2">
+                    <button
+                      type="button"
+                      disabled={isSeeding}
+                      onClick={() => void handleSeedDemos()}
+                      className="rounded-full border border-borderSubtle bg-surface px-3.5 py-2 text-xs font-medium text-textPrimary transition hover:border-sovereign/50 hover:bg-elevated disabled:opacity-50"
+                    >
+                      {isSeeding ? "Loading sample docs..." : "Load sample HR & IT collections"}
+                    </button>
+                    <Link
+                      href="/studio?tab=kb"
+                      className="rounded-full border border-borderSubtle bg-surface px-3.5 py-2 text-xs font-medium text-textSecondary transition hover:border-sovereign/50 hover:text-textPrimary"
+                    >
+                      Create collection in Knowledge base
+                    </Link>
+                  </div>
+                </div>
+              ) : (
+                <Suggestions
+                  items={starters}
+                  onSelect={(prompt) => {
+                    setDraft(prompt);
+                    textareaRef.current?.focus();
+                  }}
+                />
+              )
             ) : (
               <p className="py-2 text-center text-xs text-textSecondary">
                 Check the cited sources for important details.
@@ -1922,23 +2281,47 @@ export function ChatApp() {
         onClose={() => setShowProviderDrawer(false)}
         currentConfig={byokConfig}
         quotaStatus={quotaStatus}
+        inferenceMode={inferenceMode}
         onApply={(cfg) => {
           setByokConfig(cfg);
           refreshQuota(cfg);
-          flashNotice(
-            cfg?.enabled
-              ? `Session BYOK active (${cfg.provider}: ${cfg.model})`
-              : "Reset to server default provider.",
-          );
+          if (cfg?.enabled) {
+            const targetMode: InferenceMode = isByokLocal(cfg) ? "LOCAL_ONPREM" : "CLOUD_API";
+            if (targetMode !== inferenceMode) {
+              setModePersisted(targetMode);
+              flashNotice(
+                `Session BYOK active (${cfg.provider}: ${cfg.model}) · Switched to ${
+                  targetMode === "CLOUD_API" ? "Fast cloud" : "Private local"
+                }`,
+              );
+              return;
+            }
+            flashNotice(`Session BYOK active (${cfg.provider}: ${cfg.model})`);
+            return;
+          }
+          flashNotice("Reset to server default provider.");
         }}
       />
 
       {/* Clean Upload Documents Modal */}
       {showUploadModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
+        <div
+          ref={uploadDialogRef}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="upload-modal-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) {
+              setShowUploadModal(false);
+            }
+          }}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
+        >
           <div className="max-h-[90dvh] overflow-y-auto w-full max-w-lg rounded-2xl border border-borderSubtle bg-surface p-5 shadow-2xl">
             <div className="mb-4 flex items-center justify-between">
-              <h2 className="text-sm font-semibold text-textPrimary">Upload Knowledge Documents</h2>
+              <h2 id="upload-modal-title" className="text-sm font-semibold text-textPrimary">
+                Upload Knowledge Documents
+              </h2>
               <button
                 type="button"
                 aria-label="Close upload modal"

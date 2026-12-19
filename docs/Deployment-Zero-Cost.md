@@ -53,9 +53,12 @@ This guide deploys **Sovereign Agentic RAG (`v3.2`)** publicly at `$0/mo` infras
 ## Step 3: Deploy Frontend to Vercel Free (`frontend/`)
 
 1. Import `amirulhazym/sovereign-agentic-rag` into Vercel and set **Root Directory** to `frontend`.
-2. Add the environment variable:
-   - `NEXT_PUBLIC_API_BASE_URL=https://<space-slug>.hf.space`
-3. Deploy. Vercel reads `frontend/vercel.json`, runs `npm ci` and `npm run build`, and serves `/chat` and `/studio`.
+2. Add the environment variables (build-time `NEXT_PUBLIC_*` settings):
+   - `NEXT_PUBLIC_API_URL=https://<space-slug>.hf.space` *(must match the exact variable read by `frontend/src/lib/api-client.ts`)*
+   - `NEXT_PUBLIC_DEFAULT_INFERENCE_MODE=CLOUD_API` *(optional fallback so hosted public visitors default to **Fast cloud** even before the backend preset response returns)*
+   - `NEXT_PUBLIC_SIGNUP_URL=https://<your-registration-or-waitlist-form>` *(optional public external link; when unset, the header offers GitHub release updates)*
+3. Verify the Space's `CORS_ORIGINS` includes the exact Vercel origin (`https://<your-vercel-domain>.vercel.app`), without wildcard credentials.
+4. Deploy. Vercel reads `frontend/vercel.json`, runs `npm ci` and `npm run build`, and serves `/chat` and `/studio`.
 
 ---
 

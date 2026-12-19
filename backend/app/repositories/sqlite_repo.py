@@ -513,6 +513,14 @@ class SQLiteRepository:
         matched.sort(key=lambda r: (r.doc_id, r.page_number, r.parent_id))
         return matched
 
+    async def get_chat_session(self, session_id: str) -> ChatSessionRead | None:
+        """Fetch an existing chat session by ID without creating or mutating it."""
+        async with self._session_factory() as session:
+            row = await session.get(ChatSessionORM, session_id)
+        if row is None:
+            return None
+        return ChatSessionRead.model_validate(row)
+
     async def ensure_chat_session(
         self, session_id: str, collection_id: str, title: str = "New Workspace Chat"
     ) -> ChatSessionRead:

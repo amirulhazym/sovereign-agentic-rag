@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 from typing import Literal
+from urllib.parse import urlparse
 
 import httpx
 from pydantic import BaseModel, ConfigDict
@@ -12,6 +13,63 @@ from app.providers.base import LLMProvider, LLMProviderConfig, LLMProviderType
 from app.providers.gemini_adapter import GeminiLLMAdapter
 from app.providers.local_onprem import LocalOnPremLLMAdapter
 from app.providers.openai_compatible import OpenAICompatibleLLMAdapter
+
+_LOCAL_HOSTNAMES = frozenset({"localhost", "127.0.0.1", "::1", "host.docker.internal", "ollama"})
+
+
+def is_local_endpoint_url(base_url: str) -> bool:
+    """Return True iff `base_url` targets a loopback or local-network host."""
+    raw = base_url.strip()
+    if not raw:
+        return False
+    parsed = urlparse(raw)
+    host = (parsed.hostname or "").strip().lower()
+    if not host:
+        return False
+    if host in _LOCAL_HOSTNAMES or host.endswith(".local"):
+        return True
+    return False
+
+
+def is_local_provider_config(config: LLMProviderConfig) -> bool:
+    """Return True iff a resolved BYOK provider config runs locally (never remote cloud)."""
+    if config.provider_type in {"anthropic", "gemini"}:
+        return False
+    if config.provider_type == "ollama":
+        return is_local_endpoint_url(config.base_url)
+    return is_local_endpoint_url(config.base_url)
+
+
+def validate_byok_mode_compatibility(
+    config: LLMProviderConfig,
+    mode: Literal["LOCAL_ONPREM", "CLOUD_API"],
+) -> None:
+    """Reject incompatible BYOK provider + inference_mode pairings fail-closed (HTTP 409)."""
+    config_is_local = is_local_provider_config(config)
+    if mode == "LOCAL_ONPREM" and not config_is_local:
+        raise ProviderError(
+            code="PROVIDER_MODE_CONFLICT",
+            message=(
+                f"Remote BYOK provider '{config.provider_id or config.provider_type}' cannot run "
+                "under Private local (LOCAL_ONPREM) mode. Switch to Fast cloud (CLOUD_API) "
+                "or disable your custom remote provider."
+            ),
+            provider_type=config.provider_id or config.provider_type,
+            model=config.model,
+            status_code=409,
+        )
+    if mode == "CLOUD_API" and config_is_local:
+        raise ProviderError(
+            code="PROVIDER_MODE_CONFLICT",
+            message=(
+                f"Local BYOK endpoint '{config.base_url}' cannot run under Fast cloud "
+                "(CLOUD_API) mode. Switch to Private local (LOCAL_ONPREM) or disable your "
+                "custom local provider."
+            ),
+            provider_type=config.provider_id or config.provider_type,
+            model=config.model,
+            status_code=409,
+        )
 
 
 class ProviderPreset(BaseModel):
