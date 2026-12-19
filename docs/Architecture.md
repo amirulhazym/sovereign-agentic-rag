@@ -17,7 +17,7 @@ flowchart TD
 
     subgraph Edge["2. Security & Quota Edge (FastAPI)"]
         Sec["SecurityManager<br/>Studio HMAC Auth | Visitor Isolation (visitor_id)<br/>Public Read-Only KB | Outbound BYOK SSRF Guard | Secret Redaction"]
-        Limiter["InMemoryIPRateLimiter<br/>10/hr, 25/day per IP (trust_proxy_headers aware)<br/>Bypassed only when X-LLM-API-Key present on /chat/stream"]
+        Limiter["InMemoryIPRateLimiter<br/>Anti-Abuse (60/hr all traffic) + Owner-Funded Cloud Quota (10/hr, 25/day)<br/>Global Daily Caps ($0.70/day, 500 queries) | Local Ollama Exempt | BYOK Bypasses Cloud Quota"]
     end
 
     subgraph API["3. Core FastAPI Services (lifespan-wired, Depends-injected)"]
@@ -63,11 +63,11 @@ flowchart TD
 ### 1.1 Request Lifecycle (`POST /api/v1/chat/stream`)
 
 1. The router reads optional BYOK headers (`X-LLM-API-Key`, `X-LLM-Provider`, `X-LLM-Base-URL`, `X-LLM-Model`).
-2. `extract_client_ip()` resolves the caller IP (ignoring spoofed `X-Forwarded-For` when `TRUST_PROXY_HEADERS=false`, or taking the right-most untrusted hop per `TRUSTED_PROXY_HOPS` behind reverse proxies). `InMemoryIPRateLimiter.consume()` records one slot unless `X-LLM-API-Key` is provided; exhausted windows return HTTP `429` with `Retry-After`.
+2. `extract_client_ip()` resolves the caller IP (ignoring spoofed `X-Forwarded-For` when `TRUST_PROXY_HEADERS=false`, or taking the right-most untrusted hop per `TRUSTED_PROXY_HOPS` behind reverse proxies). `InMemoryIPRateLimiter.consume()` always enforces the general `60/hr` per-IP anti-abuse guard first, then enforces the global daily spend/query safeguards and per-IP `10/hr, 25/day` owner-funded cloud quota on server-managed paid cloud inference (exempting caller-supplied `X-LLM-API-Key` BYOK requests and local Ollama dev mode). Exhausted limits return HTTP `429` with `Retry-After` and BYOK recovery guidance.
 3. `SecurityManager.resolve_visitor()` verifies or mints an HMAC-SHA256 signed `visitor_id` token (`HttpOnly` cookie + `X-Visitor-Token` response header).
 4. `ChatService.prepare_stream_with_context()` validates the collection, validates BYOK mode compatibility (`validate_byok_mode_compatibility()`), enforces `SecurityManager.validate_outbound_provider_url()` (HTTPS + allowlist + IP/DNS SSRF guard in public demo mode), verifies `session_id` ownership against `visitor_id` (returning `403 SESSION_ACCESS_DENIED` on cross-visitor reuse), isolates explicit `Collection A -> Collection B` switches into a fresh session, and loads prior grounded context.
 5. FastAPI returns a `StreamingResponse` (`text/event-stream`) with `X-RateLimit-*`, `X-Visitor-Token` (when minted), `Cache-Control: no-cache, no-transform`, and `X-Accel-Buffering: no`.
-6. `ChatService.stream_events()` executes either `AgenticRAGWorkflow` (`rag_mode=fast`) or `AgenticToolRunner` (`rag_mode=agentic`), checks `is_disconnected()` between frames, redacts sensitive tokens from error frames, persists the assistant message and `execution_traces` row (tagged with `visitor_id`), and emits `done`.
+6. `ChatService.stream_events()` executes either `AgenticRAGWorkflow` (`rag_mode=fast`) or `AgenticToolRunner` (`rag_mode=agentic`), checks `is_disconnected()` between frames, redacts sensitive tokens from error frames, persists the assistant message and `execution_traces` row (tagged with `visitor_id`), records estimated USD spend into `InMemoryIPRateLimiter.record_hosted_spend()` for server-managed `CLOUD_API` turns, and emits `done`.
 
 ---
 

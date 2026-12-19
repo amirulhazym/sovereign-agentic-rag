@@ -1,8 +1,20 @@
 # Sovereign Agentic RAG (`sovereign-agentic-rag` v3.2)
 
-**A zero-infrastructure-cost (`$0/mo`), provider-agnostic, multi-format, bilingual (EN / BM / BM-EN Code-Switching) Agentic RAG platform featuring Level 2 `Fast RAG` and Level 3 tool-calling `Agentic Tools`, Docling + RapidOCR ingestion with deterministic SQL tabular aggregation, dual-surface `/chat` + `/studio` UX, server-enforced public-demo security controls, and a provider-agnostic 3-Judge Hybrid evaluation pipeline.**
+**A bilingual (EN / BM / BM-EN Code-Switching), provider-agnostic Agentic RAG platform built for `$0/mo` hosting infrastructure paired with controlled owner-funded DeepSeek cloud inference (zero signup, zero API key required for first-time visitors), local Ollama Qwen on-prem sovereignty, optional session-only BYOK (free or paid models), Level 2 `Fast RAG` + Level 3 `Agentic Tools`, Docling + RapidOCR ingestion with deterministic SQL tabular aggregation, server-enforced public-demo security, and a 3-Judge Hybrid evaluation pipeline.**
 
-> **Release Status (`v3.2`):** End-to-end across **Backend (`backend/`)**, **Dual-Surface Next.js UI (`frontend/`: `/chat` Workspace + `/studio` Developer Console)**, **Standalone Evaluation Pipeline (`eval/`)**, **21 Curated Real Public KB Manifest (`data/real_kb_manifest.json`)**, **Server-Enforced Public Demo Security (`R2`)**, and **`$0/mo` Hosting Templates (`Dockerfile.hf`, `frontend/vercel.json`, `.env.production.example`, `docker-compose.yml`)**. Verified locally with **147 automated tests** (`92` backend, `25` eval, `30` frontend) and **14-viewport Playwright Chromium emulation** (`320px` to `1920px`, mobile landscape, and `200%` text scaling with `0px` horizontal overflow).
+> **Release Status (`v3.2`):** End-to-end across **Backend (`backend/`)**, **Dual-Surface Next.js UI (`frontend/`: `/chat` Workspace + `/studio` Developer Console)**, **Standalone Evaluation Pipeline (`eval/`)**, **21 Curated Real Public KB Manifest (`data/real_kb_manifest.json`)**, **Server-Enforced Public Demo Security (`R2`)**, and **`$0/mo` Hosting Templates (`Dockerfile.hf`, `frontend/vercel.json`, `.env.production.example`, `docker-compose.yml`)**. Verified locally with **148 automated tests** (`92` backend, `25` eval, `31` frontend) and **14-viewport Playwright Chromium emulation** (`320px` to `1920px`, mobile landscape, and `200%` text scaling with `0px` horizontal overflow).
+
+---
+
+## Architecture & Cost Model (Hosting vs Inference)
+
+| Dimension | Implemented Strategy |
+| :--- | :--- |
+| **Hosting Infrastructure (`$0/mo`)** | **Vercel Free** (`frontend/`), **Hugging Face Spaces Free** (`16 GB RAM, 2 vCPU`, `Dockerfile.hf`), and **Qdrant Cloud Free Forever** (`1 GB RAM, 4 GB Disk`). Zero hosting subscription fees. |
+| **Public Default Cloud Inference (`Fast cloud`)** | **Server-managed DeepSeek (`deepseek-flash` -> `DeepSeek-V4.1-Flash-1214`)** funded by the project owner with Prefix Context Caching (`72% to 84%` measured hit rate). Recruiters and hiring teams open the site and get real grounded answers, citations, and multi-turn chat **immediately without an account or API key**. |
+| **Local / On-Prem Inference (`Private local`)** | **Ollama Qwen3.8 (`Qwen3.8-4B-Distill` / `9B`)** + local FastEmbed ONNX (`bge-m3` + `bge-reranker-v2-m3-int8`) preserved for air-gapped local development and on-premises deployments; exempt from paid cloud quotas (`RATE_LIMIT_EXEMPT_LOCAL_MODE=true`). |
+| **3-Layer Cost & Abuse Safeguards** | (1) **Per-IP Cloud Quota:** `10/hr, 25/day` (`1` question = `1` quota for both `Fast RAG` and `Agentic Tools`) with friendly `429` wait guidance + 1-click **`Use your own API key (BYOK)`** recovery button. (2) **Global Daily Safeguards:** `GLOBAL_DAILY_SPEND_CAP_USD=0.70` (~RM 3/day) and `GLOBAL_DAILY_HOSTED_QUERIES=500` across all visitors combined. (3) **Separate Anti-Abuse Guard:** `60 req/hr` per IP applied to all traffic including BYOK and `/providers/test`. |
+| **First-Class Optional BYOK (Free & Paid Models)** | Visitors, developers, and reviewers can supply any compatible free-tier or paid provider key (DeepSeek, OpenAI, Anthropic, Google Gemini, OpenRouter free/paid, Groq, Together AI, Ollama, or custom OpenAI-compatible) in React memory only (never stored in `localStorage`, cookies, or SQLite). BYOK bypasses owner-funded DeepSeek quotas while remaining under platform anti-abuse and SSRF controls. |
 
 ---
 
@@ -10,7 +22,7 @@
 
 | Area | Implemented Capabilities |
 | :--- | :--- |
-| **Provider-Agnostic LLM Registry & BYOK (`R1`)** | Unified `LLMProviderRegistry` supporting **OpenAI-compatible** (DeepSeek, OpenAI, OpenRouter, Groq, Together AI, vLLM, LM Studio), **Anthropic** (`/v1/messages`), **Google Gemini** (`v1beta` with `x-goog-api-key`), and **Local Ollama** (`/api/chat` with `think: false`). Global **`10/hr, 25/day` per-IP rate limiting** protects every server-hosted LLM, bypassed only when a caller supplies a memory-only session **BYOK** API key (`ProviderSettingsDrawer`, never stored in `localStorage`, cookies, or SQLite). |
+| **Provider-Agnostic LLM Registry & BYOK (`R1`)** | Unified `LLMProviderRegistry` supporting **OpenAI-compatible** (DeepSeek, OpenAI, OpenRouter, Groq, Together AI, vLLM, LM Studio), **Anthropic** (`/v1/messages`), **Google Gemini** (`v1beta` with `x-goog-api-key`), and **Local Ollama** (`/api/chat` with `think: false`). |
 | **Multi-Format Ingestion & Deterministic Tabular SQL (`R2`)** | Unified `DocumentParser` seam (`DoclingRapidOCRParser` behind `DocumentParserRegistry`) supporting **`.pdf`, `.md`, `.txt`, `.docx`, `.xlsx`, `.csv`, `.png`, `.jpg`**, Google Docs/Sheets export URL normalization, and SQLite `tabular_datasets` storage for exact deterministic aggregations (`sum`, `avg`, `min`, `max`, `count`, `group_by`) without LLM arithmetic guessing. Includes `scripts/curate_real_kb.py` and `data/real_kb_manifest.json` referencing 21 official public documents. |
 | **Dual Retrieval: `Fast RAG` vs `Agentic Tools` (`R3`)** | **Level 2 `Fast RAG`** (bounded LangGraph state machine, `max_retries=2`, `<5ms` deterministic router, ONNX cross-encoder 3-band confidence gate) and **Level 3 `Agentic Tools`** (opt-in bounded native tool-calling loop, `max_steps=5`, with 4 strictly read-only, collection-scoped tools: `list_kb_documents`, `hybrid_search`, `read_document_section`, `query_tabular_data`). |
 | **Public-Demo Security Controls (`R2` Hardening)** | Server-enforced Studio Admin authentication (`HttpOnly` HMAC-SHA256 signed cookies + Bearer tokens via `POST /api/v1/studio/verify-pin`, fail-closed when `PUBLIC_DEMO_MODE=true`), per-visitor chat session isolation (`visitor_id` scoping via signed cookie + `X-Visitor-Token`), read-only public demo KB protection (`403` for anonymous KB mutations), strict outbound HTTPS + host allowlist + IP/DNS SSRF guard on BYOK overrides, proxy-aware rate limiting (`TRUST_PROXY_HEADERS`), `413` upload size caps, and automatic secret redaction in error envelopes. |
@@ -192,7 +204,7 @@ Follow **[docs/Deployment-Zero-Cost.md](docs/Deployment-Zero-Cost.md)** and **[.
 
 ---
 
-## Verified Test Suites (`147` Automated Tests)
+## Verified Test Suites (`148` Automated Tests)
 
 ```bash
 # Backend unit, ingestion, Docling/RapidOCR, tabular SQL, LangGraph, Agentic Tools, SSE & R2 security tests (92 tests, ruff clean)
@@ -201,7 +213,7 @@ cd backend && pytest tests -v && ruff check app tests
 # Standalone provider-agnostic evaluation pipeline tests & lint (25 tests, ruff clean)
 cd eval && pytest tests -v && ruff check eval_harness tests
 
-# Next.js workspace typecheck, ESLint, Vitest (30 tests) & production build
+# Next.js workspace typecheck, ESLint, Vitest (31 tests) & production build
 cd frontend && npm run typecheck && npm run lint && npm test && npm run build
 
 # Download and checksum-verify all 21 real public KB documents (into gitignored data/real_kb/)

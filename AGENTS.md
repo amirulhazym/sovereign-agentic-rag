@@ -67,7 +67,7 @@ ruff check eval_harness tests
 pytest tests -v
 python -m eval_harness.runner --dataset datasets/golden_dataset.jsonl --runs 3
 
-# Frontend typecheck, lint, Vitest (30 tests) & production build (run inside frontend/)
+# Frontend typecheck, lint, Vitest (31 tests) & production build (run inside frontend/)
 npm run typecheck
 npm run lint
 npm test

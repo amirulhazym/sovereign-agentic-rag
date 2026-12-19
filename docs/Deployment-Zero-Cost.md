@@ -1,6 +1,6 @@
-# Zero-Cost (`$0/mo`) Public Deployment Guide
+# Zero-Cost Hosting (`$0/mo`) & Controlled Cloud Inference Deployment Guide
 
-This guide deploys **Sovereign Agentic RAG (`v3.2`)** publicly at `$0/mo` infrastructure cost with server-enforced public-demo security controls (`R2` hardening), global per-IP rate limiting, and session-only BYOK overrides.
+This guide deploys **Sovereign Agentic RAG (`v3.2`)** on **`$0/mo` hosting infrastructure** (Vercel Free + Hugging Face Spaces Free + Qdrant Cloud Free Forever) paired with **controlled, owner-funded DeepSeek cloud inference** so recruiters and visitors can test immediately without accounts or API keys, backed by server-enforced public-demo security (`R2`), per-IP + global spend caps, and first-class optional BYOK (free or paid models).
 
 ---
 
@@ -59,13 +59,16 @@ Before exposing the backend publicly, verify EVERY setting below (see [.env.prod
    - `CLOUD_LLM_PROVIDER_TYPE=openai_compatible`
    - `CLOUD_LLM_BASE_URL=https://api.deepseek.com/v1`
    - `CLOUD_LLM_MODEL=deepseek-flash`
-   - `CLOUD_LLM_API_KEY=<your_server_api_key>` (leave blank for BYOK-only mode)
+   - `CLOUD_LLM_API_KEY=<your_owner_deepseek_api_key>` *(recommended: enables instant recruiter testing without requiring a visitor API key; protected by the per-IP and global spend caps below)*
    - `QDRANT_URL=https://<cluster-id>.cloud.qdrant.io:6333`
    - `QDRANT_API_KEY=<your_qdrant_api_key>`
    - `QDRANT_LOCAL_PATH=`
    - `RATE_LIMIT_ENABLED=true`
    - `RATE_LIMIT_QUERIES_PER_HOUR=10`
    - `RATE_LIMIT_QUERIES_PER_DAY=25`
+   - `ABUSE_RATE_LIMIT_PER_HOUR=60`
+   - `GLOBAL_DAILY_HOSTED_QUERIES=500`
+   - `GLOBAL_DAILY_SPEND_CAP_USD=0.70` *(approx. RM 3.00/day across all public visitors combined; automatically halts server-paid spend while keeping BYOK operational)*
    - `CORS_ORIGINS=["https://<your-vercel-domain>.vercel.app"]`
 4. Verify health and seed collections as authenticated Studio Admin:
    ```bash

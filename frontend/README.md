@@ -10,7 +10,7 @@ Agentic RAG uses Next.js 15 App Router, strict TypeScript (`strict: true`), and 
 cd frontend
 npm ci
 
-# Strict TypeScript check, ESLint, and Vitest (30 tests)
+# Strict TypeScript check, ESLint, and Vitest (31 tests)
 npm run typecheck
 npm run lint
 npm test
@@ -53,5 +53,5 @@ All `NEXT_PUBLIC_*` variables are baked at Next.js build time and are public cli
 
 ## 4. Verification Summary
 
-- **Automated Suite:** `30/30` Vitest + React Testing Library tests across 8 test files covering SSE framing, welcome flow, citation evidence drawer, Fast RAG vs Agentic Tools, BYOK/quota truth, cross-tab BroadcastChannel sync, collection isolation (`A -> auto -> B -> explicit A`), modal accessibility, Studio health error recovery, and pre-auth Studio gating.
+- **Automated Suite:** `31/31` Vitest + React Testing Library tests across 8 test files covering SSE framing, welcome flow, citation evidence drawer, Fast RAG vs Agentic Tools, BYOK/quota truth, 429 BYOK recovery, cross-tab BroadcastChannel sync, collection isolation (`A -> auto -> B -> explicit A`), modal accessibility, Studio health error recovery, and pre-auth Studio gating.
 - **Responsive Verification:** Verified in Playwright Chromium mobile/desktop emulation across 14 viewports (`320x640` through `1920x1080`, `844x390` landscape, and `200%` text scaling) with `0px` horizontal overflow and zero clipped interactive controls. Physical iOS Safari and Android Chrome virtual-keyboard verification remains a post-deployment manual check.

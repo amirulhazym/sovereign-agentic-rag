@@ -1,6 +1,6 @@
 # Product Requirements Document: `sovereign-agentic-rag` (`v3.2`)
 
-> **Status:** `v3.2` complete locally (`R1` to `R5` + `R2` public-demo security hardening + UI/UX redesign). Covered by `147` automated tests (`92` backend, `25` eval, `30` frontend) and 14-viewport Playwright verification.
+> **Status:** `v3.2` complete (`R1` to `R5` + `R2` public-demo security hardening + UI/UX redesign + 3-layer quota/spend safeguards). Covered by `148` automated tests (`92` backend, `25` eval, `31` frontend) and 14-viewport Playwright verification.
 > **Owner:** Amirulhazym
 > **Lineage:** Successor to [`malay-qa-bot-rag`](https://github.com/amirulhazym/malay-qa-bot-rag) (`v1` local FAISS, `v2` Pinecone + Gemini). Release history: `v3.0` (bounded LangGraph + hybrid retrieval) -> `v3.1` (dual-surface UI, confidence gating, hybrid evaluation) -> `v3.2` (provider-agnostic registry, multi-format Docling + tabular SQL, Level 3 Agentic Tools, warm-orange UI redesign, and server-enforced public-demo security).
 
@@ -44,7 +44,7 @@ Auditing `malay-qa-bot-rag` (`v1`/`v2`) and early `v3` prototypes surfaced five 
 | :--- | :--- |
 | **Isolated `Collection` Workspaces** | Every Qdrant query and SQLite tool call filters by `collection_id`. Two demo collections ship in `data/seed_collections/` (`it_infra_sops`, `malaysian_enterprise_policy`), plus a 21-document real public manifest in `data/real_kb_manifest.json`. |
 | **Provider-Agnostic Inference (`R1`)** | `LLMProviderRegistry` resolves presets for OpenAI-compatible endpoints (DeepSeek, OpenAI, OpenRouter, Groq, Together AI, vLLM, LM Studio), Anthropic (`/v1/messages`), Google Gemini (`v1beta`), and Ollama. |
-| **Hosted-Demo Cost Guard (`R1`)** | `InMemoryIPRateLimiter` enforces `10` queries/hr and `25`/day per IP on `POST /api/v1/chat/stream` and `POST /api/v1/providers/test`. Requests carrying `X-LLM-API-Key` bypass chat quota because the caller pays their own provider. Keys stay strictly in React memory and single-request headers. |
+| **Owner-Funded Cost & Anti-Abuse Safeguards (`R1`)** | Public demo uses owner-funded DeepSeek (`deepseek-flash`) so recruiters test immediately without keys or accounts. Protected by three independent layers: (1) `10/hr, 25/day` per-IP cloud quota (`1` question = `1` quota across `Fast RAG` and `Agentic Tools`, exempting local Ollama dev mode) with friendly `429` wait guidance and a 1-click BYOK recovery button; (2) configurable global daily spend & query caps (`GLOBAL_DAILY_SPEND_CAP_USD=0.70`, `GLOBAL_DAILY_HOSTED_QUERIES=500`); and (3) separate `60/hr` per-IP anti-abuse throttling across all traffic including BYOK. |
 | **Public-Demo Security Controls (`R2` Hardening)** | `SecurityManager` enforces HMAC-SHA256 Studio Admin authentication (`HttpOnly` cookie + Bearer token, fail-closed in public demo), per-visitor `visitor_id` session scoping, read-only public demo KB (`403` on anonymous mutations/chunk dumps), outbound HTTPS + host-allowlist + DNS/IP SSRF guard on BYOK overrides, proxy-aware client IP extraction, `413` upload caps, and secret redaction in error envelopes. |
 | **Multi-Format Ingestion (`R2`)** | `DoclingRapidOCRParser` behind `DocumentParserRegistry` supporting PDF, DOCX, XLSX, CSV, MD, TXT, PNG, JPG. `.xlsx` and `.csv` tables also persist in SQLite `tabular_datasets` for exact deterministic aggregation. |
 | **Level 2 `Fast RAG`** | Bounded LangGraph graph (`max_retries=2`) with deterministic Python `QueryRouter`, hybrid Dense + Sparse RRF retrieval, ONNX cross-encoder 3-band confidence gate (`tau_high=0.65`, `tau_low=0.25`), LLM grader only on the ambiguous band, pre-emit `StreamingCitationGuard`, and bilingual `GracefulRefusal`. |
@@ -98,7 +98,7 @@ Auditing `malay-qa-bot-rag` (`v1`/`v2`) and early `v3` prototypes surfaced five 
 | Hosted LLM spend protection | Bounded per visitor IP | Verified (`10/hr, 25/day`, proxy-header safe, BYOK bypass) |
 | Public demo security controls | Studio auth, visitor isolation, read-only KB, SSRF block, 413 cap | Verified (`backend/tests/test_r2_security_hardening.py`) |
 | Responsive UI/UX | Zero horizontal overflow across phone, tablet, desktop | Verified across 14 Playwright viewports (`320px` to `1920px` + landscape + `200%` zoom) |
-| Automated test coverage | Green across backend, eval, and frontend | `147/147` passing (`92` backend, `25` eval, `30` frontend) |
+| Automated test coverage | Green across backend, eval, and frontend | `148/148` passing (`92` backend, `25` eval, `31` frontend) |
 
 ---
 
