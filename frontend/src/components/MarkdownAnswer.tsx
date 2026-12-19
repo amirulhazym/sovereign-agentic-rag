@@ -130,8 +130,12 @@ export function MarkdownAnswer({
           tbody: ({ children }) => (
             <tbody className="divide-y divide-borderSubtle/70 bg-canvas/40">{children}</tbody>
           ),
-          th: ({ children }) => <th className="px-3 py-2">{children}</th>,
-          td: ({ children }) => <td className="px-3 py-2 align-top text-textPrimary">{children}</td>,
+          th: ({ children }) => <th className="whitespace-nowrap px-3 py-2">{children}</th>,
+          td: ({ children }) => (
+            <td className="min-w-[110px] break-normal px-3 py-2 align-top text-textPrimary">
+              {children}
+            </td>
+          ),
           a: ({ href, children }) => {
             if (href && href.startsWith(CITE_HREF_PREFIX)) {
               const decoded = decodeURIComponent(href.slice(CITE_HREF_PREFIX.length));

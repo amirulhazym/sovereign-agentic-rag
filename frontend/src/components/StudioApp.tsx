@@ -1867,15 +1867,37 @@ export function StudioApp() {
                       Active Runtime Parameters (v{health.app_version})
                     </h3>
                     <dl className="grid gap-3 font-mono text-xs sm:grid-cols-2">
-                      {Object.entries(health.runtime).map(([k, v]) => (
-                        <div
-                          key={k}
-                          className="flex items-center justify-between gap-2 rounded-lg border border-borderSubtle/60 bg-canvas/60 px-3 py-2"
-                        >
-                          <dt className="text-textSecondary">{k}</dt>
-                          <dd className="truncate text-right text-textPrimary">{String(v)}</dd>
-                        </div>
-                      ))}
+                      {Object.entries(health.runtime).map(([k, v]) => {
+                        const formatted = Array.isArray(v)
+                          ? v
+                              .map((item) => {
+                                if (item && typeof item === "object") {
+                                  const obj = item as Record<string, unknown>;
+                                  const id = String(obj.engine ?? obj.id ?? obj.name ?? "");
+                                  const status = obj.status ? ` (${String(obj.status)})` : "";
+                                  return id ? `${id}${status}` : JSON.stringify(obj);
+                                }
+                                return String(item);
+                              })
+                              .join(", ")
+                          : v && typeof v === "object"
+                            ? JSON.stringify(v)
+                            : String(v);
+                        return (
+                          <div
+                            key={k}
+                            className="flex items-center justify-between gap-2 rounded-lg border border-borderSubtle/60 bg-canvas/60 px-3 py-2"
+                          >
+                            <dt className="shrink-0 text-textSecondary">{k}</dt>
+                            <dd
+                              className="truncate text-right text-textPrimary"
+                              title={formatted}
+                            >
+                              {formatted}
+                            </dd>
+                          </div>
+                        );
+                      })}
                     </dl>
                   </div>
                 </>
