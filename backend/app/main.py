@@ -18,7 +18,7 @@ from app.api.v1.routers.providers import router as providers_router
 from app.api.v1.routers.studio import router as studio_router
 from app.core.config import Settings
 from app.core.exceptions import register_exception_handlers
-from app.core.rate_limiter import InMemoryIPRateLimiter
+from app.core.rate_limiter import SQLiteRateLimiter
 from app.core.security import SecurityManager
 from app.providers.anthropic_adapter import AnthropicLLMAdapter
 from app.providers.base import LLMProvider
@@ -177,7 +177,8 @@ def create_app(
 
         llm_registry = LLMProviderRegistry(default_providers=resolved_llms)
         security_manager = SecurityManager(resolved_settings)
-        rate_limiter = InMemoryIPRateLimiter(
+        rate_limiter = SQLiteRateLimiter(
+            sqlite_repo=db_repo,
             hourly_limit=resolved_settings.rate_limit_queries_per_hour,
             daily_limit=resolved_settings.rate_limit_queries_per_day,
             abuse_hourly_limit=resolved_settings.abuse_rate_limit_per_hour,

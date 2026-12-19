@@ -13,7 +13,12 @@ from app.core.dependencies import (
     get_settings,
     get_sqlite_repo,
 )
-from app.core.rate_limiter import InMemoryIPRateLimiter, extract_client_ip
+from app.core.rate_limiter import (
+    DEFAULT_AGENTIC_RESERVE_USD,
+    DEFAULT_FAST_RAG_RESERVE_USD,
+    InMemoryIPRateLimiter,
+    extract_client_ip,
+)
 from app.core.security import VISITOR_HEADER_NAME, SecurityManager
 from app.providers.registry import BYOKProviderOverride
 from app.repositories.sqlite_repo import SQLiteRepository
@@ -71,10 +76,20 @@ async def stream_chat(
         and settings.rate_limit_exempt_local_mode
         and not settings.public_demo_mode
     )
-    quota = rate_limiter.consume(
+    reserve_cost = (
+        DEFAULT_AGENTIC_RESERVE_USD
+        if payload.rag_mode == "agentic"
+        else DEFAULT_FAST_RAG_RESERVE_USD
+    )
+    quota = await rate_limiter.aconsume(
         client_ip,
         has_byok_key=bool(byok_key),
         is_local_mode=is_local_exempt,
+        reserve_cost_usd=(
+            0.0
+            if (effective_mode != "CLOUD_API" or bool(byok_key))
+            else reserve_cost
+        ),
     )
 
     visitor_id, minted_visitor_token = security.resolve_visitor(request, mint_if_missing=True)
@@ -110,6 +125,7 @@ async def stream_chat(
             byok_override=byok_override,
             visitor_id=visitor_id,
             is_disconnected=request.is_disconnected,
+            spend_reservation_id=quota.reservation_id,
         ),
         media_type="text/event-stream",
         headers=response_headers,

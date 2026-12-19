@@ -1,17 +1,26 @@
 """Provider-agnostic per-IP quota, general anti-abuse guard, and global spend safeguard."""
 
+import asyncio
 import threading
 import time
 from collections import deque
 from collections.abc import Callable
+from typing import TYPE_CHECKING
+from uuid import uuid4
 
 from fastapi import Request
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.core.exceptions import RateLimitExceededError
 
+if TYPE_CHECKING:
+    from app.repositories.sqlite_repo import SQLiteRepository
+
 _HOUR_SECONDS = 3600.0
 _DAY_SECONDS = 86400.0
+
+DEFAULT_FAST_RAG_RESERVE_USD = 0.0005
+DEFAULT_AGENTIC_RESERVE_USD = 0.0015
 
 
 class RateLimitQuotaStatus(BaseModel):
@@ -28,6 +37,7 @@ class RateLimitQuotaStatus(BaseModel):
     daily_remaining: int
     bypassed_byok: bool = False
     retry_after_seconds: int = 0
+    reservation_id: str = Field(default="", exclude=True)
 
 
 def extract_client_ip(
@@ -302,4 +312,251 @@ class InMemoryIPRateLimiter:
             daily_remaining=max(self._daily_limit - daily_used, 0),
             bypassed_byok=False,
             retry_after_seconds=0,
+        )
+
+    async def aconsume_abuse_guard(self, client_ip: str) -> None:
+        self.consume_abuse_guard(client_ip)
+
+    async def ainspect(self, client_ip: str, *, has_byok_key: bool = False) -> RateLimitQuotaStatus:
+        return self.inspect(client_ip, has_byok_key=has_byok_key)
+
+    async def ainspect_global_daily_spend_usd(self) -> float:
+        return self.inspect_global_daily_spend_usd()
+
+    async def arecord_hosted_spend(self, estimated_cost_usd: float) -> None:
+        self.record_hosted_spend(estimated_cost_usd)
+
+    async def asettle_spend(self, reservation_id: str, actual_cost_usd: float) -> None:
+        _ = reservation_id
+        self.record_hosted_spend(actual_cost_usd)
+
+    async def aconsume(
+        self,
+        client_ip: str,
+        *,
+        has_byok_key: bool = False,
+        is_local_mode: bool = False,
+        reserve_cost_usd: float = 0.0,
+    ) -> RateLimitQuotaStatus:
+        _ = reserve_cost_usd
+        return self.consume(
+            client_ip,
+            has_byok_key=has_byok_key,
+            is_local_mode=is_local_mode,
+        )
+
+
+class SQLiteRateLimiter(InMemoryIPRateLimiter):
+    """Persistent SQLite-backed rate limiter, anti-abuse guard, and spend reservation ledger.
+
+    Persists rolling 24-hour events across container/process restarts and guards concurrent
+    admissions with an asyncio lock plus single-transaction SQLite operations.
+    """
+
+    def __init__(
+        self,
+        sqlite_repo: "SQLiteRepository",
+        *,
+        hourly_limit: int = 10,
+        daily_limit: int = 25,
+        abuse_hourly_limit: int = 60,
+        global_daily_limit: int = 500,
+        global_daily_spend_cap_usd: float = 0.70,
+        enabled: bool = True,
+        clock: Callable[[], float] = time.time,
+    ) -> None:
+        super().__init__(
+            hourly_limit=hourly_limit,
+            daily_limit=daily_limit,
+            abuse_hourly_limit=abuse_hourly_limit,
+            global_daily_limit=global_daily_limit,
+            global_daily_spend_cap_usd=global_daily_spend_cap_usd,
+            enabled=enabled,
+            clock=clock,
+        )
+        self._repo = sqlite_repo
+        self._async_lock = asyncio.Lock()
+
+    async def aconsume_abuse_guard(self, client_ip: str) -> None:
+        if not self._enabled:
+            return
+        now = self._clock()
+        async with self._async_lock:
+            allowed, retry_after = await self._repo.atomic_consume_abuse_event(
+                client_ip=client_ip,
+                now_epoch=now,
+                abuse_hourly_limit=self._abuse_hourly_limit,
+            )
+        if not allowed:
+            raise RateLimitExceededError(
+                message=(
+                    f"Too many requests from this IP ({self._abuse_hourly_limit} requests/hour "
+                    "platform abuse limit). Please wait briefly before trying again."
+                ),
+                hourly_limit=self._abuse_hourly_limit,
+                daily_limit=self._daily_limit,
+                hourly_remaining=0,
+                daily_remaining=0,
+                retry_after_seconds=retry_after,
+            )
+
+    async def arecord_hosted_spend(self, estimated_cost_usd: float) -> None:
+        if estimated_cost_usd <= 0.0:
+            return
+        now = self._clock()
+        async with self._async_lock:
+            await self._repo.record_rate_limit_spend(
+                cost_usd=estimated_cost_usd,
+                now_epoch=now,
+                request_ref="",
+                settled=True,
+            )
+
+    async def asettle_spend(self, reservation_id: str, actual_cost_usd: float) -> None:
+        """Replace a pre-execution reservation with actual estimated spend.
+
+        If `actual_cost_usd <= 0` (e.g. missing usage telemetry or interrupted stream),
+        the conservative reservation row stays intact.
+        """
+        now = self._clock()
+        async with self._async_lock:
+            await self._repo.record_rate_limit_spend(
+                cost_usd=actual_cost_usd,
+                now_epoch=now,
+                request_ref=reservation_id,
+                settled=True,
+            )
+
+    async def ainspect_global_daily_spend_usd(self) -> float:
+        now = self._clock()
+        async with self._async_lock:
+            return await self._repo.get_global_daily_spend_usd(now)
+
+    async def ainspect(self, client_ip: str, *, has_byok_key: bool = False) -> RateLimitQuotaStatus:
+        now = self._clock()
+        async with self._async_lock:
+            hourly_used, daily_used = await self._repo.get_rate_limit_counts(client_ip, now)
+        return RateLimitQuotaStatus(
+            enabled=self._enabled,
+            hourly_limit=self._hourly_limit,
+            daily_limit=self._daily_limit,
+            hourly_used=hourly_used,
+            daily_used=daily_used,
+            hourly_remaining=max(self._hourly_limit - hourly_used, 0),
+            daily_remaining=max(self._daily_limit - daily_used, 0),
+            bypassed_byok=has_byok_key,
+            retry_after_seconds=0,
+        )
+
+    async def aconsume(
+        self,
+        client_ip: str,
+        *,
+        has_byok_key: bool = False,
+        is_local_mode: bool = False,
+        reserve_cost_usd: float = DEFAULT_FAST_RAG_RESERVE_USD,
+    ) -> RateLimitQuotaStatus:
+        if not self._enabled:
+            return await self.ainspect(client_ip, has_byok_key=has_byok_key)
+
+        now = self._clock()
+        request_ref = f"rsv_{uuid4().hex[:16]}"
+        async with self._async_lock:
+            result = await self._repo.atomic_consume_rate_limit(
+                client_ip=client_ip,
+                now_epoch=now,
+                hourly_limit=self._hourly_limit,
+                daily_limit=self._daily_limit,
+                abuse_hourly_limit=self._abuse_hourly_limit,
+                global_daily_limit=self._global_daily_limit,
+                global_daily_spend_cap_usd=self._global_daily_spend_cap_usd,
+                has_byok_key=has_byok_key,
+                is_local_mode=is_local_mode,
+                reserve_cost_usd=reserve_cost_usd,
+                request_ref=request_ref,
+            )
+
+        if not result["allowed"]:
+            reason = result["reason"]
+            hourly_used = int(result["hourly_used"])
+            daily_used = int(result["daily_used"])
+            retry_after = int(result["retry_after_seconds"])
+            if reason == "abuse":
+                raise RateLimitExceededError(
+                    message=(
+                        f"Too many requests from this IP ({self._abuse_hourly_limit} "
+                        "requests/hour platform abuse limit). Please wait briefly before "
+                        "trying again."
+                    ),
+                    hourly_limit=self._abuse_hourly_limit,
+                    daily_limit=self._daily_limit,
+                    hourly_remaining=0,
+                    daily_remaining=0,
+                    retry_after_seconds=retry_after,
+                )
+            if reason == "global_spend":
+                raise RateLimitExceededError(
+                    message=(
+                        "Daily shared demo inference budget has been reached for today. "
+                        "Wait for the daily reset or add your own API key in Provider "
+                        "Settings (BYOK) to continue immediately."
+                    ),
+                    hourly_limit=self._hourly_limit,
+                    daily_limit=self._daily_limit,
+                    hourly_remaining=0,
+                    daily_remaining=0,
+                    retry_after_seconds=retry_after,
+                )
+            if reason == "global_query":
+                raise RateLimitExceededError(
+                    message=(
+                        "Daily shared hosted demo capacity has been reached for today. "
+                        "Wait for the daily reset or add your own API key in Provider "
+                        "Settings (BYOK) to continue immediately."
+                    ),
+                    hourly_limit=self._hourly_limit,
+                    daily_limit=self._daily_limit,
+                    hourly_remaining=0,
+                    daily_remaining=0,
+                    retry_after_seconds=retry_after,
+                )
+            if reason == "hourly":
+                raise RateLimitExceededError(
+                    message=(
+                        f"Hourly free demo quota reached ({self._hourly_limit} queries/hour). "
+                        "Wait for renewal or add your own session API key in Provider Settings "
+                        "(BYOK) to continue right away."
+                    ),
+                    hourly_limit=self._hourly_limit,
+                    daily_limit=self._daily_limit,
+                    hourly_remaining=0,
+                    daily_remaining=max(self._daily_limit - daily_used, 0),
+                    retry_after_seconds=retry_after,
+                )
+            raise RateLimitExceededError(
+                message=(
+                    f"Daily free demo quota reached ({self._daily_limit} queries/day). "
+                    "Wait for renewal or add your own session API key in Provider Settings "
+                    "(BYOK) to continue right away."
+                ),
+                hourly_limit=self._hourly_limit,
+                daily_limit=self._daily_limit,
+                hourly_remaining=max(self._hourly_limit - hourly_used, 0),
+                daily_remaining=0,
+                retry_after_seconds=retry_after,
+            )
+
+        hourly_used = int(result["hourly_used"])
+        daily_used = int(result["daily_used"])
+        return RateLimitQuotaStatus(
+            enabled=True,
+            hourly_limit=self._hourly_limit,
+            daily_limit=self._daily_limit,
+            hourly_used=hourly_used,
+            daily_used=daily_used,
+            hourly_remaining=max(self._hourly_limit - hourly_used, 0),
+            daily_remaining=max(self._daily_limit - daily_used, 0),
+            bypassed_byok=has_byok_key,
+            retry_after_seconds=0,
+            reservation_id=str(result.get("reservation_id", "")),
         )

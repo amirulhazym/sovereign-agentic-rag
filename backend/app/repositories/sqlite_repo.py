@@ -12,11 +12,13 @@ from uuid import uuid4
 from sqlalchemy import (
     Boolean,
     DateTime,
+    Float,
     ForeignKey,
     Integer,
     String,
     Text,
     UniqueConstraint,
+    delete,
     event,
     func,
     select,
@@ -204,6 +206,20 @@ class MessageFeedbackORM(Base):
     rating: Mapped[str] = mapped_column(String(8), nullable=False)
     comment: Mapped[str] = mapped_column(Text, default="", nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utc_now)
+
+
+class RateLimitEventORM(Base):
+    """Persistent sliding-window rate-limit, abuse-guard, and spend ledger row."""
+
+    __tablename__ = "rate_limit_events"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    event_type: Mapped[str] = mapped_column(String(24), index=True, nullable=False)
+    client_ip: Mapped[str] = mapped_column(String(64), index=True, default="", nullable=False)
+    created_at_epoch: Mapped[float] = mapped_column(Float, index=True, nullable=False)
+    cost_usd: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    request_ref: Mapped[str] = mapped_column(String(64), index=True, default="", nullable=False)
+    settled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
 
 
 class SQLiteRepository:
@@ -861,6 +877,311 @@ class SQLiteRepository:
                     )
                 )
         return results
+
+    async def get_rate_limit_counts(
+        self, client_ip: str, now_epoch: float
+    ) -> tuple[int, int]:
+        """Return `(hourly_used, daily_used)` for owner-funded hosted IP events."""
+        day_cutoff = now_epoch - 86400.0
+        hour_cutoff = now_epoch - 3600.0
+        async with self._session_factory() as session:
+            stmt = select(RateLimitEventORM.created_at_epoch).where(
+                RateLimitEventORM.event_type == "hosted_ip",
+                RateLimitEventORM.client_ip == client_ip,
+                RateLimitEventORM.created_at_epoch > day_cutoff,
+            )
+            epochs = (await session.execute(stmt)).scalars().all()
+        hourly_used = sum(1 for ts in epochs if ts > hour_cutoff)
+        return hourly_used, len(epochs)
+
+    async def get_global_daily_spend_usd(self, now_epoch: float) -> float:
+        """Return rolling 24-hour estimated/reserved server-funded spend in USD."""
+        day_cutoff = now_epoch - 86400.0
+        async with self._session_factory() as session:
+            stmt = select(func.coalesce(func.sum(RateLimitEventORM.cost_usd), 0.0)).where(
+                RateLimitEventORM.event_type == "spend",
+                RateLimitEventORM.created_at_epoch > day_cutoff,
+            )
+            total = float((await session.execute(stmt)).scalar_one() or 0.0)
+        return round(total, 6)
+
+    async def record_rate_limit_spend(
+        self,
+        *,
+        cost_usd: float,
+        now_epoch: float,
+        request_ref: str = "",
+        settled: bool = True,
+    ) -> None:
+        """Insert or settle a persistent spend ledger row (keeps reservation if actual <= 0)."""
+        safe_cost = max(float(cost_usd), 0.0)
+        async with self._session_factory() as session:
+            async with session.begin():
+                if request_ref:
+                    existing_stmt = (
+                        select(RateLimitEventORM)
+                        .where(
+                            RateLimitEventORM.event_type == "spend",
+                            RateLimitEventORM.request_ref == request_ref,
+                        )
+                        .limit(1)
+                    )
+                    existing = (await session.execute(existing_stmt)).scalar_one_or_none()
+                    if existing is not None:
+                        if safe_cost > 0.0:
+                            existing.cost_usd = round(safe_cost, 8)
+                            existing.settled = settled
+                        return
+                if safe_cost <= 0.0:
+                    return
+                session.add(
+                    RateLimitEventORM(
+                        event_type="spend",
+                        client_ip="",
+                        created_at_epoch=now_epoch,
+                        cost_usd=round(safe_cost, 8),
+                        request_ref=request_ref,
+                        settled=settled,
+                    )
+                )
+
+    async def atomic_consume_abuse_event(
+        self,
+        *,
+        client_ip: str,
+        now_epoch: float,
+        abuse_hourly_limit: int,
+    ) -> tuple[bool, int]:
+        """Prune and check/insert a platform anti-abuse event atomically.
+
+        Returns `(allowed, retry_after_seconds)`.
+        """
+        hour_cutoff = now_epoch - 3600.0
+        day_cutoff = now_epoch - 86400.0
+        async with self._session_factory() as session:
+            async with session.begin():
+                await session.execute(
+                    delete(RateLimitEventORM).where(
+                        RateLimitEventORM.created_at_epoch <= day_cutoff
+                    )
+                )
+                stmt = (
+                    select(RateLimitEventORM.created_at_epoch)
+                    .where(
+                        RateLimitEventORM.event_type == "abuse",
+                        RateLimitEventORM.client_ip == client_ip,
+                        RateLimitEventORM.created_at_epoch > hour_cutoff,
+                    )
+                    .order_by(RateLimitEventORM.created_at_epoch.asc())
+                )
+                epochs = (await session.execute(stmt)).scalars().all()
+                if len(epochs) >= abuse_hourly_limit:
+                    oldest = epochs[0]
+                    retry_after = max(int((oldest + 3600.0) - now_epoch) + 1, 1)
+                    return False, retry_after
+                session.add(
+                    RateLimitEventORM(
+                        event_type="abuse",
+                        client_ip=client_ip,
+                        created_at_epoch=now_epoch,
+                        cost_usd=0.0,
+                        request_ref="",
+                        settled=True,
+                    )
+                )
+                return True, 0
+
+    async def atomic_consume_rate_limit(
+        self,
+        *,
+        client_ip: str,
+        now_epoch: float,
+        hourly_limit: int,
+        daily_limit: int,
+        abuse_hourly_limit: int,
+        global_daily_limit: int,
+        global_daily_spend_cap_usd: float,
+        has_byok_key: bool,
+        is_local_mode: bool,
+        reserve_cost_usd: float,
+        request_ref: str,
+    ) -> dict[str, Any]:
+        """Atomically prune, validate, record, and reserve spend in one SQLite transaction."""
+        hour_cutoff = now_epoch - 3600.0
+        day_cutoff = now_epoch - 86400.0
+        async with self._session_factory() as session:
+            async with session.begin():
+                await session.execute(
+                    delete(RateLimitEventORM).where(
+                        RateLimitEventORM.created_at_epoch <= day_cutoff
+                    )
+                )
+
+                # 1. General anti-abuse guard (applies to ALL requests including BYOK & local)
+                abuse_stmt = (
+                    select(RateLimitEventORM.created_at_epoch)
+                    .where(
+                        RateLimitEventORM.event_type == "abuse",
+                        RateLimitEventORM.client_ip == client_ip,
+                        RateLimitEventORM.created_at_epoch > hour_cutoff,
+                    )
+                    .order_by(RateLimitEventORM.created_at_epoch.asc())
+                )
+                abuse_epochs = (await session.execute(abuse_stmt)).scalars().all()
+                if len(abuse_epochs) >= abuse_hourly_limit:
+                    retry_after = max(int((abuse_epochs[0] + 3600.0) - now_epoch) + 1, 1)
+                    return {
+                        "allowed": False,
+                        "reason": "abuse",
+                        "hourly_used": 0,
+                        "daily_used": 0,
+                        "retry_after_seconds": retry_after,
+                    }
+
+                ip_stmt = (
+                    select(RateLimitEventORM.created_at_epoch)
+                    .where(
+                        RateLimitEventORM.event_type == "hosted_ip",
+                        RateLimitEventORM.client_ip == client_ip,
+                        RateLimitEventORM.created_at_epoch > day_cutoff,
+                    )
+                    .order_by(RateLimitEventORM.created_at_epoch.asc())
+                )
+                ip_epochs = (await session.execute(ip_stmt)).scalars().all()
+                hourly_used = sum(1 for ts in ip_epochs if ts > hour_cutoff)
+                daily_used = len(ip_epochs)
+
+                if has_byok_key or is_local_mode:
+                    session.add(
+                        RateLimitEventORM(
+                            event_type="abuse",
+                            client_ip=client_ip,
+                            created_at_epoch=now_epoch,
+                            cost_usd=0.0,
+                            request_ref="",
+                            settled=True,
+                        )
+                    )
+                    return {
+                        "allowed": True,
+                        "reason": "exempt",
+                        "hourly_used": hourly_used,
+                        "daily_used": daily_used,
+                        "retry_after_seconds": 0,
+                        "reservation_id": "",
+                    }
+
+                # 2. Global daily estimated/reserved USD spend cap
+                if global_daily_spend_cap_usd > 0.0:
+                    spend_stmt = (
+                        select(
+                            RateLimitEventORM.created_at_epoch,
+                            RateLimitEventORM.cost_usd,
+                        )
+                        .where(
+                            RateLimitEventORM.event_type == "spend",
+                            RateLimitEventORM.created_at_epoch > day_cutoff,
+                        )
+                        .order_by(RateLimitEventORM.created_at_epoch.asc())
+                    )
+                    spend_rows = (await session.execute(spend_stmt)).all()
+                    current_spend = sum(float(r[1]) for r in spend_rows)
+                    if current_spend >= global_daily_spend_cap_usd:
+                        oldest_spend = float(spend_rows[0][0]) if spend_rows else now_epoch
+                        retry_after = max(int((oldest_spend + 86400.0) - now_epoch) + 1, 60)
+                        return {
+                            "allowed": False,
+                            "reason": "global_spend",
+                            "hourly_used": hourly_used,
+                            "daily_used": daily_used,
+                            "retry_after_seconds": retry_after,
+                        }
+
+                # 3. Global daily hosted query cap
+                if global_daily_limit > 0:
+                    global_stmt = (
+                        select(RateLimitEventORM.created_at_epoch)
+                        .where(
+                            RateLimitEventORM.event_type == "global_query",
+                            RateLimitEventORM.created_at_epoch > day_cutoff,
+                        )
+                        .order_by(RateLimitEventORM.created_at_epoch.asc())
+                    )
+                    global_epochs = (await session.execute(global_stmt)).scalars().all()
+                    if len(global_epochs) >= global_daily_limit:
+                        retry_after = max(int((global_epochs[0] + 86400.0) - now_epoch) + 1, 60)
+                        return {
+                            "allowed": False,
+                            "reason": "global_query",
+                            "hourly_used": hourly_used,
+                            "daily_used": daily_used,
+                            "retry_after_seconds": retry_after,
+                        }
+
+                # 4. Per-IP owner-funded hourly & daily quota
+                if hourly_used >= hourly_limit:
+                    oldest_in_hour = next((ts for ts in ip_epochs if ts > hour_cutoff), now_epoch)
+                    retry_after = max(int((oldest_in_hour + 3600.0) - now_epoch) + 1, 1)
+                    return {
+                        "allowed": False,
+                        "reason": "hourly",
+                        "hourly_used": hourly_used,
+                        "daily_used": daily_used,
+                        "retry_after_seconds": retry_after,
+                    }
+                if daily_used >= daily_limit:
+                    oldest_in_day = ip_epochs[0] if ip_epochs else now_epoch
+                    retry_after = max(int((oldest_in_day + 86400.0) - now_epoch) + 1, 1)
+                    return {
+                        "allowed": False,
+                        "reason": "daily",
+                        "hourly_used": hourly_used,
+                        "daily_used": daily_used,
+                        "retry_after_seconds": retry_after,
+                    }
+
+                # All checks passed: record abuse + hosted_ip + global_query + spend reservation
+                session.add(
+                    RateLimitEventORM(
+                        event_type="abuse",
+                        client_ip=client_ip,
+                        created_at_epoch=now_epoch,
+                    )
+                )
+                session.add(
+                    RateLimitEventORM(
+                        event_type="hosted_ip",
+                        client_ip=client_ip,
+                        created_at_epoch=now_epoch,
+                    )
+                )
+                session.add(
+                    RateLimitEventORM(
+                        event_type="global_query",
+                        client_ip="",
+                        created_at_epoch=now_epoch,
+                    )
+                )
+                reserved = max(float(reserve_cost_usd), 0.0)
+                if reserved > 0.0 and request_ref:
+                    session.add(
+                        RateLimitEventORM(
+                            event_type="spend",
+                            client_ip="",
+                            created_at_epoch=now_epoch,
+                            cost_usd=round(reserved, 8),
+                            request_ref=request_ref,
+                            settled=False,
+                        )
+                    )
+                return {
+                    "allowed": True,
+                    "reason": "ok",
+                    "hourly_used": hourly_used + 1,
+                    "daily_used": daily_used + 1,
+                    "retry_after_seconds": 0,
+                    "reservation_id": request_ref if reserved > 0.0 else "",
+                }
 
     @staticmethod
     def _to_execution_trace_read(row: ExecutionTraceORM) -> ExecutionTraceRead:

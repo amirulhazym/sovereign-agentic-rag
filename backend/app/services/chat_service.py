@@ -398,6 +398,7 @@ class ChatService:
         byok_override: BYOKProviderOverride | None = None,
         visitor_id: str | None = None,
         is_disconnected: Callable[[], Awaitable[bool]] | None = None,
+        spend_reservation_id: str = "",
     ) -> AsyncIterator[str]:
         """Execute AgenticRAGWorkflow, persist rich execution traces, and yield typed SSE frames."""
         ephemeral_client = None
@@ -590,13 +591,32 @@ class ChatService:
                         and mode == "CLOUD_API"
                         and (byok_override is None or not byok_override.api_key)
                     ):
+                        # Account conservatively for Fast RAG control nodes (QueryRewriter /
+                        # RelevanceGrader) whose structured calls omit provider usage metrics,
+                        # without mutating event.prompt_tokens shown in UI traces.
+                        billed_prompt = event.prompt_tokens
+                        billed_completion = event.completion_tokens
+                        if request.rag_mode != "agentic" and billed_prompt + billed_completion > 0:
+                            control_nodes_run = sum(
+                                1
+                                for step in agent_trace
+                                if isinstance(step, dict)
+                                and step.get("node") in {"QueryRewriter", "RelevanceGrader"}
+                            )
+                            billed_prompt += control_nodes_run * 600
+                            billed_completion += control_nodes_run * 120
                         turn_cost = estimate_llm_cost_usd(
                             model=self._cloud_model_name,
-                            prompt_tokens=event.prompt_tokens,
-                            completion_tokens=event.completion_tokens,
+                            prompt_tokens=billed_prompt,
+                            completion_tokens=billed_completion,
                             cache_hit_tokens=event.cache_hit_tokens,
                         )
-                        self._rate_limiter.record_hosted_spend(turn_cost)
+                        if spend_reservation_id:
+                            await self._rate_limiter.asettle_spend(
+                                spend_reservation_id, turn_cost
+                            )
+                        elif turn_cost > 0.0:
+                            await self._rate_limiter.arecord_hosted_spend(turn_cost)
                     yield format_sse(
                         "done",
                         DoneEventPayload(

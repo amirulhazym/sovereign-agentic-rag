@@ -96,7 +96,7 @@ async def get_provider_quota(
         trusted_proxy_hops=settings.trusted_proxy_hops,
     )
     has_byok = bool(request.headers.get("X-LLM-API-Key", "").strip())
-    return rate_limiter.inspect(client_ip, has_byok_key=has_byok)
+    return await rate_limiter.ainspect(client_ip, has_byok_key=has_byok)
 
 
 @router.post(
@@ -118,7 +118,7 @@ async def test_byok_provider(
         trust_proxy_headers=settings.trust_proxy_headers,
         trusted_proxy_hops=settings.trusted_proxy_hops,
     )
-    rate_limiter.consume_abuse_guard(client_ip)
+    await rate_limiter.aconsume_abuse_guard(client_ip)
     api_key = request.headers.get("X-LLM-API-Key", "").strip()
     config = registry.resolve_override_config(
         BYOKProviderOverride(
