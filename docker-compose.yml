@@ -38,7 +38,7 @@ services:
       LOCAL_LLM_BASE_URL: ${LOCAL_LLM_BASE_URL:-http://host.docker.internal:11434/v1}
       LOCAL_LLM_MODEL: ${LOCAL_LLM_MODEL:-hf.co/empero-ai/Qwen3.8-4B-Distill-GGUF:Q4_K_M}
       DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
-      CORS_ORIGINS: '["http://localhost:3000","http://127.0.0.1:3000"]'
+      CORS_ORIGINS: ${CORS_ORIGINS:-["http://localhost:3000","http://127.0.0.1:3000"]}
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:
