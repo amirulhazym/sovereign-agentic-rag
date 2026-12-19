@@ -1,0 +1,21 @@
+name: Altare Linux smoke test
+on:
+  push:
+    branches: ['deploy/altare-check-5bda048']
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: docker build --platform linux/amd64 -f Dockerfile.altare -t rag-check .
+      - name: Boot with disposable storage and no provider credentials
+        run: |
+          docker run -d --name rag --memory 4096m --memory-swap 4096m --cpus 1.25 -v rag-data:/data -e SERVER_LOCAL_LLM_ENABLED=false -p 127.0.0.1:8000:8000 rag-check
+          trap 'docker logs rag' EXIT
+          curl -fsS --retry 25 --retry-delay 2 --retry-connrefused http://127.0.0.1:8000/health
+          docker exec rag sh -c 'test -w /data/sqlite && test -w /data/qdrant'
