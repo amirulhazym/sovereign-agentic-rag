@@ -17,7 +17,7 @@ I built this project to answer two questions. Can a small, CPU-only installation
 | A separate evaluation CLI that replays the same answers across judges | Two decision pipelines matched all 36 control labels after policy checks. Raw model choices matched 33/36 each. |
 | A mobile chat workspace and an authenticated diagnostic console | 14 viewport sizes checked in browser emulation. Physical keyboard testing remains open. |
 
-**Version scope** · This page describes the [v3.2.2 candidate](https://github.com/amirulhazym/sovereign-agentic-rag/pull/1). The [reviewed CI run](https://github.com/amirulhazym/sovereign-agentic-rag/actions/runs/50724333417) covers commit `cba6ae6`. The demo backend is released separately. Check [its version](https://agentic-rag-api.go.altare.global/health) before reproducing results.
+**Version scope** · This page describes the merged **v3.2.2** release on `main` ([PR #1 merged](https://github.com/amirulhazym/sovereign-agentic-rag/pull/1), [post-merge CI run 50749391595](https://github.com/amirulhazym/sovereign-agentic-rag/actions/runs/50749391595) on `774a201`). Historical benchmark results below preserve their original evaluated revisions (`cba6ae6` for the Dec 2026 decision-judge pilot). Check the live demo backend version at [`/health`](https://agentic-rag-api.go.altare.global/health).
 
 ## Product tour
 
@@ -55,7 +55,7 @@ Fast RAG and Agentic Tools control the search strategy. Private local and Fast c
 | :---: | :---: | :---: |
 | ![Mobile home](docs/screenshots/chat-mobile-v32.png) | ![Rara explains read-only capabilities](docs/screenshots/chat-mobile-v322-readonly-help.png) | ![Mobile DR comparison](docs/screenshots/chat-mobile-v322-dr-matrix.png) |
 
-The mobile chat keeps wide tables inside the answer and opens evidence in a bottom sheet. Desktop uses a side drawer. The welcome and desktop captures show the v3.2 design. The help and recovery examples show the v3.2.2 candidate.
+The mobile chat keeps wide tables inside the answer and opens evidence in a bottom sheet. Desktop uses a side drawer. The welcome and desktop captures show the v3.2 design. The help and recovery examples show the v3.2.2 release.
 
 **Inside Studio** an authorized operator can reproduce a question, inspect its retrieval attempts and compare the result with the original chunks. The public visitor does not need Studio access.
 
@@ -131,7 +131,7 @@ The default verdict threshold is 0.70 on the mean of faithfulness, answer releva
 
 The same Windows workstation ran both revisions with real ONNX retrieval, embedded Qdrant and a stubbed language model. The 68 cases include 25 held-out cases. These timings describe the test environment.
 
-| Measurement | Earlier release | v3.2.2 candidate |
+| Measurement | Earlier release | v3.2.2 |
 | --- | ---: | ---: |
 | Correct routing decisions | 26/68 | **59/68** |
 | Held-out routing decisions | 14/25 | **24/25** |
@@ -200,11 +200,10 @@ Use Docker with Compose, Git and a configured model provider. For local inferenc
 ```bash
 git clone https://github.com/amirulhazym/sovereign-agentic-rag.git
 cd sovereign-agentic-rag
-git switch --detach cba6ae6
 cp .env.example .env
 ```
 
-The checkout pins the reviewed candidate. Choose a provider in the private `.env` file. For the local path, pull the configured model. Cloud users can skip this command and configure their server-side credentials instead.
+The default `main` branch includes the v3.2.2 release (including L1-L6 evaluation integrity fixes and standalone wheel packaging). Choose a provider in the private `.env` file. For the local path, pull the configured model. Cloud users can skip this command and configure their server-side credentials instead.
 
 ```bash
 ollama pull hf.co/empero-ai/Qwen3.8-4B-Distill-GGUF:Q4_K_M
@@ -237,15 +236,15 @@ This checks the CLI and reporting path using two examples. The lexical scorer di
 
 ## Verification and open work
 
-The reviewed candidate reported **229 automated tests** across the backend (142), evaluation suite (53, including L1-L6 regressions) and frontend (34). The separate 300-scenario dataset spans 14 categories. These counts describe different checks.
+The **v3.2.2** release verifies **229 automated tests** across the backend (142), evaluation suite (53, including L1-L6 regressions) and frontend (34). The separate 300-scenario dataset spans 14 categories. These counts describe different checks.
 
 | Remaining issue | Next verification |
 | --- | --- |
 | Slow retries and cross-language refusals | Replay the slowest queries with a real rewriter and measure duplicate reranking. |
-| Confidence and cost reporting | Compare raw and policy verdicts on new labeled cases. Show negative savings and missing billing data explicitly. |
+| Confidence gate held-out validation | L1-L6 reporting fixes (`--cascade-gate`, unified refusal denominators, signed savings, provenance) are merged; fresh held-out paid validation of `choice_margin_policy` remains optional. |
 | Large PDF ingestion on a small server | Test a disposable Linux volume under the same resource limits. Keep heavy OCR offline meanwhile. |
 | Mobile keyboard and accessibility | Repeat table, drawer and last-message checks on physical Android and iOS devices. |
-| Reusable evaluation package | Test a wheel outside the source tree and integrate another application through the recorded adapter. |
+| Reusable evaluation package | Isolated wheel build and clean-venv CLI smoke passed on v3.2.2; standalone repo extraction and PyPI publication remain separate future steps. |
 
 ## Explore the repository
 
