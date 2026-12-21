@@ -24,6 +24,8 @@ Take these from a public sample workspace or an isolated test fixture. Link each
 | offline-cli.png | Run the two-sample lexical example from a neutral folder. Include command, output and limitations. | Evaluation quickstart |
 | phone-keyboard.png | On an actual phone, open the keyboard, scroll to the final row and reopen the source sheet. | Design checks |
 | release-ci.png | Show the reviewed commit and successful jobs without personal dashboard data. Prefer a stable run link. | Release notes |
+| rara-v323-mobile.png | Pending live `v3.2.3` Altare rollout: mobile Rara reply to `"What can you help me with?"` showing dynamic counts and zero quota charge. | Product tour / release notes |
+| agentic-tools-v323.png | Pending live `v3.2.3` Altare rollout: successful `Agentic Tools` multi-step trace with citations and zero HTTP `400`. | Product tour / Architecture |
 | serving-memory.png | Capture Linux memory under a specified request count and limit. Distinguish process RSS from container usage. | Deployment |
 | provider-usage.png | Optional private audit only. Prefer aggregate usage tables to account screenshots. | Private verification |
 

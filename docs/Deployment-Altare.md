@@ -108,10 +108,13 @@ Measured with real cached FastEmbed ONNX models (`BAAI/bge-m3`, `Qdrant/bm25`, `
 8. Deploy the container and copy your Altare HTTPS URL (example: `https://my-rag.altare.example`).
 9. Check `/health` in a browser: `https://<your-altare-url>/health` should return `{"status":"ok",...}`.
 
-### 4.1 GHCR Image Flow, Manual Backend Rollout & Frontend Compatibility (`v3.2.2`)
+### 4.1 GHCR Image Flow, Manual Backend Rollout & Rollback References (`v3.2.3`)
 
-- **GHCR Image & Manual Altare Rollout:** When Altare pulls a prebuilt `linux/amd64` image from GitHub Container Registry (`ghcr.io/<owner>/sovereign-agentic-rag-backend:<tag>`), build and push the `Dockerfile.altare` image explicitly on a Linux AMD64 builder, record the previous working image digest for rollback, and trigger the Altare redeploy manually while preserving the persistent `/data` mount (`/data/sqlite`, `/data/qdrant`, `/data/models`). Merging a PR to GitHub `main` does **not** automatically publish a GHCR image or redeploy Altare.
-- **Cross-version compatibility tests (`5bda048` <-> `v3.2.2`):** If Vercel deploys the `v3.2.2` frontend while Altare still runs `5bda048`, `fetchRuntimeCapabilities()` treats `404` or missing boolean fields on `GET /api/v1/capabilities` safely as `null` without crashing. Conversely, if Altare upgrades to `v3.2.2` before Vercel redeploys, all new SSE `done` metadata fields (`conversation_action`, `refusal_reason`) are additive and optional, preserving every legacy `v3.2` contract field.
+- **GHCR Image & Manual Altare Rollout:** When Altare pulls a prebuilt `linux/amd64` image from GitHub Container Registry (`ghcr.io/<owner>/sovereign-agentic-rag-backend:<tag>`), build and push the `Dockerfile.altare` image explicitly via `.github/workflows/build-altare-image.yml` (`release_tag=v3.2.3`), record the previous working image digest for rollback, and swap the Altare image manually while preserving the persistent `/data` mount (`/data/sqlite`, `/data/qdrant`, `/data/models`). No environment variable or schema changes are required from `v3.2.2` to `v3.2.3`.
+- **Preserved Rollback References:**
+  - `v3.2.2` (source `33dcd1b`): `ghcr.io/amirulhazym/sovereign-agentic-rag-backend@sha256:5d1661208658ae7d76aaa0381eef638b205667a2f52bcb7c0c2f9d805d1d7e74` (`:v3.2.2-33dcd1b`)
+  - `v3.2.0` (source `5bda048`): `ghcr.io/amirulhazym/sovereign-agentic-rag-backend:5bda048` (`sha256:94fdd8a055773e2107e33b0950d6d0fa4574032779f30ffa5da5aee7d7e0b003`)
+- **Cross-version compatibility tests (`5bda048` <-> `v3.2.2`/`v3.2.3`):** If Vercel deploys the `v3.2.2`/`v3.2.3` frontend while Altare still runs `5bda048`, `fetchRuntimeCapabilities()` treats `404` or missing boolean fields on `GET /api/v1/capabilities` safely as `null` without crashing. Conversely, if Altare upgrades to `v3.2.3` before Vercel redeploys, all SSE `done` metadata fields (`conversation_action`, `refusal_reason`) remain additive and optional, preserving every legacy contract field.
 
 ---
 

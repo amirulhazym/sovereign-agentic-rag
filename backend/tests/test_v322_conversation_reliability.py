@@ -361,7 +361,7 @@ async def test_empty_workspace_identity_and_capabilities_endpoint(tmp_path: Path
             cap_resp = await client.get("/api/v1/capabilities")
             assert cap_resp.status_code == 200
             caps = cap_resp.json()
-            assert caps["app_version"] == "3.2.2"
+            assert caps["app_version"] == "3.2.3"
             assert caps["public_demo_mode"] is True
             assert caps["can_upload_documents"] is False
             assert caps["server_local_configured"] is False

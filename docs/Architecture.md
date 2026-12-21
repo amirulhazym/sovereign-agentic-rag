@@ -1,4 +1,4 @@
-# System Architecture: `sovereign-agentic-rag` (`v3.2.2`)
+# System Architecture: `sovereign-agentic-rag` (`v3.2.3`)
 
 ## Follow one request
 
@@ -8,7 +8,7 @@ The evaluation process consumes recorded outputs or HTTP events. The returned so
 
 > **Audience:** Engineers implementing, reviewing, auditing, or debugging any layer.
 > **Vocabulary:** Canonical terms follow [GLOSSARY.md](../GLOSSARY.md). Product scope lives in [PRD.md](PRD.md).
-> **Source of Truth:** This document reflects the exact `v3.2.2` codebase (`fix/v3.2.2-conversation-reliability`).
+> **Source of Truth:** This document reflects the exact `v3.2.3` codebase (`fix/v3.2.3-agentic-tools-and-help-routing` on top of `v3.2.2`).
 
 ---
 
@@ -131,7 +131,7 @@ sovereign-agentic-rag/
 │   │   ├── services/             # chat_service, ingestion, chunking, seeder, parsers/
 │   │   ├── agents/               # conversation_router, retrieval_query, graph, nodes, state, validators, agentic_runner, tools
 │   │   └── api/v1/routers/       # health, capabilities, providers, collections, documents, chat, studio
-│   └── tests/                    # 142 tests (unit, contract, SSE, v3.2.2 routing/quotas, ingestion, agentic, R2 security)
+│   └── tests/                    # 190 tests (unit, contract, SSE, v3.2.2 routing/quotas, v3.2.3 A1+R4 reliability, ingestion, agentic, R2 security)
 ├── frontend/                     # Next.js 15 App Router, strict TypeScript, Vitest (34 tests)
 └── eval/
     ├── eval_harness/             # Standalone Python package (pyproject.toml, rag-eval CLI, zero backend imports)
@@ -279,13 +279,22 @@ sequenceDiagram
     R-->>UI: node_status AgentPlanner (max_steps, scope)
     loop step 1..max_steps (hard cap 5)
         R->>L: stream_answer(messages, tools=4 read-only definitions)
-        L-->>R: tool_call(name, JSON args) or final answer
-        R->>T: execute(name, args)
-        T-->>R: JSON result with source_alias [S1], [S2], ...
+        L-->>R: aggregated ToolCallChunk[] (index-reconstructed once in adapter) or final answer
+        R->>R: append structured assistant tool_calls (no text substitute; transient reasoning only if enabled)
+        R->>T: execute(name, validated JSON args) after allowlist check
+        T-->>R: JSON result with source_alias [S1], [S2], ... (or protocol-safe error)
+        R->>R: append matching role=tool message (identical tool_call_id)
         R-->>UI: node_status Tool:<name>
     end
     R-->>UI: token (final answer), citations, done
 ```
+
+**`v3.2.3` Agentic Tool Protocol & Diagnostics:**
+- `ChatMessage` supports structured `tool_calls: list[ToolCallChunk] | None` and transient `reasoning_content` (`repr=False`, never emitted to SSE/UI/SQLite/logs).
+- `ToolCallStreamAccumulator` reconstructs fragmented and interleaved `delta.tool_calls` once inside `OpenAICompatibleLLMAdapter`, failing closed on missing IDs/names, duplicate/conflicting IDs, or truncated/interrupted streams.
+- `validate_tool_message_sequence()` verifies zero orphan `role="tool"` entries and balanced call/result IDs before every outbound request.
+- Official DeepSeek targets (`provider_id == "deepseek"` or `api.deepseek.com`) send `thinking: {"type": "disabled"}` on tool turns by default (`deepseek_thinking="auto"`). Unrelated OpenAI-compatible BYOK endpoints never receive `thinking` or `reasoning_content`.
+- Non-2xx provider responses capture bounded (`<=1024B`), redacted error metadata without retrying deterministic `400` responses.
 
 ---
 
@@ -293,7 +302,7 @@ sequenceDiagram
 
 | Method & Path | Purpose | Auth / Policy |
 | :--- | :--- | :--- |
-| `GET /health`, `GET /ready` | Liveness and readiness probes (`version: 3.2.2`) | Public |
+| `GET /health`, `GET /ready` | Liveness and readiness probes (`version: 3.2.3`) | Public |
 | `GET /api/v1/capabilities` | Safe live runtime permissions, modes, & accessible collections (zero secrets) | Public (reflects Studio auth when signed in) |
 | `GET /api/v1/collections`, `GET /api/v1/collections/{id}/documents` | List collections & documents | Public |
 | `POST /api/v1/collections`, `POST /api/v1/collections/seed` | Create collection; idempotent demo seed | `require_kb_write_auth` (`403` in public read-only demo) |

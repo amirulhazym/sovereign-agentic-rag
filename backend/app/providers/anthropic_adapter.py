@@ -47,6 +47,26 @@ def _split_anthropic_messages(
                     ],
                 }
             )
+        elif msg.role == "assistant" and msg.tool_calls:
+            blocks: list[dict[str, Any]] = []
+            if msg.content:
+                blocks.append({"type": "text", "text": msg.content})
+            for tc in msg.tool_calls:
+                try:
+                    parsed_in = json.loads(tc.arguments_json) if tc.arguments_json.strip() else {}
+                except ValueError:
+                    parsed_in = {}
+                if not isinstance(parsed_in, dict):
+                    parsed_in = {}
+                blocks.append(
+                    {
+                        "type": "tool_use",
+                        "id": tc.id,
+                        "name": tc.name,
+                        "input": parsed_in,
+                    }
+                )
+            chat_turns.append({"role": "assistant", "content": blocks})
         else:
             chat_turns.append({"role": msg.role, "content": msg.content})
     if not chat_turns:

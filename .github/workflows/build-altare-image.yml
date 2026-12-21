@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Optional immutable tag prefix (default: v3.2.2)"
+        description: "Optional immutable tag prefix (default: v3.2.3)"
         required: false
-        default: "v3.2.2"
+        default: "v3.2.3"
 
 permissions:
   contents: read
@@ -27,7 +27,7 @@ jobs:
         run: |
           SHORT_SHA="$(git rev-parse --short=7 HEAD)"
           FULL_SHA="$(git rev-parse HEAD)"
-          PREFIX="${{ inputs.release_tag || 'v3.2.2' }}"
+          PREFIX="${{ inputs.release_tag || 'v3.2.3' }}"
           IMAGE="ghcr.io/${{ github.repository_owner }}/sovereign-agentic-rag-backend"
           # Lowercase owner for OCI compliance
           IMAGE="$(echo "$IMAGE" | tr '[:upper:]' '[:lower:]')"
@@ -112,8 +112,8 @@ jobs:
           python3 -c '
           import json
           h = json.load(open("/tmp/health.json"))
-          assert h["version"] == "3.2.2", h
-          print("HEALTH_VERSION=3.2.2 OK")
+          assert h["version"] == "3.2.3", h
+          print("HEALTH_VERSION=3.2.3 OK")
           '
 
           CAP_CODE="$(curl -sS -o /tmp/caps.json -w '%{http_code}' http://127.0.0.1:18000/api/v1/capabilities)"
@@ -122,7 +122,7 @@ jobs:
           python3 -c '
           import json
           c = json.load(open("/tmp/caps.json"))
-          assert c["app_version"] == "3.2.2", c
+          assert c["app_version"] == "3.2.3", c
           assert c["public_demo_readonly_kb"] is True, c
           assert c["server_local_configured"] is False, c
           print("CAPABILITIES_OPTION_B=OK")
@@ -147,7 +147,7 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Push immutable SHA tags to GHCR (preserves existing :5bda048 rollback tag)
+      - name: Push immutable SHA tags to GHCR (preserves :5bda048 and v3.2.2 rollback tags)
         id: push
         uses: docker/build-push-action@v6
         with:
@@ -162,7 +162,7 @@ jobs:
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.revision=${{ steps.meta.outputs.full_sha }}
-            org.opencontainers.image.version=${{ inputs.release_tag || 'v3.2.2' }}
+            org.opencontainers.image.version=${{ inputs.release_tag || 'v3.2.3' }}
           cache-from: type=gha
 
       - name: Record image digest receipt
@@ -176,5 +176,5 @@ jobs:
             echo "  - \`${{ steps.meta.outputs.tag_sha }}\`"
             echo "  - \`${{ steps.meta.outputs.tag_ver }}\`"
             echo "  - \`${{ steps.meta.outputs.tag_full }}\`"
-            echo "- **Rollback Tag Preserved:** \`${{ steps.meta.outputs.image }}:5bda048\`"
+            echo "- **Rollback Tags Preserved:** \`${{ steps.meta.outputs.image }}:5bda048\` (v3.2.0) and \`${{ steps.meta.outputs.image }}:v3.2.2-33dcd1b\` (v3.2.2)"
           } >> "$GITHUB_STEP_SUMMARY"

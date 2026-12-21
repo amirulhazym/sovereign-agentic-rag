@@ -51,12 +51,22 @@ def _supports_tools_kwarg(provider: LLMProvider) -> bool:
     )
 
 
-def _safe_parse_json(raw: str) -> dict[str, Any]:
+_ALLOWED_TOOL_NAMES = frozenset(
+    str(item["function"]["name"]) for item in AGENTIC_TOOL_DEFINITIONS
+)
+
+
+def _parse_tool_arguments(raw: str) -> tuple[dict[str, Any] | None, str | None]:
+    """Strictly parse tool JSON arguments into an object dict without silent empty fallback."""
+    if not raw.strip():
+        return {}, None
     try:
-        parsed = json.loads(raw) if raw.strip() else {}
-        return parsed if isinstance(parsed, dict) else {"value": parsed}
+        parsed = json.loads(raw)
     except json.JSONDecodeError:
-        return {}
+        return None, "Invalid JSON arguments; tool execution skipped."
+    if not isinstance(parsed, dict):
+        return None, "Tool arguments must be a JSON object; tool execution skipped."
+    return parsed, None
 
 
 class AgenticToolRunner:
@@ -171,6 +181,8 @@ class AgenticToolRunner:
 
             step_text_parts: list[str] = []
             step_tool_calls: list[ToolCallChunk] = []
+            # Transient provider continuation metadata only (never emitted or persisted).
+            step_reasoning_parts: list[str] = []
 
             stream = (
                 self._llm.stream_answer(messages, tools=AGENTIC_TOOL_DEFINITIONS)
@@ -180,6 +192,8 @@ class AgenticToolRunner:
             async for chunk in stream:
                 if chunk.tool_calls:
                     step_tool_calls.extend(chunk.tool_calls)
+                if chunk.reasoning_content:
+                    step_reasoning_parts.append(chunk.reasoning_content)
                 if chunk.delta:
                     step_text_parts.append(chunk.delta)
                 if chunk.is_final:
@@ -189,27 +203,70 @@ class AgenticToolRunner:
 
             if step_tool_calls:
                 steps_used = step
-                assistant_summary = (
-                    "".join(step_text_parts).strip()
-                    or "Calling tools: " + ", ".join(tc.name for tc in step_tool_calls)
+                normalized_calls: list[ToolCallChunk] = []
+                used_ids: set[str] = set()
+                for idx, tc in enumerate(step_tool_calls):
+                    call_id = tc.id.strip() or f"call_{step}_{idx}"
+                    if call_id in used_ids:
+                        call_id = f"{call_id}_{step}_{idx}"
+                    used_ids.add(call_id)
+                    normalized_calls.append(
+                        tc.model_copy(
+                            update={
+                                "id": call_id,
+                                "type": tc.type or "function",
+                                "index": idx,
+                            }
+                        )
+                    )
+
+                step_reasoning = "".join(step_reasoning_parts) or None
+                messages.append(
+                    ChatMessage(
+                        role="assistant",
+                        content="".join(step_text_parts).strip(),
+                        tool_calls=normalized_calls,
+                        reasoning_content=step_reasoning,
+                    )
                 )
-                messages.append(ChatMessage(role="assistant", content=assistant_summary))
 
                 step_queries: list[str] = []
-                for idx, tc in enumerate(step_tool_calls):
+                for tc in normalized_calls:
                     t0 = time.perf_counter()
-                    parsed_args = _safe_parse_json(tc.arguments_json)
-                    if "query" in parsed_args:
-                        step_queries.append(str(parsed_args["query"]))
-                    elif tc.name == "query_tabular_data":
-                        step_queries.append(
-                            f"tabular:{parsed_args.get('metric', 'list')}("
-                            f"{parsed_args.get('column') or '*'})"
+                    if tc.name not in _ALLOWED_TOOL_NAMES:
+                        parsed_args: dict[str, Any] = {}
+                        tool_output = json.dumps(
+                            {
+                                "error": (
+                                    f"Tool '{tc.name}' is not permitted. "
+                                    "Use only declared read-only tools."
+                                )
+                            }
                         )
+                        step_queries.append(f"blocked:{tc.name}")
                     else:
-                        step_queries.append(f"{tc.name}({json.dumps(parsed_args)[:80]})")
-
-                    tool_output = await toolbox.execute(tc.name, parsed_args)
+                        parsed_maybe, parse_error = _parse_tool_arguments(tc.arguments_json)
+                        if parse_error is not None or parsed_maybe is None:
+                            parsed_args = {}
+                            tool_output = json.dumps({"error": parse_error})
+                            step_queries.append(f"invalid_args:{tc.name}")
+                        else:
+                            parsed_args = parsed_maybe
+                            if "query" in parsed_args:
+                                step_queries.append(str(parsed_args["query"]))
+                            elif tc.name == "query_tabular_data":
+                                step_queries.append(
+                                    f"tabular:{parsed_args.get('metric', 'list')}("
+                                    f"{parsed_args.get('column') or '*'})"
+                                )
+                            else:
+                                step_queries.append(f"{tc.name}({json.dumps(parsed_args)[:80]})")
+                            try:
+                                tool_output = await toolbox.execute(tc.name, parsed_args)
+                            except Exception as exc:
+                                tool_output = json.dumps(
+                                    {"error": f"Tool '{tc.name}' failed: {type(exc).__name__}."}
+                                )
                     tool_latency_ms = int((time.perf_counter() - t0) * 1000)
 
                     yield WorkflowEvent(
@@ -229,7 +286,7 @@ class AgenticToolRunner:
                         ChatMessage(
                             role="tool",
                             name=tc.name,
-                            tool_call_id=tc.id or f"call_{step}_{idx}",
+                            tool_call_id=tc.id,
                             content=tool_output,
                         )
                     )
@@ -254,7 +311,7 @@ class AgenticToolRunner:
                         ],
                         grader_decision="tool_step_completed",
                         grader_reason=(
-                            f"Executed {', '.join(tc.name for tc in step_tool_calls)} "
+                            f"Executed {', '.join(tc.name for tc in normalized_calls)} "
                             f"in {int((time.perf_counter() - step_start) * 1000)}ms"
                         ),
                         grader_bypassed=True,
