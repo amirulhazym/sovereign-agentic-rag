@@ -106,7 +106,7 @@ _LEADING_GREETING_RE = re.compile(
     r"selamat\s+(?:pagi|tengah\s+hari|petang|malam)|"
     r"hi+|hello+|hey+|hai+|helo+|yo+"
     r")"
-    r"(?:\s+(?:there|everyone|team|bot|assistant|ai|friend|bro|sis|awak|anda))?"
+    r"(?:\s+(?:there|everyone|team|bot|assistant|ai|rara|friend|bro|sis|awak|anda))?"
     r"(?:[\s,!.:;\-]+|$)",
     flags=re.IGNORECASE,
 )
@@ -136,15 +136,33 @@ _IDENTITY_RE = re.compile(
 )
 
 _PRODUCT_HELP_GENERAL_RE = re.compile(
-    r"\b(?:"
-    r"what\s+can\s+you\s+do|how\s+can\s+you\s+help|how\s+do\s+you\s+work|"
-    r"what\s+do\s+you\s+do|your\s+capabilities|what\s+features|"
-    r"apa\s+yang\s+(?:anda|awak|kamu)\s+boleh\s+buat|"
-    r"apa\s+(?:anda|awak|kamu)\s+boleh\s+buat|"
-    r"macam\s+mana\s+(?:nak\s+guna|cara\s+guna)|"
-    r"bagaimana\s+(?:anda|awak)\s+berfungsi|"
-    r"boleh\s+tolong\s+apa"
-    r")\b",
+    r"^(?:"
+    r"(?:please\s+|tolong\s+)?"
+    r"(?:can\s+you\s+tell\s+me\s+|could\s+you\s+tell\s+me\s+|tell\s+me\s+)?"
+    r"(?:"
+    r"what\s+can\s+you\s+(?:help(?:\s+(?:me|us))?\s+with|do(?:\s+(?:for\s+me|for\s+us))?|assist(?:\s+(?:me|us))?\s+with|support)|"
+    r"what\s+(?:are\s+you|re\s+you|you\s+(?:re|are))\s+(?:able\s+to\s+do|capable\s+of)|"
+    r"how\s+can\s+you\s+(?:help(?:\s+(?:me|us))?|assist(?:\s+(?:me|us))?|work)|"
+    r"how\s+do\s+you\s+work|"
+    r"what\s+(?:do|can)\s+you\s+(?:do|support)|"
+    r"what\s+(?:can|could|may|should)\s+i\s+ask(?:\s+you)?|"
+    r"what\s+(?:kind|kinds|type|types|sort|sorts)\s+of\s+questions?\s+(?:can|could|may)\s+i\s+ask(?:\s+you)?|"
+    r"(?:can|could)\s+you\s+(?:help|assist)(?:\s+(?:me|us))?|"
+    r"(?:what\s+(?:are|is)\s+|(?:tell\s+me\s+)?about\s+|describe\s+|explain\s+|share\s+|list\s+)?your\s+(?:[a-z]+\s+){0,2}(?:capabilit(?:y|ies)|features?|functions?|abilities|skills|scope|limitations)|"
+    r"what\s+you\s+can\s+do|"
+    r"apa(?:kah)?\s+(?:yang\s+)?(?:anda|awak|kamu|kau)\s+boleh\s+(?:bantu|buat|tolong)|"
+    r"(?:anda|awak|kamu|kau)\s+boleh\s+(?:bantu|buat|tolong)(?:\s+(?:saya|aku|kami))?\s+apa|"
+    r"apa(?:kah)?\s+(?:yang\s+)?boleh\s+(?:saya|aku|kami)\s+tanya|"
+    r"boleh(?:kah)?\s+(?:bantu|tolong)(?:\s+(?:saya|aku|kami))?|"
+    r"apa(?:kah)?\s+(?:fungsi|keupayaan|kelebihan|ciri(?:\s+ciri)?)(?:\s+(?:anda|awak|kamu|kau))?|"
+    r"(?:boleh\s+)?(?:explain|terangkan|jelaskan|ceritakan)\s+(?:apa(?:\s+yang)?\s+)?(?:anda|awak|kamu|kau)\s+boleh\s+(?:bantu|buat|tolong)(?:\s+apa)?|"
+    r"macam\s+mana\s+(?:nak|cara)\s+guna|"
+    r"bagaimana\s+(?:anda|awak|kamu|kau)\s+berfungsi|"
+    r"boleh\s+tolong\s+apa|"
+    r"help|bantuan|tolong"
+    r")"
+    r"(?:\s+(?:please|here|today|right\s+now|tolong|sila|ya|di\s+sini|hari\s+ini))?"
+    r")$",
     flags=re.IGNORECASE,
 )
 
@@ -218,12 +236,15 @@ _AMBIGUOUS_CLAIM_RE = re.compile(
 # Whole-word factual domain terms used to detect mixed social+factual clauses cleanly.
 _FACTUAL_DOMAIN_WORD_RE = re.compile(
     r"\b(?:"
-    r"ot|overtime|dr|rpo|rto|failover|nvme|raid|dwpd|firmware|smart|quorum|stonith|etcd|"
+    r"ot|overtime|dr|disaster|recovery|rpo|rto|failover|nvme|raid|dwpd|firmware|smart|quorum|stonith|etcd|"
     r"pdpa|nric|mykad|breach|kebocoran|commissioner|seksyen|klausa|"
-    r"policy|polisi|dasar|sop|runbook|tier|workload|workloads|"
+    r"hr|infrastructure|policy|polisi|dasar|sop|runbook|tier|workload|workloads|"
     r"leave|cuti|annual|medical|sick|sakit|hospitalisasi|replacement|"
-    r"holiday|kelepasan|rate|kadar|salary|gaji|allowance|elaun|"
+    r"holiday|kelepasan|umum|rate|kadar|salary|gaji|allowance|elaun|"
     r"claim|tuntut|tuntutan|travel|outstation|mileage|perbatuan|hotel|subsistence|parking|"
+    r"calculate|kira|payroll|invoice|contract|budget|sales|revenue|spreadsheet|csv|xlsx|"
+    r"compliance|security|server|database|incident|outage|sla|kpi|"
+    r"benefits?|insurance|perubatan|resign|termination|probation|notice|parental|maternity|paternity|bonus|"
     r"wfh|hybrid|hibrid|socso|perkeso|epf|kwsp|retention|backup|tempoh|receipt|resit|"
     r"err_nvme_0x04|err_nvme_0x12|err_fan_0x09|fan|thermal|chassis|temperature|suhu|rebuild"
     r")\b",
@@ -300,8 +321,8 @@ def decide_conversation_action(
     )
 
     original = question.strip()
-    lang = detect_query_language(original)
     remainder, greeting_stripped = strip_greeting_wrapper(original)
+    lang = detect_query_language(remainder if remainder.strip() else original)
     cleaned_original = _normalize_text(original)
     cleaned_rem = _normalize_text(remainder)
 
@@ -342,11 +363,12 @@ def decide_conversation_action(
 
     # 2. Check identity / product help / workspace metadata (and detect mixed prompts!)
     is_identity = bool(_IDENTITY_RE.search(cleaned_rem))
-    is_help_general = bool(_PRODUCT_HELP_GENERAL_RE.search(cleaned_rem)) or cleaned_rem in {
-        "help",
-        "bantuan",
-        "tolong",
-    }
+    is_help_general = bool(_PRODUCT_HELP_GENERAL_RE.fullmatch(cleaned_rem))
+    if not is_help_general and _FACTUAL_DOMAIN_WORD_RE.search(cleaned_rem):
+        # Allow multi-clause prompts like "What can you help me with? What is Tier-1 RTO?"
+        clauses = [c.strip() for c in re.split(r"[?.!;\n]+", remainder) if c.strip()]
+        if len(clauses) >= 2 and _PRODUCT_HELP_GENERAL_RE.fullmatch(_normalize_text(clauses[0])):
+            is_help_general = True
     is_upload_help = bool(_UPLOAD_HELP_RE.search(cleaned_rem))
     is_local_help = bool(_LOCAL_AVAIL_HELP_RE.search(cleaned_rem))
     is_byok_help = bool(_BYOK_HELP_RE.search(cleaned_rem))
@@ -624,6 +646,61 @@ def build_mixed_social_intro(language: Literal["en", "ms", "mixed"]) -> str:
     )
 
 
+def _plural(count: int, singular: str, plural: str | None = None) -> str:
+    return singular if count == 1 else (plural or f"{singular}s")
+
+
+def _build_rara_examples(
+    collections: list[AccessibleCollectionSummary],
+    language: Literal["en", "ms", "mixed"],
+) -> list[str]:
+    examples: list[str] = []
+    has_hr = any(
+        c.id == "malaysian_enterprise_policy"
+        or "hr" in c.name.lower()
+        or "policy" in c.name.lower()
+        for c in collections
+    )
+    has_it = any(
+        c.id == "it_infra_sops"
+        or "it " in c.name.lower()
+        or "infra" in c.name.lower()
+        or "sop" in c.name.lower()
+        for c in collections
+    )
+    if has_it:
+        examples.append(
+            "Apakah sasaran pemulihan bencana (RPO/RTO)?"
+            if language == "ms"
+            else "What are the disaster recovery targets?"
+        )
+    if has_hr:
+        examples.append("Berapa kadar overtime pada cuti umum?")
+    if not examples and collections:
+        first_name = collections[0].name
+        examples.append(
+            f"Apakah perkara utama dalam {first_name}?"
+            if language == "ms"
+            else f"What are the key points in {first_name}?"
+        )
+    return examples
+
+
+def _format_collection_topics(
+    collections: list[AccessibleCollectionSummary],
+    language: Literal["en", "ms", "mixed"],
+) -> str:
+    names = [c.name for c in collections if c.name.strip()]
+    if not names:
+        return ""
+    if len(names) == 1:
+        return names[0]
+    conj = "dan" if language == "ms" else "and"
+    if len(names) == 2:
+        return f"{names[0]} {conj} {names[1]}"
+    return f"{', '.join(names[:-1])}, {conj} {names[-1]}"
+
+
 def build_deterministic_reply(
     decision: ConversationDecision,
     capabilities: RuntimeCapabilities,
@@ -632,7 +709,6 @@ def build_deterministic_reply(
     """Construct an accurate, zero-LLM localized reply grounded in live server capabilities."""
     lang = decision.language
     docs = accessible_docs or []
-    col_names = [c.name for c in capabilities.accessible_collections]
     total_docs = sum(c.document_count for c in capabilities.accessible_collections)
 
     if decision.action == "social":
@@ -671,8 +747,9 @@ def build_deterministic_reply(
                 f"Berikut ialah **{len(docs)} dokumen** yang tersedia dalam skop dibenarkan:"
             )
         else:
+            doc_noun = _plural(len(docs), "document")
             lines.append(
-                f"Here are the **{len(docs)} document(s)** currently available in your "
+                f"Here are the **{len(docs)} {doc_noun}** currently available in your "
                 "authorized workspace scope:"
             )
         for doc in docs:
@@ -790,58 +867,78 @@ def build_deterministic_reply(
             f"server storage.{host_note}"
         )
 
-    # General identity + capabilities summary
-    scope_line_en = (
-        f"Current workspace: **{len(col_names)} collection(s)** ({', '.join(col_names)}; "
-        f"{total_docs} indexed document(s))."
-        if col_names
-        else "No document collections are indexed in this workspace yet."
-    )
-    scope_line_ms = (
-        f"Ruang kerja semasa: **{len(col_names)} koleksi** ({', '.join(col_names)}; "
-        f"{total_docs} dokumen diindeks)."
-        if col_names
-        else "Tiada koleksi dokumen yang diindeks dalam ruang kerja ini buat masa sekarang."
-    )
-    mode_line_en = (
-        "Active modes here: **Fast cloud** and **Private local** (plus optional session BYOK)."
-        if capabilities.server_local_configured
-        else "Active modes here: **Fast cloud** (plus optional session BYOK; Private local "
-        "runs on local/on-prem deployments)."
-    )
-    mode_line_ms = (
-        "Mod aktif di sini: **Fast cloud** dan **Private local** (serta pilihan BYOK sesi)."
-        if capabilities.server_local_configured
-        else "Mod aktif di sini: **Fast cloud** (serta pilihan BYOK sesi; Private local "
-        "disediakan untuk pemasangan lokal/on-prem)."
-    )
-    kb_line_en = (
-        "File uploads are enabled for your session."
-        if capabilities.can_upload_documents
-        else "This public demo knowledge base is read-only for visitors."
-    )
-    kb_line_ms = (
-        "Muat naik dokumen dibenarkan untuk sesi anda."
-        if capabilities.can_upload_documents
-        else "Pangkalan pengetahuan demo awam ini adalah baca sahaja (read-only) untuk pelawat."
-    )
+    # General identity + capabilities summary (concise, warm, mobile-friendly)
+    cols = capabilities.accessible_collections
+    col_count = len(cols)
+    topics_en = _format_collection_topics(cols, "en")
+    topics_ms = _format_collection_topics(cols, "ms")
+    doc_word_en = _plural(total_docs, "document")
+    col_word_en = _plural(col_count, "collection")
 
-    if lang == "ms":
+    if not cols or total_docs == 0:
+        if lang == "ms":
+            if not cols:
+                return (
+                    "Hai! Saya **Rara**, pembantu dokumen dwibahasa anda.\n\n"
+                    "Saya boleh membantu anda mencari jawapan, meringkaskan dokumen, "
+                    "membandingkan maklumat, dan menyemak butiran penting berdasarkan sumber asal "
+                    "dalam Bahasa Melayu, Inggeris, atau kedua-duanya.\n\n"
+                    "Tiada koleksi dokumen yang diindeks dalam ruang kerja ini buat masa sekarang. "
+                    "Saya akan memaklumkan anda apabila dokumen tersedia untuk ditanya."
+                )
+            return (
+                "Hai! Saya **Rara**, pembantu dokumen dwibahasa anda.\n\n"
+                f"Ruang kerja ini mempunyai **{col_count} koleksi** ({topics_ms}), "
+                "tetapi tiada dokumen yang diindeks lagi buat masa sekarang."
+            )
+        if not cols:
+            return (
+                "Hi! I'm **Rara**, your bilingual document assistant.\n\n"
+                "I can help you find answers, summarize documents, compare information, "
+                "and check important details against their original sources in English, "
+                "Bahasa Melayu, or both.\n\n"
+                "There are no document collections indexed in this workspace yet. "
+                "Once documents are added, I'll answer strictly from those sources."
+            )
         return (
-            "Saya **Rara**, pembantu **Agentic RAG** dwibahasa (Bahasa Melayu "
-            "& Inggeris) anda. Saya boleh:\n"
-            "- Menjawab soalan berasaskan bukti daripada dokumen ruang kerja berserta sitasi "
-            "halaman yang disahkan (**Fast RAG** dan **Agentic Tools**).\n"
-            "- Mengendalikan soalan susulan berbilang pusingan serta perbandingan antara "
-            "dokumen, dan menolak secara jujur tanpa andaian jika tiada bukti mencukupi.\n\n"
-            f"{scope_line_ms} {mode_line_ms} {kb_line_ms}"
+            "Hi! I'm **Rara**, your bilingual document assistant.\n\n"
+            f"This workspace has **{col_count} {col_word_en}** ({topics_en}), "
+            "but there are no indexed documents available yet."
         )
+
+    examples = _build_rara_examples(cols, lang)
+    examples_block = "\n".join(f"- {q}" for q in examples)
+    if lang == "ms":
+        readonly_note_ms = (
+            " Ruang kerja awam ini adalah baca sahaja (read-only), jadi anda boleh terus "
+            "bertanya berdasarkan dokumen yang tersedia."
+            if not capabilities.can_upload_documents
+            else ""
+        )
+        return (
+            "Hai! Saya **Rara**, pembantu dokumen dwibahasa anda.\n\n"
+            "Saya boleh membantu anda mencari jawapan, meringkaskan dokumen, "
+            "membandingkan maklumat, dan menyemak butiran penting berdasarkan sumber asal.\n\n"
+            "Anda boleh bertanya dalam Bahasa Melayu, Inggeris, atau kedua-duanya.\n\n"
+            f"Ruang kerja ini mengandungi **{total_docs} dokumen** merentasi "
+            f"**{col_count} koleksi**, merangkumi {topics_ms}.{readonly_note_ms}\n\n"
+            f"Cuba tanya saya:\n{examples_block}\n\n"
+            "Saya akan memaklumkan anda jika dokumen yang tersedia tidak mengandungi maklumat "
+            "yang mencukupi."
+        )
+    readonly_note_en = (
+        " This public workspace is read-only for visitors, so you can explore the available "
+        "documents right away."
+        if not capabilities.can_upload_documents
+        else ""
+    )
     return (
-        "I am **Rara**, your **Agentic RAG**, a bilingual (English & Bahasa Melayu) grounded "
-        "enterprise document assistant. I can:\n"
-        "- Answer factual questions strictly from indexed workspace documents with verifiable "
-        "page citations (using **Fast RAG** or **Agentic Tools**).\n"
-        "- Handle multi-turn follow-ups, translations of prior grounded answers, and cross-"
-        "document comparisons, while refusing honestly when the workspace lacks evidence.\n\n"
-        f"{scope_line_en} {mode_line_en} {kb_line_en}"
+        "Hi! I'm **Rara**, your bilingual document assistant.\n\n"
+        "I can help you find answers, summarize documents, compare information, and check "
+        "important details against their original sources.\n\n"
+        "You can ask me in English, Bahasa Melayu, or both.\n\n"
+        f"This workspace currently contains **{total_docs} {doc_word_en}** across "
+        f"**{col_count} {col_word_en}**, covering {topics_en}.{readonly_note_en}\n\n"
+        f"Try asking me:\n{examples_block}\n\n"
+        "I'll let you know when the available documents don't contain enough information."
     )

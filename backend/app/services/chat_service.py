@@ -587,7 +587,7 @@ class ChatService:
         # Zero-LLM deterministic path shared across BOTH Fast RAG and Agentic Tools
         if not resolved_decision.needs_evidence:
             resolved_caps = capabilities or RuntimeCapabilities(
-                app_version="3.2.2",
+                app_version="3.2.3",
                 public_demo_mode=False,
                 public_demo_readonly_kb=False,
                 can_upload_documents=True,
