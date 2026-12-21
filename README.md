@@ -49,7 +49,7 @@ Open page 1 of the [disaster recovery runbook](data/seed_collections/it_infra_so
 | “What about Tier-3?” | Does the follow-up retain the runbook and the comparison context? |
 | “Terangkan perbezaan RPO dan RTO dalam Bahasa Melayu.” | Do the units and limits survive translation? |
 | “Berapa kadar OT pada cuti umum?” | Open the [employment policy](data/seed_collections/malaysian_enterprise_policy/hr_employment_and_overtime_policy_my.md) and check the relevant conditions. |
-| “What can you do?” | On v3.2.2, Rara explains the active workspace without searching documents or calling a model. |
+| “What can you do?” / “What can you help me with?” | On v3.2.3, Rara gives a bilingual workspace introduction with dynamic counts without searching documents, calling a model, or consuming hosted quota. |
 
 ![Chat home with collection picker, inference selector and example questions](docs/screenshots/chat-workspace-v32.png)
 
@@ -236,7 +236,7 @@ cd sovereign-agentic-rag
 cp .env.example .env
 ```
 
-The default `main` branch includes the v3.2.2 release (including L1-L6 evaluation integrity fixes and standalone wheel packaging). Choose a provider in the private `.env` file. For the local path, pull the configured model. Cloud users can skip this command and configure their server-side credentials instead.
+The default `main` branch includes the **v3.2.3** reliability hotfix on top of v3.2.2 (structured OpenAI-compatible tool-call lifecycle, streaming tool-delta aggregation, DeepSeek thinking-mode scoping, bounded EN/BM capability routing, and refined Rara introductions). Choose a provider in the private `.env` file. For the local path, pull the configured model. Cloud users can skip this command and configure their server-side credentials instead.
 
 ```bash
 ollama pull hf.co/empero-ai/Qwen3.8-4B-Distill-GGUF:Q4_K_M
@@ -269,9 +269,13 @@ This checks the CLI and reporting path using two examples. The lexical scorer di
 
 ## Verification and open work
 
-**Version scope** · This page describes the merged **v3.2.2** release on `main` ([PR #1 merged](https://github.com/amirulhazym/sovereign-agentic-rag/pull/1), [post-merge CI run 50749391595](https://github.com/amirulhazym/sovereign-agentic-rag/actions/runs/50749391595) on `774a201`). Historical benchmark results below preserve their original evaluated revisions (`cba6ae6` for the Dec 2026 decision-judge pilot). Check the live demo backend version at [`/health`](https://agentic-rag-api.go.altare.global/health).
+**Version scope** · This page describes **v3.2.3** (focused reliability hotfix for `A1` Agentic Tools protocol parity and `R4` capability-intent routing on top of merged **v3.2.2** [PR #1](https://github.com/amirulhazym/sovereign-agentic-rag/pull/1), [post-merge CI run 50749391595](https://github.com/amirulhazym/sovereign-agentic-rag/actions/runs/50749391595) on `774a201`). Historical benchmark results below preserve their original evaluated revisions (`cba6ae6` for the Dec 2026 decision-judge pilot). Live production reflects v3.2.3 only after the published GHCR image is rolled out manually and verified at [`/health`](https://agentic-rag-api.go.altare.global/health).
 
-The **v3.2.2** release verifies **229 automated tests** across the backend (142), evaluation suite (53, including L1-L6 regressions) and frontend (34). The separate 300-scenario dataset spans 14 categories. These counts describe different checks.
+The **v3.2.3** branch verifies **277 automated tests** across the backend (190, including 48 new `A1` + `R4` regressions), evaluation suite (53, including L1-L6 regressions), and frontend (34). The separate 300-scenario dataset spans 14 categories. These counts describe different checks.
+
+**What v3.2.3 fixes (discovered during v3.2.2 live verification):**
+- **`A1` (Agentic Tools HTTP 400 on DeepSeek):** Preserves structured `assistant.tool_calls` with matching `role="tool"` IDs (replacing the prior plain-text `"Calling tools: ..."` summary), aggregates fragmented/interleaved `delta.tool_calls` once by `(choice_index, index)` inside `OpenAICompatibleLLMAdapter`, disables thinking strictly on official DeepSeek tool turns (with transient non-persisted `reasoning_content` replay when thinking is explicitly enabled), rejects malformed JSON args / unknown tools / interrupted streams fail-closed, and captures bounded redacted HTTP error bodies without retrying deterministic `400`s.
+- **`R4` (Capability-question routing & Rara copy):** Replaces unanchored matching with bounded EN/BM capability-intent patterns covering paraphrases such as `"What can you help me with?"` and `"hello. tell me about your definitive capabilities."` across both Fast RAG and Agentic Tools without capturing domain or mixed questions. Refines Rara's default greeting with dynamic singular/plural counts, workspace-derived examples, empty-collection honesty, and read-only clarity without BYOK/infrastructure clutter.
 
 | Remaining issue | Next verification |
 | --- | --- |
