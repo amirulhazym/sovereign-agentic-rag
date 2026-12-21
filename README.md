@@ -1,12 +1,27 @@
-# Sovereign Agentic RAG
+<h1 align="center">Sovereign Agentic RAG</h1>
+<p align="center"><strong>Bilingual document search with answers you can check against the source.</strong></p>
 
-**Bilingual document search with inspectable answers, local or cloud inference, and a separate evaluation suite.**
+<p align="center">
+  <a href="https://github.com/amirulhazym/sovereign-agentic-rag/actions/workflows/ci.yml"><img alt="Main CI" src="https://img.shields.io/github/actions/workflow/status/amirulhazym/sovereign-agentic-rag/ci.yml?branch=main&amp;label=CI" /></a>
+  <a href="#how-it-works"><img alt="FastAPI and Next.js" src="https://img.shields.io/badge/FastAPI-Next.js-183153" /></a>
+  <a href="#product-tour"><img alt="English and Bahasa Melayu" src="https://img.shields.io/badge/English-Bahasa%20Melayu-C24B14" /></a>
+  <a href="eval/"><img alt="Evaluation CLI" src="https://img.shields.io/badge/Evaluation-rag--eval-116860" /></a>
+</p>
 
-[**Try the public demo ↗**](https://sovereign-agentic-rag.vercel.app/chat) · [Product tour](#product-tour) · [Architecture](#how-it-works) · [Benchmarks](#engineering-results) · [Run locally](#run-locally)
+<p align="center">
+  <strong><a href="https://sovereign-agentic-rag.vercel.app/chat">Try the demo ↗</a></strong> ·
+  <a href="#overview">Overview</a> · <a href="#product-tour">Product tour</a> ·
+  <a href="#how-it-works">Architecture</a> · <a href="#engineering-results">Benchmarks</a> ·
+  <a href="#run-locally">Quickstart</a> · <a href="#explore-the-repository">Docs</a>
+</p>
 
-Ask **Rara** a question in English, Bahasa Melayu or a mix of both. Open a citation to check the wording, numbers and page behind the answer. In Developer Studio, inspect which passages the system considered and why it answered or declined.
+## Overview
 
-I built this project to answer two questions. Can a small, CPU-only installation handle bilingual policies and technical runbooks without sending documents to a cloud model? And how can I tell when a plausible answer is wrong, even if it cites the right file?
+**How much data can we afford to lose, and how quickly must service return?** The disaster recovery runbook gives two different time limits. Ask in English, Bahasa Melayu or both, then open the citation to see which limit applies. A follow-up like “What about Tier-3?” tests whether the assistant keeps the right context.
+
+I built the chat interface, retrieval workflows and evaluation tools around that kind of question. **Fast RAG** searches and ranks passages. **Agentic Tools** can also read a section or calculate a result from a table. Rara handles questions about the workspace directly. Operators can inspect the retrieval trace in **Developer Studio**.
+
+The same application supports local inference with Ollama and hosted inference with DeepSeek. The [evaluation CLI](eval/) replays saved answers so I can test whether a judge catches errors as small as a reversed inequality.
 
 ![Agentic RAG showing a document answer alongside its original source passage](docs/screenshots/chat-evidence-drawer-v32.png)
 
@@ -17,7 +32,7 @@ I built this project to answer two questions. Can a small, CPU-only installation
 | A separate evaluation CLI that replays the same answers across judges | Two decision pipelines matched all 36 control labels after policy checks. Raw model choices matched 33/36 each. |
 | A mobile chat workspace and an authenticated diagnostic console | 14 viewport sizes checked in browser emulation. Physical keyboard testing remains open. |
 
-**Version scope** · This page describes the merged **v3.2.2** release on `main` ([PR #1 merged](https://github.com/amirulhazym/sovereign-agentic-rag/pull/1), [post-merge CI run 50749391595](https://github.com/amirulhazym/sovereign-agentic-rag/actions/runs/50749391595) on `774a201`). Historical benchmark results below preserve their original evaluated revisions (`cba6ae6` for the Dec 2026 decision-judge pilot). Check the live demo backend version at [`/health`](https://agentic-rag-api.go.altare.global/health).
+
 
 ## Product tour
 
@@ -51,11 +66,11 @@ Fast RAG and Agentic Tools control the search strategy. Private local and Fast c
 
 ### Mobile and Developer Studio
 
-| Welcome | Read-only help | Recovery table |
-| :---: | :---: | :---: |
-| ![Mobile home](docs/screenshots/chat-mobile-v32.png) | ![Rara explains read-only capabilities](docs/screenshots/chat-mobile-v322-readonly-help.png) | ![Mobile DR comparison](docs/screenshots/chat-mobile-v322-dr-matrix.png) |
+| Start a conversation | Compare recovery targets |
+| :---: | :---: |
+| ![Mobile home](docs/screenshots/chat-mobile-v32.png) | ![Mobile comparison of recovery targets](docs/screenshots/chat-mobile-v322-dr-matrix.png) |
 
-The mobile chat keeps wide tables inside the answer and opens evidence in a bottom sheet. Desktop uses a side drawer. The welcome and desktop captures show the v3.2 design. The help and recovery examples show the v3.2.2 release.
+Wide tables scroll inside the answer. On mobile, citations open in a bottom sheet so the reader can return to the same line of conversation. The desktop and welcome screenshots show the v3.2 interface.
 
 **Inside Studio** an authorized operator can reproduce a question, inspect its retrieval attempts and compare the result with the original chunks. The public visitor does not need Studio access.
 
@@ -94,6 +109,24 @@ The [earlier Malay QA prototype](https://github.com/amirulhazym/malay-qa-bot-rag
 | Inference | Ollama, DeepSeek and provider adapters | Local Qwen, owner-funded cloud and optional BYOK |
 | Evaluation | Python CLI, HTTP or JSONL adapters, OpenRouter Decisions, DeepSeek and local verifiers | Reproducible comparisons outside the serving process |
 | Delivery | Docker, GHCR, Altare Singapore, Vercel and GitHub Actions | Independently versioned API image, frontend build and CI checks |
+
+### System map
+
+[![System architecture from chat to sources, Studio and evaluation](docs/diagrams/architecture.svg)](docs/diagrams/architecture.svg)
+
+[Compact Eraser source](docs/diagrams/compact.eraser.txt) · [Detailed Eraser source](docs/diagrams/system.eraser.txt)
+
+<details>
+<summary>Expand the numbered walkthrough</summary>
+
+
+Start at **01**. A question about Rara takes the direct route to **04b**. A document question follows **07a** or **07b**. Both routes return to the reader at **11**. The evaluation runner works separately, so judging a stored answer adds no latency to the original chat.
+
+[![Query routing, indexing, tool execution, Studio and offline evaluation](docs/diagrams/system.svg)](docs/diagrams/system.svg)
+
+[Open full size](docs/diagrams/system.svg) · [Editable Eraser architecture](docs/diagrams/system.eraser.txt) · [Explore the three detailed maps](docs/diagrams/README.md)
+
+</details>
 
 ### 1. Turn documents into searchable evidence
 
@@ -236,6 +269,8 @@ This checks the CLI and reporting path using two examples. The lexical scorer di
 
 ## Verification and open work
 
+**Version scope** · This page describes the merged **v3.2.2** release on `main` ([PR #1 merged](https://github.com/amirulhazym/sovereign-agentic-rag/pull/1), [post-merge CI run 50749391595](https://github.com/amirulhazym/sovereign-agentic-rag/actions/runs/50749391595) on `774a201`). Historical benchmark results below preserve their original evaluated revisions (`cba6ae6` for the Dec 2026 decision-judge pilot). Check the live demo backend version at [`/health`](https://agentic-rag-api.go.altare.global/health).
+
 The **v3.2.2** release verifies **229 automated tests** across the backend (142), evaluation suite (53, including L1-L6 regressions) and frontend (34). The separate 300-scenario dataset spans 14 categories. These counts describe different checks.
 
 | Remaining issue | Next verification |
@@ -245,6 +280,15 @@ The **v3.2.2** release verifies **229 automated tests** across the backend (142)
 | Large PDF ingestion on a small server | Test a disposable Linux volume under the same resource limits. Keep heavy OCR offline meanwhile. |
 | Mobile keyboard and accessibility | Repeat table, drawer and last-message checks on physical Android and iOS devices. |
 | Reusable evaluation package | Isolated wheel build and clean-venv CLI smoke passed on v3.2.2; standalone repo extraction and PyPI publication remain separate future steps. |
+
+### Build and deployment evidence
+
+| Check | Evidence | What it establishes |
+| --- | --- | --- |
+| Application tests | [CI on 33dcd1b](https://github.com/amirulhazym/sovereign-agentic-rag/actions/runs/50756623817) | Backend, evaluation and frontend checks on the same revision |
+| Backend image | [Container smoke run](https://github.com/amirulhazym/sovereign-agentic-rag/actions/runs/50756626979) | The image starts with disposable storage and enforces the tested access rules |
+| Public service | [Chat](https://sovereign-agentic-rag.vercel.app/chat) · [API version](https://agentic-rag-api.go.altare.global/health) · [Readiness](https://agentic-rag-api.go.altare.global/ready) | Check the running service independently of the build |
+| Judge costs | [Pilot methodology and results](docs/Benchmark-Notes.md) | Separates reported usage from estimated pricing |
 
 ## Explore the repository
 

@@ -1,0 +1,45 @@
+direction down
+colorMode outline
+styleMode plain
+typeface clean
+G0 [label: "01   REQUEST    /    Vercel to Altare Singapore", color: "#ff995f"] {
+  Chat [icon: message-square, label: "Next.js chat / English, BM or both"]
+  Access [icon: shield, label: "FastAPI access / Signed visitor and owner"]
+  Context [icon: layers, label: "Conversation context / Load cited history"]
+  Router [icon: git-branch, label: "Intent router / Help, factual or follow-up"]
+}
+G1 [label: "02   ROUTES", color: "#ff995f"] {
+  Direct [icon: info, label: "Rara · direct help / Capabilities and metadata"]
+  Fast [icon: search, label: "Fast RAG · LangGraph / RRF → rerank → grade"]
+  Tools [icon: cpu, label: "Agentic Tools / List, search, read or SQL"]
+  Stream [icon: send, label: "SSE to chat / Steps, answer or refusal"]
+}
+G2 [label: "03   KNOWLEDGE    /    Authorized ingestion and persistent data", color: "#5edac1"] {
+  Studio [icon: monitor, label: "Developer Studio / PIN • traces and reports"]
+  Parse [icon: file, label: "Upload and parse / Deduplicate • Docling"]
+  Index [icon: layers, label: "Chunk and embed / Parents, pages, children"]
+  Storage [icon: database, label: "Persistent /data / Qdrant • SQLite WAL"]
+}
+G3 [label: "04   EVALUATION    /    Independent rag-eval process", color: "#aaa5ff"] {
+  Inputs [icon: terminal, label: "Replay or HTTP / Match case ID and run"]
+  Judges [icon: cpu, label: "Judge selection / Lexical, NLI or DeepSeek"]
+  Policy [icon: check-circle, label: "Decision rules / Raw choice and policy"]
+  Report [icon: bar-chart, label: "JSON and Markdown / Agreement and refusals"]
+}
+Models [icon: cloud, label: "DeepSeek / BYOK / local Ollama"]
+Chat > Access > Context > Router
+Router > Direct
+Router > Fast
+Router > Tools
+Direct > Stream
+Fast > Stream
+Tools > Stream
+Fast <> Models
+Tools <> Models
+Studio > Parse > Index > Storage
+Storage > Fast
+Storage > Tools
+Stream --> Storage: Persist trace
+Storage --> Studio: Inspect
+Inputs > Judges > Policy > Report
+Report --> Studio: Available reports
