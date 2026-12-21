@@ -128,14 +128,15 @@ sovereign-agentic-rag/
 │   └── tests/                    # 142 tests (unit, contract, SSE, v3.2.2 routing/quotas, ingestion, agentic, R2 security)
 ├── frontend/                     # Next.js 15 App Router, strict TypeScript, Vitest (34 tests)
 └── eval/
-    ├── eval_harness/             # Python package (import path preserved for stability; zero backend imports)
+    ├── eval_harness/             # Standalone Python package (pyproject.toml, rag-eval CLI, zero backend imports)
     │   ├── schemas.py | target_adapter.py | metrics.py | runner.py | v322_suite.py
-    │   └── judges/               # base, llm_as_judge, decision_model_judge, local_nli_verifier,
-    │                             #   cascade_judge, deepseek_llm_judge, typesafe_jev_judge
+    │   └── judges/               # base, openrouter_decisions_client, llm_as_judge, decision_model_judge,
+    │                             #   local_nli_verifier, cascade_judge, deepseek_llm_judge, typesafe_jev_judge
     ├── datasets/                 # golden_dataset.jsonl (36), golden_dataset_v32_multiformat.jsonl (18),
-    │                             #   v322_conversation_scenarios.jsonl (300 reviewed scenarios)
+    │                             #   v322_conversation_scenarios.jsonl (300), v322_control_fixtures.jsonl (12)
+    ├── examples/                 # Domain-neutral standalone smoke fixtures
     ├── reports/                  # Historical v3.1 benchmark Markdown/JSON and recorded traces
-    └── tests/                    # 30 tests
+    └── tests/                    # 42 tests (OpenRouter Decisions v1, metric integrity, isolation, 300-scenario validation)
 ```
 
 ---

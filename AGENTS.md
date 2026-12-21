@@ -34,6 +34,9 @@ Authoritative engineering guide for AI coding agents working in this repository.
 8. **Locked UI Design & Writing Standards:**
    - Preserve the approved warm white / soft gray / `#f5611b` orange UI design, `Inter` + `Lora` typography, and exact user-facing labels (`Private local`, `Fast cloud`, `Fast RAG`, `Agentic Tools`).
    - Keep documentation free of em-dashes, everyday analogies, employer-specific names, and reserve "harness" strictly for agent runtimes (always say **evaluation pipeline** or **evaluation suite** for `eval/`).
+9. **Standalone Evaluation Pipeline & Rara Persona (`v3.2.2` Extension):**
+   - `eval/` is packaging-ready (`eval/pyproject.toml`, `rag-eval` CLI, optional `[local]` extra) with zero `backend/` imports. Both `google/gemini-decision-2` and `typesafe/jev-1.16` route through native OpenRouter Decisions API v1 (`POST https://openrouter.ai/api/v1/decisions`, `OPENROUTER_API_KEY`) strictly as **evaluation-only** System-1 judges (never production chat routing).
+   - Deterministic identity and introduction turns introduce the assistant as **`Rara`** (`"I am Rara, your Agentic RAG, ..."` / BM `"Saya Rara, pembantu Agentic RAG ..."`).
 
 ---
 
@@ -63,7 +66,7 @@ Every code change follows **Red -> Verify Red -> Green -> Verify Green -> Refact
 ruff check app tests
 pytest tests -q
 
-# Standalone evaluation pipeline & 300-scenario dataset validation tests (30 tests, run inside eval/)
+# Standalone evaluation pipeline, OpenRouter Decisions v1 & 300-scenario validation tests (42 tests, run inside eval/)
 ruff check eval_harness tests
 pytest tests -q
 python -m eval_harness.runner --dataset datasets/golden_dataset.jsonl --runs 3

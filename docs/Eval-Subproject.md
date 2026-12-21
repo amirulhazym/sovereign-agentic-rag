@@ -59,6 +59,14 @@ class RAGOutput(BaseModel):
     refusal_triggered: bool
     target_latency_ms: float
     cache_hit_tokens: int = 0
+    evidence_source: Literal[
+        "cited_sources", "retrieval_candidates", "reranked_candidates",
+        "ground_truth_fixture", "mixed", "unknown",
+    ] = "unknown"
+    retrieval_candidates: list[dict[str, Any]] = Field(default_factory=list)
+    reranked_candidates: list[dict[str, Any]] = Field(default_factory=list)
+    citation_records: list[dict[str, Any]] = Field(default_factory=list)
+    cost_source: Literal["provider_reported", "estimated_pricing", "zero_local", "unknown"] = "unknown"
 
 class JudgeVerdict(BaseModel):
     sample_id: str
@@ -68,33 +76,56 @@ class JudgeVerdict(BaseModel):
     context_recall: float
     context_precision: float | None = None
     refusal_accuracy: float | None = None
+    answer_correctness: float | None = None
+    citation_entailment: float | None = None
     composite_score: float
     decision: Literal["PASS", "FAIL"]
+    model_decision: Literal["PASS", "FAIL"] | None = None
+    overall_pass_prob: float | None = None
     confidence: float = 1.0
+    model_confidence: float | None = None
+    policy_override_applied: bool = False
     escalated: bool = False
     stage1_judge: str | None = None
     stage2_judge: str | None = None
+    stage1_confidence: float | None = None
+    stage1_cost_usd: float | None = None
+    stage2_cost_usd: float | None = None
+    escalation_reason: str | None = None
     latency_ms: float
     input_tokens: int = 0
     output_tokens: int = 0
     estimated_cost_usd: float = 0.0
+    provider_reported_cost_usd: float | None = None
+    cost_source: Literal["provider_reported", "estimated_pricing", "zero_local", "unknown"] = "unknown"
+    model_id_returned: str | None = None
     rationale: str | None = None
+    decision_details: dict[str, Any] = Field(default_factory=dict)
 ```
 
 - **Composite & Decision (`build_verdict()`):** `composite_score = (faithfulness + answer_relevancy + context_recall) / 3`; `decision = PASS` when `composite_score >= pass_threshold` (default `0.70`).
-- **`unanswerable_refusal` Handling:** Correct refusal on a trap scores `1.0` across dimensions; fabricating an answer on a trap scores `0.0`.
+- **`unanswerable_refusal` Handling:** Correct refusal on a trap scores `1.0` across dimensions with `policy_override_applied=True` and `model_confidence=None` (never inventing a synthetic calibrated model confidence); fabricating an answer on a trap forces `FAIL` (`0.0`).
 
 ---
 
-## 3. Provider-Agnostic Judge Implementations (`R4`)
+## 3. Provider-Agnostic Judge Implementations (`R4` & `v3.2.2` Extension)
 
 | Judge Class | Stage | Backends | Notes |
 | :--- | :--- | :--- | :--- |
-| **`LLMAsAJudge`** (`LLM-as-a-Judge`) | System 2 | `openai_compatible`, `anthropic`, `gemini`, `ollama` | Structured JSON output. Defaults: DeepSeek `deepseek-flash` (resolves to `DeepSeek-V4.1-Flash-1214`), `claude-3-5-haiku-latest`, `gemini-2.5-flash`, and local Ollama `Qwen3.8-4B-Distill`. |
-| **`DecisionModelAsJudge`** (`DecisionModel-as-a-Judge`) | System 1 | `openrouter_decisions`, `gemini_decisions`, `local_nli` | OpenRouter native Decisions API (`POST https://openrouter.ai/api/v1/decisions` with `typesafe/jev-1.16`), Google Gemini `v1beta` (`gemini-decision-2`), or air-gapped local ONNX NLI (`local_nli`). |
-| **`LocalNLIVerifier`** | System 1 (Air-Gapped) | ONNX `Xenova/mDeBERTa-v3-base-xnli-multilingual-nli-2mil7` (or `lexical` smoke backend) | `$0` API cost, zero token generation, deterministic (`StdDev 0.000`). Re-exported in `jev_judge.py` for backward compatibility. |
-| **`ConfidenceCascadeEvaluator`** | Cascade | Any System 1 + Any System 2 | Accepts System 1 when `confidence >= cascade_threshold` (default `0.85`); escalates only uncertain items to System 2 (`arXiv:2609.26550`). |
-| **`DeepSeekLLMJudge` / `TypeSafeJEVEvaluator`** | Legacy `v3.1` | DeepSeek / Ollama / OpenRouter | Kept for reproducing historical `v3.1` reports (`v3.2` prefers `LLMAsAJudge` and `DecisionModelAsJudge`). |
+| **`LLMAsAJudge`** (`LLM-as-a-Judge`) | System 2 | `openai_compatible`, `anthropic`, `gemini`, `ollama` | Structured JSON output with zero silent context truncation. Defaults: DeepSeek `deepseek-flash` (`DeepSeek-V4.1-Flash-1214`), `claude-3-5-haiku-latest`, `gemini-2.5-flash`, and local Ollama `Qwen3.8-4B-Distill`. |
+| **`DecisionModelAsJudge`** (`DecisionModel-as-a-Judge`) | System 1 | `openrouter_decisions`, `gemini_decisions`, `local_nli`, `google_gemini_direct` (legacy opt-in) | Uses native OpenRouter Decisions API v1 (`POST https://openrouter.ai/api/v1/decisions`, `OPENROUTER_API_KEY`) for both `typesafe/jev-1.16` (`$0.021/1M` promo, `$0.042/1M` regular) and `google/gemini-decision-2` (`$0.10/1M` in, `$0.00` out). Two isolated calls per sample separate evidence-only faithfulness from reference-grounded recall/precision/correctness. Fails closed on `type: "refusal"` or malformed envelopes. |
+| **`LocalNLIVerifier`** | System 1 (Air-Gapped) | ONNX `Xenova/mDeBERTa-v3-base-xnli-multilingual-nli-2mil7` (or `lexical` smoke backend) | `$0` API cost (`cost_source="zero_local"`), zero token generation, lazy `numpy`/`onnxruntime` import so cloud-only installs stay slim, deterministic (`StdDev 0.000`). |
+| **`ConfidenceCascadeEvaluator`** | Cascade | Any System 1 + Any System 2 | Gates strictly on calibrated `model_confidence` (never policy-inflated scores); tracks `stage1_confidence`, `stage1_cost_usd`, `stage2_cost_usd`, and `escalation_reason`; propagates Stage-1 errors without billing Stage-2. |
+| **`DeepSeekLLMJudge` / `TypeSafeJEVEvaluator`** | Legacy `v3.1` | DeepSeek / Ollama / OpenRouter `/chat/completions` | Kept strictly for reproducing historical `v3.1` reports (`v3.2.2` uses `LLMAsAJudge` and `DecisionModelAsJudge`). |
+
+### 3.0 OpenRouter Decisions API v1 Contract (Verified `2026-12-21`)
+
+- **Endpoint:** `POST https://openrouter.ai/api/v1/decisions` with `Authorization: Bearer $OPENROUTER_API_KEY`
+- **Request:** `{"model": "google/gemini-decision-2" | "typesafe/jev-1.16", "state": {...}, "questions": {"<key>": {"type": "noul" | "choice" | "score", "instructions": "...", "criteria": ...}}}`
+- **Response:** `{"id", "model", "provider", "answers": {"<key>": {...}}, "usage": {"input_tokens", "output_tokens", "cost"}}` (reads `input_tokens`/`output_tokens`, NOT `prompt_tokens`/`completion_tokens`).
+- **Two-Call Isolation:**
+  - Call 1 (`evidence_only`): passes `question`, `answer`, `retrieved_contexts`, `citations`, `refusal_triggered` (NO ground truth) to grade `faithfulness`, `answer_relevancy`, `citation_entailment`, and `overall_verdict`.
+  - Call 2 (`reference_grounded`): adds `ground_truth_answer` and `ground_truth_contexts` to grade `context_recall`, `context_precision`, and `answer_correctness`.
 
 ### 3.1 Why Direct Structured-JSON Scoring Came Before Upstream `ragas`
 
@@ -108,15 +139,18 @@ In the 2025 `malay-qa-bot-rag` project, running upstream `ragas` across full kno
 
 ---
 
-## 4. Datasets & Honest Baseline Interpretation
+## 4. Datasets, Control Fixtures & Honest Baseline Interpretation
 
 | Dataset | Rows | Coverage |
 | :--- | :---: | :--- |
 | `datasets/golden_dataset.jsonl` | `36` | `it_infra_sops` (`15`) + `malaysian_enterprise_policy` (`21`); `18` en, `9` ms, `9` mixed; includes `6` `unanswerable_refusal` traps. |
 | `datasets/golden_dataset_v32_multiformat.jsonl` | `18` | `my_regulatory_employment`, `ai_engineering_reference`, `structured_data_visual_ocr` (`6` each) targeting `data/real_kb_manifest.json` including `tabular_numeric` and `ocr_visual`. |
 | `datasets/v322_conversation_scenarios.jsonl` | `300` | 14 categories (`198` `dev`, `102` `held_out`, `260` unique semantic groups with zero cross-split paraphrase leakage, covering all `R001` to `R051` regression cases) evaluated over HTTP via `eval_harness/v322_suite.py` (zero `backend/` imports). |
+| `datasets/v322_control_fixtures.jsonl` | `12` | Balanced EN/BM/mixed positive and adversarial negative fixtures testing unrelated citations, wrong answer with correct filename, wrong page, cross-doc page mismatch, reversed inequality (`<=` vs `>=`), missing context, appropriate refusal, false refusal, contradictory evidence, and hallucinated traps. |
+| `examples/generic_dataset.jsonl` + `examples/generic_recorded_trace.jsonl` | `2` | Domain-neutral recorded-trace fixtures verifying standalone portability outside the repository. |
 
+- **Metric Integrity Note on Earlier `v3.2.2` Reports:** In the initial `v3.2.2` stubbed-LLM benchmark (`5bda048` vs `v3.2.2`), labels reported as `Recall@3` (`42.42%` -> `51.52%`) and `Citation Support` (`51.52%` -> `72.73%`) actually measured **final returned citation hits** (`citation_hit_at_k`) and **expected filename presence** (`citation_filename_match`) from SSE `citations` frames (`evidence_source="cited_sources"`). Those historical figures are preserved unchanged, while `v322_suite.py` now reports `citation_hit_at_k`, `doc_page_exact_match` (fixing cross-document page pairing), `citation_filename_match`, `citation_identifier_valid`, `citation_coverage`, and sets `retrieval_recall_at_k=None`, `rerank_recall_at_k=None`, `citation_entailment=None`, and `billed_cost_usd=None` unless raw candidate lists or provider-reported costs are supplied.
 - **Historical `v3.1` Reports (`eval/reports/benchmark_report_v31*.{md,json}`):** Generated `2026-12-09` (12 stratified samples, 3 runs, threshold `0.70`) when `deepseek-flash` resolved to `DeepSeek-V4.1-Flash-1017`. They have not been regenerated on `DeepSeek-V4.1-Flash-1214`.
-- **Kappa Caveat:** `Cohen's Kappa = 1.0000` occurred because all 12 baseline outputs passed under every judge; measuring true disagreement sensitivity requires adding intentionally failing outputs.
-- **`v3.2.2` Local Conversational & Real ONNX Benchmark (`n=68` real ONNX + `n=265` HTTP routing):** Evaluated like-for-like (`5bda048` vs `v3.2.2`, `$0.00` billed with stubbed LLM generation). Real ONNX action accuracy improved from `38.24%` to `86.76%` (`96.00%` on `n=25` held-out), false-direct rate dropped from `18.18%` (`6/33`) to `0.00%` (`0/33`), paired `"Hi, "` flips dropped from `9/12` to `0/12`, Recall@3 improved from `42.42%` to `51.52%`, citation support rose from `51.52%` to `72.73%`, read-only upload-CTA violations dropped from `29` to `0`, and warm `p50` latency dropped from `8,829 ms` to `3,591 ms`.
-- **Contract-Verified `v3.2.2` Suite:** `DecisionModelAsJudge`, non-DeepSeek `LLMAsAJudge` adapters, and the 300-scenario dataset validator + HTTP metrics engine are verified via `30/30` unit/HTTP-contract tests (`eval/tests/`); live paid runs require user API keys.
+- **Kappa Caveat:** `Cohen's Kappa = 1.0000` occurred because all 12 baseline outputs passed under every judge; measuring true disagreement sensitivity requires running decision models over the new adversarial `v322_control_fixtures.jsonl`.
+- **Offline Lexical Control Baseline (`12` Fixtures):** `LocalNLIVerifier(lexical-deterministic)` matched `11/12` expected PASS/FAIL outcomes; `ctrl_pos_en` (`RPO <= 5`, `RTO <= 15`) and `ctrl_neg_reversed_ineq` (`RPO >= 5`, `RTO >= 15`) scored identically (`0.676`), demonstrating empirically why semantic/decision models are needed to detect reversed inequalities and subtle numeric contradictions.
+- **Standalone & Contract Verification (`42/42` Tests):** `DecisionModelAsJudge` (native OpenRouter Decisions API v1, 2-call isolation, refusal fail-closed, no synthetic fallbacks), `ConfidenceCascadeEvaluator` (strict `--decision-backend` selection, calibrated confidence gating), metric attribution, standalone copy execution (`eval/` only, zero `backend/`), and the 300-scenario validator are verified offline via `42/42` tests (`eval/tests/`). Live paid OpenRouter benchmarks remain pending explicit owner API budget approval.
