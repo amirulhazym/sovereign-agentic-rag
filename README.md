@@ -269,7 +269,7 @@ This checks the CLI and reporting path using two examples. The lexical scorer di
 
 ## Verification and open work
 
-**Version scope** · This page describes **v3.2.3** (focused reliability hotfix for `A1` Agentic Tools protocol parity and `R4` capability-intent routing on top of merged **v3.2.2** [PR #1](https://github.com/amirulhazym/sovereign-agentic-rag/pull/1), [post-merge CI run 50749391595](https://github.com/amirulhazym/sovereign-agentic-rag/actions/runs/50749391595) on `774a201`). Historical benchmark results below preserve their original evaluated revisions (`cba6ae6` for the Dec 2026 decision-judge pilot). Live production reflects v3.2.3 only after the published GHCR image is rolled out manually and verified at [`/health`](https://agentic-rag-api.go.altare.global/health).
+**Version scope** · This page describes **v3.2.3** (focused reliability hotfix for `A1` Agentic Tools protocol parity and `R4` capability-intent routing on top of merged **v3.2.2** [PR #1](https://github.com/amirulhazym/sovereign-agentic-rag/pull/1); `v3.2.3` merged in [PR #5](https://github.com/amirulhazym/sovereign-agentic-rag/pull/5) at `b573c0e` and live-verified on Altare Singapore at `sha256:c0f433c9e651`). Historical benchmark results above preserve their original evaluated revisions (`cba6ae6` for the Dec 2026 decision-judge pilot). Check the live demo backend version independently at [`/health`](https://agentic-rag-api.go.altare.global/health).
 
 The **v3.2.3** branch verifies **277 automated tests** across the backend (190, including 48 new `A1` + `R4` regressions), evaluation suite (53, including L1-L6 regressions), and frontend (34). The separate 300-scenario dataset spans 14 categories. These counts describe different checks.
 
@@ -289,10 +289,10 @@ The **v3.2.3** branch verifies **277 automated tests** across the backend (190, 
 
 | Check | Evidence | What it establishes |
 | --- | --- | --- |
-| Application tests | [CI on 33dcd1b](https://github.com/amirulhazym/sovereign-agentic-rag/actions/runs/50756623817) | Backend, evaluation and frontend checks on the same revision |
-| Backend image | [Container smoke run](https://github.com/amirulhazym/sovereign-agentic-rag/actions/runs/50756626979) | The image starts with disposable storage and enforces the tested access rules |
-| Public service | [Chat](https://sovereign-agentic-rag.vercel.app/chat) · [API version](https://agentic-rag-api.go.altare.global/health) · [Readiness](https://agentic-rag-api.go.altare.global/ready) | Check the running service independently of the build |
-| Judge costs | [Pilot methodology and results](docs/Benchmark-Notes.md) | Separates reported usage from estimated pricing |
+| Application tests | [CI on b573c0e](https://github.com/amirulhazym/sovereign-agentic-rag/actions/runs/50797362677) | Backend (190), evaluation (53) and frontend (34) checks on the v3.2.3 merge commit |
+| Backend image | [Container smoke run](https://github.com/amirulhazym/sovereign-agentic-rag/actions/runs/50797374954) | linux/amd64 image (`sha256:c0f433c9e651`) starts on disposable `/data`, serves `3.2.3`, and enforces Studio `401` and read-only KB `403` |
+| Public service | [Chat](https://sovereign-agentic-rag.vercel.app/chat) · [API version](https://agentic-rag-api.go.altare.global/health) · [Readiness](https://agentic-rag-api.go.altare.global/ready) | Live v3.2.3 acceptance verified R4 zero-quota routing and multi-step DeepSeek Agentic Tools ([trace](docs/screenshots/chat-agentic-tools-v323.png) · [citations](docs/screenshots/chat-agentic-tools-v323-citations.png)) |
+| Judge costs | [Pilot methodology and results](docs/Benchmark-Notes.md) | Separates reported usage from estimated pricing (historical revision `cba6ae6`) |
 
 ## Explore the repository
 
