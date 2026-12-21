@@ -1,0 +1,180 @@
+name: Build & Publish Altare Backend Image (GHCR)
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Optional immutable tag prefix (default: v3.2.2)"
+        required: false
+        default: "v3.2.2"
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  build-smoke-publish:
+    name: Build, Smoke Test & Push linux/amd64 Image
+    runs-on: ubuntu-latest
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
+    steps:
+      - name: Checkout exact commit
+        uses: actions/checkout@v6
+
+      - name: Compute immutable SHA tags
+        id: meta
+        run: |
+          SHORT_SHA="$(git rev-parse --short=7 HEAD)"
+          FULL_SHA="$(git rev-parse HEAD)"
+          PREFIX="${{ inputs.release_tag || 'v3.2.2' }}"
+          IMAGE="ghcr.io/${{ github.repository_owner }}/sovereign-agentic-rag-backend"
+          # Lowercase owner for OCI compliance
+          IMAGE="$(echo "$IMAGE" | tr '[:upper:]' '[:lower:]')"
+          echo "image=$IMAGE" >> "$GITHUB_OUTPUT"
+          echo "short_sha=$SHORT_SHA" >> "$GITHUB_OUTPUT"
+          echo "full_sha=$FULL_SHA" >> "$GITHUB_OUTPUT"
+          echo "tag_sha=$IMAGE:$SHORT_SHA" >> "$GITHUB_OUTPUT"
+          echo "tag_ver=$IMAGE:${PREFIX}-${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+          echo "tag_full=$IMAGE:$FULL_SHA" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build linux/amd64 image locally for CI smoke test
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile.altare
+          platforms: linux/amd64
+          load: true
+          push: false
+          tags: |
+            ${{ steps.meta.outputs.tag_sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Verify image contents, user, architecture & run disposable smoke test
+        run: |
+          IMAGE_LOCAL="${{ steps.meta.outputs.tag_sha }}"
+          ARCH="$(docker image inspect "$IMAGE_LOCAL" --format '{{.Os}}/{{.Architecture}}')"
+          echo "Image architecture: $ARCH"
+          test "$ARCH" = "linux/amd64"
+
+          USER_CFG="$(docker image inspect "$IMAGE_LOCAL" --format '{{.Config.User}}')"
+          echo "Image user: $USER_CFG"
+          test "$USER_CFG" = "appuser"
+
+          # Verify no .env, .db, or eval/ leaked into /app
+          docker run --rm --entrypoint sh "$IMAGE_LOCAL" -c '
+            set -eu
+            if [ -e /app/.env ] || [ -e /app/eval ] || find /app -maxdepth 3 -name "*.db" | grep -q .; then
+              echo "ERROR: unexpected secret/db/eval artifact in image!" >&2
+              exit 1
+            fi
+            test -x /app/docker-entrypoint-altare.sh
+            echo "LAYER_HYGIENE=OK"
+          '
+
+          # Smoke-test server startup against disposable writable /data (zero production secrets)
+          TMPDATA="$(mktemp -d)"
+          chmod 0777 "$TMPDATA"
+          docker run -d --name altare-smoke \
+            -p 127.0.0.1:18000:8000 \
+            -v "$TMPDATA:/data" \
+            -e PORT=8000 \
+            -e PUBLIC_DEMO_MODE=true \
+            -e PUBLIC_DEMO_READONLY_KB=true \
+            -e SERVER_LOCAL_LLM_ENABLED=false \
+            -e DEFAULT_INFERENCE_MODE=CLOUD_API \
+            -e STUDIO_DEV_PIN=ci-smoke-pin-99 \
+            -e STUDIO_SESSION_SECRET=ci-smoke-secret-0123456789abcdef0123456789abcdef \
+            -e DEEPSEEK_API_KEY="" \
+            "$IMAGE_LOCAL"
+
+          READY=0
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:18000/health >/tmp/health.json 2>/dev/null; then
+              READY=1
+              break
+            fi
+            sleep 2
+          done
+
+          if [ "$READY" != "1" ]; then
+            docker logs altare-smoke || true
+            docker rm -f altare-smoke || true
+            rm -rf "$TMPDATA"
+            exit 1
+          fi
+
+          echo "HEALTH=$(cat /tmp/health.json)"
+          python3 -c '
+          import json
+          h = json.load(open("/tmp/health.json"))
+          assert h["version"] == "3.2.2", h
+          print("HEALTH_VERSION=3.2.2 OK")
+          '
+
+          CAP_CODE="$(curl -sS -o /tmp/caps.json -w '%{http_code}' http://127.0.0.1:18000/api/v1/capabilities)"
+          echo "CAPABILITIES_HTTP=$CAP_CODE BODY=$(cat /tmp/caps.json)"
+          test "$CAP_CODE" = "200"
+          python3 -c '
+          import json
+          c = json.load(open("/tmp/caps.json"))
+          assert c["app_version"] == "3.2.2", c
+          assert c["public_demo_readonly_kb"] is True, c
+          assert c["server_local_configured"] is False, c
+          print("CAPABILITIES_OPTION_B=OK")
+          '
+
+          STUDIO_CODE="$(curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:18000/api/v1/studio/health)"
+          echo "ANON_STUDIO_HTTP=$STUDIO_CODE"
+          test "$STUDIO_CODE" = "401"
+
+          SEED_CODE="$(curl -sS -X POST -o /dev/null -w '%{http_code}' http://127.0.0.1:18000/api/v1/collections/seed)"
+          echo "ANON_SEED_HTTP=$SEED_CODE"
+          test "$SEED_CODE" = "403"
+
+          docker rm -f altare-smoke
+          rm -rf "$TMPDATA"
+          echo "CONTAINER_SMOKE=PASS"
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Push immutable SHA tags to GHCR (preserves existing :5bda048 rollback tag)
+        id: push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile.altare
+          platforms: linux/amd64
+          push: true
+          tags: |
+            ${{ steps.meta.outputs.tag_sha }}
+            ${{ steps.meta.outputs.tag_ver }}
+            ${{ steps.meta.outputs.tag_full }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ steps.meta.outputs.full_sha }}
+            org.opencontainers.image.version=${{ inputs.release_tag || 'v3.2.2' }}
+          cache-from: type=gha
+
+      - name: Record image digest receipt
+        run: |
+          {
+            echo "### Published Altare Backend Image"
+            echo "- **Source SHA:** \`${{ steps.meta.outputs.full_sha }}\`"
+            echo "- **Digest:** \`${{ steps.push.outputs.digest }}\`"
+            echo "- **Pinned Reference:** \`${{ steps.meta.outputs.image }}@${{ steps.push.outputs.digest }}\`"
+            echo "- **Immutable Tags:**"
+            echo "  - \`${{ steps.meta.outputs.tag_sha }}\`"
+            echo "  - \`${{ steps.meta.outputs.tag_ver }}\`"
+            echo "  - \`${{ steps.meta.outputs.tag_full }}\`"
+            echo "- **Rollback Tag Preserved:** \`${{ steps.meta.outputs.image }}:5bda048\`"
+          } >> "$GITHUB_STEP_SUMMARY"
