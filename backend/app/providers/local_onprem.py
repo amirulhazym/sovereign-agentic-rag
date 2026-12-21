@@ -112,16 +112,17 @@ class StreamingThinkFilter:
 
 def _normalize_messages_for_qwen_template(
     messages: list[ChatMessage],
-) -> list[dict[str, str]]:
+) -> list[dict[str, object]]:
     """Merge system prompts into index 0 for Qwen3.8 Jinja template compatibility."""
     system_parts: list[str] = []
-    non_system: list[dict[str, str]] = []
+    non_system: list[dict[str, object]] = []
     for msg in messages:
         if msg.role == "system":
             system_parts.append(msg.content)
         else:
-            non_system.append(msg.model_dump())
-    normalized: list[dict[str, str]] = []
+            entry = msg.model_dump(exclude_none=True, exclude={"reasoning_content"})
+            non_system.append(entry)
+    normalized: list[dict[str, object]] = []
     if system_parts:
         normalized.append({"role": "system", "content": "\n\n".join(system_parts)})
     normalized.extend(non_system)

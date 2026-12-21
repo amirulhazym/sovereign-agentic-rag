@@ -163,6 +163,19 @@ class LLMProviderConfig(BaseModel):
     extra_headers: dict[str, str] = Field(default_factory=dict)
 
 
+class ToolCallChunk(BaseModel):
+    """Uniform tool invocation descriptor yielded across OpenAI, Anthropic, and Gemini."""
+
+    model_config = ConfigDict(frozen=True)
+
+    id: str = ""
+    name: str = ""
+    arguments_json: str = ""
+    index: int = 0
+    choice_index: int = 0
+    type: str = "function"
+
+
 class ChatMessage(BaseModel):
     """Single prompt message ordered static-to-dynamic for prefix caching."""
 
@@ -172,16 +185,200 @@ class ChatMessage(BaseModel):
     content: str
     tool_call_id: str | None = None
     name: str | None = None
+    tool_calls: list[ToolCallChunk] | None = None
+    # Transient provider continuation metadata (never persisted or emitted to UI/logs).
+    reasoning_content: str | None = Field(default=None, repr=False)
 
 
-class ToolCallChunk(BaseModel):
-    """Uniform tool invocation descriptor yielded across OpenAI, Anthropic, and Gemini."""
+class ToolCallStreamAccumulator:
+    """Reconstructs fragmented OpenAI-compatible delta.tool_calls once per stream."""
 
-    model_config = ConfigDict(frozen=True)
+    def __init__(self) -> None:
+        self._slots: dict[tuple[int, int], dict[str, str]] = {}
 
-    id: str = ""
-    name: str = ""
-    arguments_json: str = ""
+    @property
+    def has_calls(self) -> bool:
+        return bool(self._slots)
+
+    def add_delta(self, choice_index: int, raw_tool_calls: list[Any]) -> None:
+        from app.core.exceptions import ProviderError
+
+        for item in raw_tool_calls:
+            if not isinstance(item, dict):
+                raise ProviderError(
+                    code="INVALID_TOOL_CALL_STREAM",
+                    message="Provider emitted a malformed tool_call delta object.",
+                    provider_type="openai_compatible",
+                    status_code=502,
+                )
+            raw_idx = item.get("index", 0)
+            tc_index = int(raw_idx) if isinstance(raw_idx, int) else 0
+            key = (choice_index, tc_index)
+            slot = self._slots.setdefault(
+                key,
+                {"id": "", "type": "", "name": "", "arguments": ""},
+            )
+
+            incoming_id = item.get("id")
+            if incoming_id is not None:
+                id_str = str(incoming_id).strip()
+                if id_str:
+                    if slot["id"] and slot["id"] != id_str:
+                        raise ProviderError(
+                            code="INVALID_TOOL_CALL_STREAM",
+                            message=(
+                                "Provider emitted conflicting tool_call IDs "
+                                "for the same stream index."
+                            ),
+                            provider_type="openai_compatible",
+                            status_code=502,
+                        )
+                    slot["id"] = id_str
+
+            incoming_type = item.get("type")
+            if incoming_type is not None:
+                type_str = str(incoming_type).strip()
+                if type_str:
+                    if type_str != "function":
+                        raise ProviderError(
+                            code="INVALID_TOOL_CALL_STREAM",
+                            message=f"Unsupported tool_call type '{type_str}'.",
+                            provider_type="openai_compatible",
+                            status_code=502,
+                        )
+                    slot["type"] = type_str
+
+            fn = item.get("function")
+            if isinstance(fn, dict):
+                incoming_name = fn.get("name")
+                if incoming_name is not None:
+                    name_str = str(incoming_name).strip()
+                    if name_str:
+                        if slot["name"] and slot["name"] != name_str:
+                            raise ProviderError(
+                                code="INVALID_TOOL_CALL_STREAM",
+                                message=(
+                                    "Provider emitted conflicting function names "
+                                    "for the same tool_call index."
+                                ),
+                                provider_type="openai_compatible",
+                                status_code=502,
+                            )
+                        slot["name"] = name_str
+                incoming_args = fn.get("arguments")
+                if incoming_args is not None:
+                    slot["arguments"] += str(incoming_args)
+
+    def finalize(self) -> list[ToolCallChunk]:
+        from app.core.exceptions import ProviderError
+
+        completed: list[ToolCallChunk] = []
+        seen_ids: set[str] = set()
+        for (choice_index, tc_index), slot in sorted(self._slots.items()):
+            call_id = slot["id"].strip()
+            name = slot["name"].strip()
+            if not call_id or not name:
+                raise ProviderError(
+                    code="INVALID_TOOL_CALL_STREAM",
+                    message=(
+                        "Provider stream ended with an incomplete tool call "
+                        "(missing id or function name)."
+                    ),
+                    provider_type="openai_compatible",
+                    status_code=502,
+                )
+            if call_id in seen_ids:
+                raise ProviderError(
+                    code="INVALID_TOOL_CALL_STREAM",
+                    message=(
+                        "Provider stream emitted duplicate tool_call IDs "
+                        "across distinct tool indexes."
+                    ),
+                    provider_type="openai_compatible",
+                    status_code=502,
+                )
+            seen_ids.add(call_id)
+            args_raw = slot["arguments"]
+            completed.append(
+                ToolCallChunk(
+                    id=call_id,
+                    name=name,
+                    arguments_json=args_raw if args_raw.strip() else "{}",
+                    index=tc_index,
+                    choice_index=choice_index,
+                    type=slot["type"] or "function",
+                )
+            )
+        return completed
+
+
+def validate_tool_message_sequence(messages: list[ChatMessage]) -> None:
+    """Verify assistant tool_calls and role=tool responses are strictly paired before send."""
+    from app.core.exceptions import ProviderError
+
+    pending_ids: list[str] = []
+    seen_ids: set[str] = set()
+    for msg in messages:
+        if msg.role == "tool":
+            tcid = (msg.tool_call_id or "").strip()
+            if not tcid or tcid not in pending_ids:
+                raise ProviderError(
+                    code="INVALID_TOOL_PROTOCOL",
+                    message="Tool response message has no matching pending assistant tool_call.",
+                    provider_type="openai_compatible",
+                    status_code=400,
+                )
+            if tcid in seen_ids:
+                raise ProviderError(
+                    code="INVALID_TOOL_PROTOCOL",
+                    message="Duplicate tool response message for the same tool_call_id.",
+                    provider_type="openai_compatible",
+                    status_code=400,
+                )
+            seen_ids.add(tcid)
+            continue
+
+        if pending_ids:
+            if seen_ids != set(pending_ids):
+                raise ProviderError(
+                    code="INVALID_TOOL_PROTOCOL",
+                    message="Assistant tool_calls turn is missing one or more tool responses.",
+                    provider_type="openai_compatible",
+                    status_code=400,
+                )
+            pending_ids = []
+            seen_ids = set()
+
+        if msg.role == "assistant" and msg.tool_calls:
+            turn_ids: list[str] = []
+            for tc in msg.tool_calls:
+                cid = tc.id.strip()
+                cname = tc.name.strip()
+                if not cid or not cname:
+                    raise ProviderError(
+                        code="INVALID_TOOL_PROTOCOL",
+                        message="Assistant tool_call is missing id or function name.",
+                        provider_type="openai_compatible",
+                        status_code=400,
+                    )
+                if cid in turn_ids:
+                    raise ProviderError(
+                        code="INVALID_TOOL_PROTOCOL",
+                        message="Assistant message contains duplicate tool_call IDs.",
+                        provider_type="openai_compatible",
+                        status_code=400,
+                    )
+                turn_ids.append(cid)
+            pending_ids = turn_ids
+            seen_ids = set()
+
+    if pending_ids and seen_ids != set(pending_ids):
+        raise ProviderError(
+            code="INVALID_TOOL_PROTOCOL",
+            message="Conversation ends with unanswered assistant tool_calls.",
+            provider_type="openai_compatible",
+            status_code=400,
+        )
 
 
 class StreamChunk(BaseModel):
@@ -191,6 +388,8 @@ class StreamChunk(BaseModel):
 
     delta: str = ""
     tool_calls: list[ToolCallChunk] = Field(default_factory=list)
+    # Transient provider continuation metadata (never exposed to SSE, UI, or SQLite).
+    reasoning_content: str = Field(default="", repr=False)
     is_final: bool = False
     cache_hit_tokens: int = 0
     prompt_tokens: int = 0
