@@ -1,7 +1,7 @@
 """Pydantic v2 contracts and JSONL loader for the decoupled evaluation pipeline."""
 
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -50,10 +50,24 @@ class RAGOutput(BaseModel):
     refusal_triggered: bool
     target_latency_ms: float = Field(ge=0.0)
     cache_hit_tokens: int = Field(default=0, ge=0)
+    evidence_source: Literal[
+        "cited_sources",
+        "retrieval_candidates",
+        "reranked_candidates",
+        "ground_truth_fixture",
+        "mixed",
+        "unknown",
+    ] = "unknown"
+    retrieval_candidates: list[dict[str, Any]] = Field(default_factory=list)
+    reranked_candidates: list[dict[str, Any]] = Field(default_factory=list)
+    citation_records: list[dict[str, Any]] = Field(default_factory=list)
+    cost_source: Literal["provider_reported", "estimated_pricing", "zero_local", "unknown"] = (
+        "unknown"
+    )
 
 
 class JudgeVerdict(BaseModel):
-    """Standardized verdict produced by every BaseJudgeEvaluator (v3.1 3-Judge + Cascade)."""
+    """Standardized verdict produced by every BaseJudgeEvaluator (v3.1/v3.2.2 + Cascade)."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -64,17 +78,33 @@ class JudgeVerdict(BaseModel):
     context_recall: float = Field(ge=0.0, le=1.0)
     context_precision: float | None = Field(default=None, ge=0.0, le=1.0)
     refusal_accuracy: float | None = Field(default=None, ge=0.0, le=1.0)
+    answer_correctness: float | None = Field(default=None, ge=0.0, le=1.0)
+    citation_entailment: float | None = Field(default=None, ge=0.0, le=1.0)
     composite_score: float = Field(ge=0.0, le=1.0)
     decision: Literal["PASS", "FAIL"]
+    model_decision: Literal["PASS", "FAIL"] | None = None
+    overall_pass_prob: float | None = Field(default=None, ge=0.0, le=1.0)
     confidence: float = Field(default=1.0, ge=0.0, le=1.0)
+    model_confidence: float | None = Field(default=None, ge=0.0, le=1.0)
+    policy_override_applied: bool = False
     escalated: bool = False
     stage1_judge: str | None = None
     stage2_judge: str | None = None
+    stage1_confidence: float | None = Field(default=None, ge=0.0, le=1.0)
+    stage1_cost_usd: float | None = Field(default=None, ge=0.0)
+    stage2_cost_usd: float | None = Field(default=None, ge=0.0)
+    escalation_reason: str | None = None
     latency_ms: float = Field(ge=0.0)
     input_tokens: int = Field(default=0, ge=0)
     output_tokens: int = Field(default=0, ge=0)
     estimated_cost_usd: float = Field(default=0.0, ge=0.0)
+    provider_reported_cost_usd: float | None = Field(default=None, ge=0.0)
+    cost_source: Literal["provider_reported", "estimated_pricing", "zero_local", "unknown"] = (
+        "unknown"
+    )
+    model_id_returned: str | None = None
     rationale: str | None = None
+    decision_details: dict[str, Any] = Field(default_factory=dict)
 
 
 def load_golden_dataset(path: Path) -> list[EvalSample]:

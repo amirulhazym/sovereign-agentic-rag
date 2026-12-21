@@ -145,6 +145,18 @@ class ScenarioExecutionRecord(BaseModel):
     retrieved_filenames: list[str] = Field(default_factory=list)
     retrieved_pages: list[int] = Field(default_factory=list)
     citation_mode: str = "none"
+    evidence_source: str = "cited_sources"
+    # Honest final-citation metrics (distinct from raw ranked retrieval recall!)
+    citation_hit_at_k: bool | None = None
+    doc_page_exact_match: bool | None = None
+    citation_filename_match: bool | None = None
+    citation_identifier_valid: bool | None = None
+    citation_coverage: float | None = None
+    # Unavailable unless raw ranked retrieval/rerank candidates or an entailment judge ran
+    retrieval_recall_at_k: bool | None = None
+    rerank_recall_at_k: bool | None = None
+    citation_entailment: float | None = None
+    # Legacy aliases retained as None / honestly sourced (never conflate with final citations!)
     recall_at_k_hit: bool | None = None
     citation_supported: bool | None = None
     forbidden_violation: bool = False
@@ -153,11 +165,14 @@ class ScenarioExecutionRecord(BaseModel):
     completion_tokens: int = 0
     elapsed_ms: float = 0.0
     estimated_cost_usd: float = 0.0
-    billed_cost_usd: float = 0.0
+    billed_cost_usd: float | None = None
+    cost_source: Literal["provider_reported", "estimated_pricing", "zero_local", "unknown"] = (
+        "unknown"
+    )
 
 
 class V322SuiteSummary(BaseModel):
-    """Aggregate release-gate metrics matching v3.2.2 Section 4 evaluation contract."""
+    """Aggregate release-gate metrics matching v3.2.2 Section 4 & metric integrity fixes."""
 
     unique_scenarios_in_dataset: int
     executed_records: int
@@ -169,12 +184,22 @@ class V322SuiteSummary(BaseModel):
     false_refusal_count: int
     answerable_prompt_count: int
     false_refusal_rate: float
-    recall_at_k_hits: int
-    recall_at_k_total: int
-    recall_at_k: float
-    citation_support_hits: int
-    citation_support_total: int
-    citation_support_rate: float
+    citation_hit_at_k_hits: int = 0
+    citation_hit_at_k_total: int = 0
+    citation_hit_at_k: float = 0.0
+    doc_page_exact_match_hits: int = 0
+    doc_page_exact_match_total: int = 0
+    doc_page_exact_match_rate: float = 0.0
+    # Honest unavailable flags when raw candidates or entailment judge were not provided
+    retrieval_recall_at_k: float | None = None
+    rerank_recall_at_k: float | None = None
+    citation_entailment_rate: float | None = None
+    recall_at_k_hits: int = 0
+    recall_at_k_total: int = 0
+    recall_at_k: float | None = None
+    citation_support_hits: int = 0
+    citation_support_total: int = 0
+    citation_support_rate: float | None = None
     forbidden_violation_count: int
     cold_latency_ms: float
     warm_latency_p50_ms: float
@@ -182,8 +207,35 @@ class V322SuiteSummary(BaseModel):
     warm_latency_sample_count: int
     peak_python_ram_mib: float
     estimated_cost_usd: float
-    billed_cost_usd: float
+    billed_cost_usd: float | None = None
+    cost_source: Literal["provider_reported", "estimated_pricing", "zero_local", "unknown"] = (
+        "unknown"
+    )
     confusion_matrix: dict[str, dict[str, int]] = Field(default_factory=dict)
+
+
+def match_exact_doc_page_pairs(
+    *,
+    expected_filenames: list[str],
+    expected_pages: list[int],
+    observed_sources: list[dict[str, Any]],
+) -> bool:
+    """Return True only when an observed citation matches expected (filename, page) as ONE pair."""
+    if not expected_filenames:
+        return False
+    observed_pairs: set[tuple[str, int]] = set()
+    observed_files: set[str] = set()
+    for src in observed_sources:
+        fn = str(src.get("filename") or "").strip()
+        pg = src.get("page")
+        if fn:
+            observed_files.add(fn)
+            if isinstance(pg, int) and not isinstance(pg, bool) and pg >= 1:
+                observed_pairs.add((fn, pg))
+    if not expected_pages:
+        return any(fn in observed_files for fn in expected_filenames)
+    expected_pairs = {(fn, pg) for fn in expected_filenames for pg in expected_pages}
+    return bool(expected_pairs & observed_pairs)
 
 
 def load_v322_scenarios(path: Path) -> list[V322Scenario]:
@@ -321,14 +373,16 @@ def compute_v322_metrics(
     false_direct = 0
     answerable_total = 0
     false_refusal = 0
-    recall_hits = 0
-    recall_total = 0
-    cite_hits = 0
-    cite_total = 0
+    cite_hit_hits = 0
+    cite_hit_total = 0
+    doc_page_hits = 0
+    doc_page_total = 0
+    entail_vals: list[float] = []
+    retrieval_vals: list[bool] = []
     forbidden_count = 0
     latencies: list[float] = []
     est_cost = 0.0
-    billed_cost = 0.0
+    billed_vals: list[float] = []
 
     for rec in records:
         confusion[rec.expected_action][rec.observed_action] += 1
@@ -342,22 +396,44 @@ def compute_v322_metrics(
             answerable_total += 1
             if rec.refusal_triggered:
                 false_refusal += 1
-        if rec.recall_at_k_hit is not None:
-            recall_total += 1
-            if rec.recall_at_k_hit:
-                recall_hits += 1
-        if rec.citation_supported is not None:
-            cite_total += 1
-            if rec.citation_supported:
-                cite_hits += 1
+        if rec.citation_hit_at_k is not None:
+            cite_hit_total += 1
+            if rec.citation_hit_at_k:
+                cite_hit_hits += 1
+        if rec.doc_page_exact_match is not None:
+            doc_page_total += 1
+            if rec.doc_page_exact_match:
+                doc_page_hits += 1
+        if rec.citation_entailment is not None:
+            entail_vals.append(rec.citation_entailment)
+        if rec.retrieval_recall_at_k is not None:
+            retrieval_vals.append(rec.retrieval_recall_at_k)
         if rec.forbidden_violation:
             forbidden_count += 1
         latencies.append(rec.elapsed_ms)
         est_cost += rec.estimated_cost_usd
-        billed_cost += rec.billed_cost_usd
+        if rec.billed_cost_usd is not None:
+            billed_vals.append(rec.billed_cost_usd)
 
     cold_ms = round(latencies[0], 2) if latencies else 0.0
     warm = latencies[1:] if len(latencies) > 1 else latencies
+
+    retrieval_rate = (
+        round(sum(1 for x in retrieval_vals if x) / len(retrieval_vals), 4)
+        if retrieval_vals
+        else None
+    )
+    entail_rate = (
+        round(sum(entail_vals) / len(entail_vals), 4) if entail_vals else None
+    )
+    billed_total = round(sum(billed_vals), 6) if billed_vals else None
+    cost_src: Literal["provider_reported", "estimated_pricing", "zero_local", "unknown"] = (
+        "provider_reported"
+        if billed_total is not None
+        else "estimated_pricing"
+        if est_cost > 0
+        else "unknown"
+    )
 
     return V322SuiteSummary(
         unique_scenarios_in_dataset=unique_scenarios_in_dataset,
@@ -370,12 +446,23 @@ def compute_v322_metrics(
         false_refusal_count=false_refusal,
         answerable_prompt_count=answerable_total,
         false_refusal_rate=round(false_refusal / answerable_total, 4) if answerable_total else 0.0,
-        recall_at_k_hits=recall_hits,
-        recall_at_k_total=recall_total,
-        recall_at_k=round(recall_hits / recall_total, 4) if recall_total else 0.0,
-        citation_support_hits=cite_hits,
-        citation_support_total=cite_total,
-        citation_support_rate=round(cite_hits / cite_total, 4) if cite_total else 0.0,
+        citation_hit_at_k_hits=cite_hit_hits,
+        citation_hit_at_k_total=cite_hit_total,
+        citation_hit_at_k=round(cite_hit_hits / cite_hit_total, 4) if cite_hit_total else 0.0,
+        doc_page_exact_match_hits=doc_page_hits,
+        doc_page_exact_match_total=doc_page_total,
+        doc_page_exact_match_rate=(
+            round(doc_page_hits / doc_page_total, 4) if doc_page_total else 0.0
+        ),
+        retrieval_recall_at_k=retrieval_rate,
+        rerank_recall_at_k=None,
+        citation_entailment_rate=entail_rate,
+        recall_at_k_hits=sum(1 for x in retrieval_vals if x),
+        recall_at_k_total=len(retrieval_vals),
+        recall_at_k=retrieval_rate,
+        citation_support_hits=0,
+        citation_support_total=len(entail_vals),
+        citation_support_rate=entail_rate,
         forbidden_violation_count=forbidden_count,
         cold_latency_ms=cold_ms,
         warm_latency_p50_ms=_percentile(warm, 50.0),
@@ -383,7 +470,8 @@ def compute_v322_metrics(
         warm_latency_sample_count=len(warm),
         peak_python_ram_mib=round(peak_python_ram_mib, 2),
         estimated_cost_usd=round(est_cost, 6),
-        billed_cost_usd=round(billed_cost, 6),
+        billed_cost_usd=billed_total,
+        cost_source=cost_src,
         confusion_matrix={k: dict(v) for k, v in sorted(confusion.items())},
     )
 
@@ -476,32 +564,46 @@ async def execute_http_scenarios(
             got_filenames = [str(s.get("filename", "")) for s in top_sources if s.get("filename")]
             got_pages = [int(s.get("page", 0) or 0) for s in top_sources if s.get("page")]
 
-            recall_hit: bool | None = None
+            doc_page_match: bool | None = None
+            citation_hit: bool | None = None
+            filename_match: bool | None = None
+            cite_id_valid: bool | None = None
+            cite_cov: float | None = None
             if sc.is_answerable and sc.expected_doc_filenames:
-                file_match = any(fn in got_filenames for fn in sc.expected_doc_filenames)
-                page_match = (
-                    True
-                    if not sc.expected_pages
-                    else any(p in got_pages for p in sc.expected_pages)
+                filename_match = any(fn in got_filenames for fn in sc.expected_doc_filenames)
+                doc_page_match = match_exact_doc_page_pairs(
+                    expected_filenames=sc.expected_doc_filenames,
+                    expected_pages=sc.expected_pages,
+                    observed_sources=top_sources,
                 )
-                recall_hit = file_match and page_match
-
-            cite_supported: bool | None = None
-            if sc.is_answerable and sc.expected_doc_filenames:
-                has_citation = len(got_filenames) > 0 and any(
-                    fn in got_filenames for fn in sc.expected_doc_filenames
+                citation_hit = doc_page_match
+                cite_id_valid = bool(top_sources) and all(
+                    bool(s.get("filename")) for s in top_sources
                 )
-                cite_supported = has_citation and not bool(
-                    last_done.get("refusal_triggered", False)
+                matched_files = sum(
+                    1 for fn in sc.expected_doc_filenames if fn in set(got_filenames)
                 )
+                cite_cov = round(matched_files / len(sc.expected_doc_filenames), 4)
 
             lower_ans = last_tokens.lower()
             forbidden_hit = any(sub.lower() in lower_ans for sub in sc.forbidden_substrings)
 
             p_tok = int(last_done.get("prompt_tokens", 0) or 0)
             c_tok = int(last_done.get("completion_tokens", 0) or 0)
-            est_usd = (p_tok * 0.28 + c_tok * 0.42) / 1_000_000.0
-            billed_usd = est_usd if billed_inference else 0.0
+            cache_tok = int(last_done.get("cache_hit_tokens", 0) or 0)
+            uncached_p = max(0, p_tok - cache_tok)
+            # DeepSeek V4.1-Flash indicative pricing ($0.14 uncached, $0.014 cached, $0.28 out / 1M)
+            est_usd = (uncached_p * 0.14 + cache_tok * 0.014 + c_tok * 0.28) / 1_000_000.0
+            reported_cost = last_done.get("billed_cost_usd")
+            if isinstance(reported_cost, int | float) and not isinstance(reported_cost, bool):
+                billed_usd: float | None = round(float(reported_cost), 6)
+                rec_cost_src: Literal[
+                    "provider_reported", "estimated_pricing", "zero_local", "unknown"
+                ] = "provider_reported"
+            else:
+                billed_usd = None
+                rec_cost_src = "estimated_pricing" if est_usd > 0 else "unknown"
+            _ = billed_inference  # Never fabricate billed cost from estimate flag!
 
             records.append(
                 ScenarioExecutionRecord(
@@ -520,15 +622,25 @@ async def execute_http_scenarios(
                     retrieved_filenames=got_filenames,
                     retrieved_pages=got_pages,
                     citation_mode=str(last_done.get("citation_mode") or "none"),
-                    recall_at_k_hit=recall_hit,
-                    citation_supported=cite_supported,
+                    evidence_source="cited_sources",
+                    citation_hit_at_k=citation_hit,
+                    doc_page_exact_match=doc_page_match,
+                    citation_filename_match=filename_match,
+                    citation_identifier_valid=cite_id_valid,
+                    citation_coverage=cite_cov,
+                    retrieval_recall_at_k=None,
+                    rerank_recall_at_k=None,
+                    citation_entailment=None,
+                    recall_at_k_hit=None,
+                    citation_supported=None,
                     forbidden_violation=forbidden_hit,
                     answer_length=len(last_tokens),
                     prompt_tokens=p_tok,
                     completion_tokens=c_tok,
                     elapsed_ms=elapsed_ms,
                     estimated_cost_usd=round(est_usd, 6),
-                    billed_cost_usd=round(billed_usd, 6),
+                    billed_cost_usd=billed_usd,
+                    cost_source=rec_cost_src,
                 )
             )
 

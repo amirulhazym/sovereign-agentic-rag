@@ -80,7 +80,7 @@ async def test_execute_http_scenarios_and_metrics_with_mock_transport() -> None:
         q = body["question"].lower()
         if "tell me about you" in q:
             sse = (
-                'event: token\ndata: {"delta": "I am Agentic RAG."}\n\n'
+                'event: token\ndata: {"delta": "I am Rara, your Agentic RAG."}\n\n'
                 'event: citations\ndata: {"sources": [], "citation_mode": "none"}\n\n'
                 'event: done\ndata: {"session_id": "s1", "intent_route": "direct", '
                 '"conversation_action": "product_help", "refusal_triggered": false, '
@@ -132,9 +132,11 @@ async def test_execute_http_scenarios_and_metrics_with_mock_transport() -> None:
     assert summary.action_accuracy == 1.0
     assert summary.false_direct_rate == 0.0
     assert summary.false_refusal_rate == 0.0
-    assert summary.recall_at_k == 1.0
-    assert summary.citation_support_rate == 1.0
-    assert summary.billed_cost_usd == 0.0
+    assert summary.citation_hit_at_k == 1.0
+    assert summary.doc_page_exact_match_rate == 1.0
+    assert summary.retrieval_recall_at_k is None
+    assert summary.citation_entailment_rate is None
+    assert summary.billed_cost_usd is None
     assert summary.estimated_cost_usd > 0.0
 
 

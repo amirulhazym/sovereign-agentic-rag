@@ -70,6 +70,8 @@ class JudgeSummary(BaseModel):
     mean_context_recall: float
     mean_context_precision: float | None = None
     mean_refusal_accuracy: float | None = None
+    mean_answer_correctness: float | None = None
+    mean_citation_entailment: float | None = None
     mean_composite_score: float
     pass_rate: float
     escalation_rate: float | None = None
@@ -77,6 +79,7 @@ class JudgeSummary(BaseModel):
     p50_latency_ms: float
     p95_latency_ms: float
     total_cost_usd: float
+    cost_sources: dict[str, int] = Field(default_factory=dict)
     total_input_tokens: int
     total_output_tokens: int
     mean_score_stddev: float
@@ -154,6 +157,11 @@ def _summarize_judge(
 
     cp_vals = [v.context_precision for v in flat if v.context_precision is not None]
     ra_vals = [v.refusal_accuracy for v in flat if v.refusal_accuracy is not None]
+    ac_vals = [v.answer_correctness for v in flat if v.answer_correctness is not None]
+    ce_vals = [v.citation_entailment for v in flat if v.citation_entailment is not None]
+    cost_src_counts: dict[str, int] = {}
+    for v in flat:
+        cost_src_counts[v.cost_source] = cost_src_counts.get(v.cost_source, 0) + 1
     is_cascade = any(v.stage1_judge is not None for v in flat) or "cascade" in judge_name.lower()
     escalation_rate = (
         round(sum(1 for v in flat if v.escalated) / len(flat), 4) if is_cascade else None
@@ -168,6 +176,8 @@ def _summarize_judge(
         mean_context_recall=round(statistics.mean(v.context_recall for v in flat), 4),
         mean_context_precision=round(statistics.mean(cp_vals), 4) if cp_vals else None,
         mean_refusal_accuracy=round(statistics.mean(ra_vals), 4) if ra_vals else None,
+        mean_answer_correctness=round(statistics.mean(ac_vals), 4) if ac_vals else None,
+        mean_citation_entailment=round(statistics.mean(ce_vals), 4) if ce_vals else None,
         mean_composite_score=round(statistics.mean(v.composite_score for v in flat), 4),
         pass_rate=round(pass_count / len(flat), 4),
         escalation_rate=escalation_rate,
@@ -175,6 +185,7 @@ def _summarize_judge(
         p50_latency_ms=percentile(latencies, 50.0),
         p95_latency_ms=percentile(latencies, 95.0),
         total_cost_usd=round(sum(v.estimated_cost_usd for v in flat), 8),
+        cost_sources=cost_src_counts,
         total_input_tokens=sum(v.input_tokens for v in flat),
         total_output_tokens=sum(v.output_tokens for v in flat),
         mean_score_stddev=round(statistics.mean(sample_stddevs), 6) if sample_stddevs else 0.0,
@@ -236,7 +247,11 @@ def _compute_cascade_stats(
             s
             for s in summaries
             if s.judge_name != cascade_summary.judge_name
-            and ("deepseek" in s.judge_name.lower() or "llmjudge" in s.judge_name.lower())
+            and (
+                "deepseek" in s.judge_name.lower()
+                or "llmjudge" in s.judge_name.lower()
+                or "llmasajudge" in s.judge_name.lower()
+            )
         ),
         None,
     )
