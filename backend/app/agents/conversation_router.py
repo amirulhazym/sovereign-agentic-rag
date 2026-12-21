@@ -615,11 +615,12 @@ def build_mixed_social_intro(language: Literal["en", "ms", "mixed"]) -> str:
     """Short localized intro prepended when a prompt combines greeting/identity with a factual Q."""
     if language == "ms":
         return (
-            "Saya **Agentic RAG**, pembantu carian dokumen perusahaan dwibahasa (BM/EN) "
+            "Saya **Rara**, pembantu **Agentic RAG** dwibahasa (BM/EN) anda "
             "yang menjawab berdasarkan bukti berdaftar.\n\n"
         )
     return (
-        "I am **Agentic RAG**, a bilingual (EN/BM) grounded enterprise document assistant.\n\n"
+        "I am **Rara**, your **Agentic RAG**, a bilingual (EN/BM) grounded enterprise "
+        "document assistant.\n\n"
     )
 
 
@@ -647,13 +648,14 @@ def build_deterministic_reply(
             )
         if lang == "ms":
             return (
-                "Hai! Saya **Agentic RAG**, pembantu carian dokumen perusahaan dwibahasa (BM/EN). "
+                "Hai! Saya **Rara**, pembantu **Agentic RAG** dwibahasa (BM/EN) anda. "
                 "Tanya saya soalan tentang dasar HR, tuntutan, PDPA, atau SOP infrastruktur IT "
                 "yang tersedia dalam ruang kerja ini."
             )
         return (
-            "Hi! I am **Agentic RAG**, a bilingual (EN/BM) enterprise document assistant. "
-            "Ask me grounded questions about the indexed workspace policies, procedures, or SOPs."
+            "Hi! I am **Rara**, your **Agentic RAG**, a bilingual (EN/BM) enterprise document "
+            "assistant. Ask me grounded questions about the indexed workspace policies, "
+            "procedures, or SOPs."
         )
 
     if decision.action == "workspace_metadata":
@@ -826,8 +828,8 @@ def build_deterministic_reply(
 
     if lang == "ms":
         return (
-            "Saya **Agentic RAG**, pembantu carian dokumen perusahaan dwibahasa (Bahasa Melayu "
-            "& Inggeris). Saya boleh:\n"
+            "Saya **Rara**, pembantu **Agentic RAG** dwibahasa (Bahasa Melayu "
+            "& Inggeris) anda. Saya boleh:\n"
             "- Menjawab soalan berasaskan bukti daripada dokumen ruang kerja berserta sitasi "
             "halaman yang disahkan (**Fast RAG** dan **Agentic Tools**).\n"
             "- Mengendalikan soalan susulan berbilang pusingan serta perbandingan antara "
@@ -835,8 +837,8 @@ def build_deterministic_reply(
             f"{scope_line_ms} {mode_line_ms} {kb_line_ms}"
         )
     return (
-        "I am **Agentic RAG**, a bilingual (English & Bahasa Melayu) grounded enterprise "
-        "document assistant. I can:\n"
+        "I am **Rara**, your **Agentic RAG**, a bilingual (English & Bahasa Melayu) grounded "
+        "enterprise document assistant. I can:\n"
         "- Answer factual questions strictly from indexed workspace documents with verifiable "
         "page citations (using **Fast RAG** or **Agentic Tools**).\n"
         "- Handle multi-turn follow-ups, translations of prior grounded answers, and cross-"

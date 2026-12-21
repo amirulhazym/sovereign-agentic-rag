@@ -595,6 +595,7 @@ async def test_upload_qwen_mixed_ambiguity_scope_and_quota_scenarios(tmp_path: P
             t037 = "".join(p["delta"] for n, p in ev037 if n == "token")
             c037 = [p for n, p in ev037 if n == "citations"][-1]["sources"]
             d037 = [p for n, p in ev037 if n == "done"][0]
+            assert "Rara" in t037
             assert "Agentic RAG" in t037
             assert "1.5x" in t037
             assert len(c037) >= 1

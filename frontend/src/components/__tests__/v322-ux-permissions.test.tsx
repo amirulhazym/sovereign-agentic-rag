@@ -163,7 +163,7 @@ describe("Agentic RAG v3.2.2 UX, Permissions, Abuse-429 & Compatibility", () => 
           return sseResponse([
             {
               event: "token",
-              data: { delta: "I am Agentic RAG, a bilingual enterprise document assistant." },
+              data: { delta: "I am Rara, your Agentic RAG, a bilingual enterprise document assistant." },
             },
             { event: "citations", data: { sources: [], citation_mode: "none" } },
             {
@@ -209,7 +209,7 @@ describe("Agentic RAG v3.2.2 UX, Permissions, Abuse-429 & Compatibility", () => 
     await user.type(input, "Who are you?");
     await user.click(screen.getByRole("button", { name: "Send message" }));
     await waitFor(() => {
-      expect(screen.getByText(/I am Agentic RAG/i)).toBeInTheDocument();
+      expect(screen.getByText(/I am Rara, your Agentic RAG/i)).toBeInTheDocument();
     });
     expect(screen.queryByRole("button", { name: /Steps/i })).not.toBeInTheDocument();
     expect(screen.queryByText(/Inspect in Studio/i)).not.toBeInTheDocument();
