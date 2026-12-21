@@ -1,8 +1,7 @@
-"""Real TypeSafe JEV "System One" Decision Model Evaluator via OpenRouter (arXiv:2609.26550).
+"""LEGACY COMPATIBILITY: TypeSafe JEV evaluator using OpenRouter `/chat/completions`.
 
-Calls TypeSafe AI's lightweight calibrated decision model (`typesafe/jev-1.14`, configurable
-via `JEV_MODEL_ID` and `OPENROUTER_API_KEY`) returning calibrated probability & confidence
-scores (~$0.044 / 1k decisions) for direct grading or Stage-1 Confidence Cascade gating.
+For native OpenRouter Decisions API v1 (`POST https://openrouter.ai/api/v1/decisions` supporting
+`typesafe/jev-1.16` and `google/gemini-decision-2`), prefer `DecisionModelAsJudge`.
 """
 
 import json
@@ -87,7 +86,7 @@ class TypeSafeJEVEvaluator(BaseJudgeEvaluator):
 
     def _build_user_prompt(self, sample: EvalSample, output: RAGOutput) -> str:
         contexts = "\n".join(
-            f"[{idx}] {ctx[:600]}" for idx, ctx in enumerate(output.retrieved_contexts, start=1)
+            f"[{idx}] {ctx}" for idx, ctx in enumerate(output.retrieved_contexts, start=1)
         )
         return (
             f"query_type: {sample.query_type}\n"

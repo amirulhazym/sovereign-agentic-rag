@@ -72,7 +72,7 @@ class LLMAsAJudge(BaseJudgeEvaluator):
     @staticmethod
     def _build_user_prompt(sample: EvalSample, output: RAGOutput) -> str:
         contexts = "\n\n".join(
-            f"[Context {idx}] {ctx[:900]}"
+            f"[Context {idx}] {ctx}"
             for idx, ctx in enumerate(output.retrieved_contexts, start=1)
         )
         return (
@@ -248,5 +248,7 @@ class LLMAsAJudge(BaseJudgeEvaluator):
             input_tokens=in_tok,
             output_tokens=out_tok,
             estimated_cost_usd=cost_usd,
+            cost_source="zero_local" if self._provider_type == "ollama" else "estimated_pricing",
+            model_id_returned=self._model,
             rationale=rationale,
         )
