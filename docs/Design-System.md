@@ -1,5 +1,11 @@
 # Design System & UI Architecture: `Agentic RAG` (`v3.2.2`)
 
+## Review the conversation first
+
+Test “What can you do?” followed by “What is the Tier-1 RTO?” in the same thread. The first reply should introduce Rara without search steps. The second should make its source easy to inspect. Open the citation, return to the conversation, and check focus and scroll position.
+
+On a narrow screen, repeat with the keyboard open and the last table row visible. Verify that only the table scrolls sideways. Record device tests separately from [emulated screenshots](screenshots/chat-mobile-v322-dr-matrix.png).
+
 > **Locked Visual Identity:** Warm white canvas, soft warm-gray navigation surfaces, crisp `#f5611b` orange primary accents, local `Inter` + `Lora` typography, friendly orange mascot, and horizon illustration on empty welcome screens.
 > **Frontend Reference:** See [frontend/README.md](../frontend/README.md) for routes, environment variables, and verification commands.
 
@@ -57,3 +63,15 @@ Every interactive surface preserves these exact user-facing labels:
 - **Documented Remaining Limitations:**
   - Physical iOS Safari and Android Chrome virtual-keyboard viewport behavior has not yet been tested on handheld hardware.
   - Optional cosmetic contrast/animation enhancements (`O1` to `O4`) remain intentionally deferred to preserve the approved visual baseline.
+
+## Interaction states to check
+
+| State | Primary feedback | Recovery |
+| --- | --- | --- |
+| Direct help | A concise localized explanation | Offer a relevant example from the available workspace |
+| Evidence found | Answer, citation and readable passage | Restore focus to the citation when the drawer closes |
+| Low confidence | State which scope was checked | Clarify the question without suggesting a forbidden upload |
+| Hosted quota reached | Explain the applicable limit | Offer an allowed key only for bypassable limits |
+| Keyboard open | Keep the send control and final message reachable | Close the keyboard without losing the draft |
+
+Record pass or fail for each state separately. [Visual evidence checklist](Visual-Evidence.md)

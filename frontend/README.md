@@ -1,5 +1,9 @@
 # Frontend Workspace (`frontend/`)
 
+Open /chat to test Rara and /studio to inspect a trace. Public visitors should see only actions their workspace permits. Use the [design checks](../docs/Design-System.md) to verify a change before shipping it.
+
+For development, start the API first, run `npm ci` and `npm run dev` inside frontend/, then open [local chat](http://localhost:3000/chat). Set NEXT_PUBLIC_API_URL before building. Keep all provider secrets on the server.
+
 Agentic RAG uses Next.js 15 App Router, strict TypeScript (`strict: true`), and Tailwind CSS. Both `/chat` and `/studio` share the typed FastAPI client, SSE parser, and cross-tab `BroadcastChannel` sync layer.
 
 ---
@@ -29,7 +33,7 @@ All `NEXT_PUBLIC_*` variables are baked at Next.js build time and are public cli
 
 | Variable | Default | Purpose |
 | :--- | :--- | :--- |
-| `NEXT_PUBLIC_API_URL` | `http://localhost:8000` | Base URL of the FastAPI backend (for example, your Hugging Face Space HTTPS URL on Vercel). |
+| `NEXT_PUBLIC_API_URL` | `http://localhost:8000` | Base URL of the FastAPI backend (for example, the Altare HTTPS origin configured in Vercel). |
 | `NEXT_PUBLIC_DEFAULT_INFERENCE_MODE` | `""` (backend-driven) | Optional build-time initial mode fallback (`LOCAL_ONPREM` or `CLOUD_API`) before `GET /api/v1/providers/presets` resolves. Set to `CLOUD_API` for public hosted demos. |
 | `NEXT_PUBLIC_SIGNUP_URL` | `""` | Optional public HTTPS URL for registration or waitlist updates. When unset, the header offers a safe GitHub release-updates modal without collecting emails. |
 
@@ -56,3 +60,11 @@ All `NEXT_PUBLIC_*` variables are baked at Next.js build time and are public cli
 
 - **Automated Suite:** `34/34` Vitest + React Testing Library tests across 9 test files covering SSE framing, welcome flow, citation evidence drawer, Fast RAG vs Agentic Tools, BYOK/quota truth, 429 BYOK vs abuse-limit recovery, live capability permission hiding, legacy backend `404 /api/v1/capabilities` fallback, cross-tab BroadcastChannel sync, collection isolation (`A -> auto -> B -> explicit A`), modal accessibility, Studio health error recovery, and pre-auth Studio gating.
 - **Responsive Verification (`v3.2.2`):** Verified in Playwright Chromium mobile/desktop emulation across all 14 viewports (`320x640`, `360x800`, `375x812`, `390x844`, `412x915`, `430x932`, `844x390` landscape, `768x1024`, `820x1180`, `1024x768`, `1280x720`, `1366x768`, `1440x900`, `1920x1080`) plus `200%` text scaling (`0px` page horizontal overflow, zero clipped controls, confined DR table horizontal scroll at `390x520` keyboard viewport). Physical iOS Safari and Android Chrome virtual-keyboard verification remains a post-deployment manual check.
+
+## Debug a release preview
+
+1. Confirm the client was built with the intended API origin. Check the API version before reporting a frontend regression.
+2. In a clean browser profile, ask for help, then ask about Tier-1 recovery. A response to the second question should expose evidence when available.
+3. Close the drawer, ask a follow-up and reload. Check history and source restoration. Use a separate, isolated browser profile to test visitor separation.
+4. Check an old backend without the capabilities endpoint. The client should tolerate missing fields and avoid promising unavailable actions.
+5. Follow the [capture checklist](../docs/Visual-Evidence.md) before sharing a screenshot.

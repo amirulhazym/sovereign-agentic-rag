@@ -1,5 +1,18 @@
 # Domain & Architecture Glossary (`sovereign-agentic-rag`)
 
+## Reading the results
+
+| Term | Meaning |
+| --- | --- |
+| Rara | The assistant persona in the chat interface. The selected provider supplies model inference. |
+| Model choice | The provider’s structured verdict before framework rules. |
+| Pipeline verdict | The decision after metric aggregation and any policy override. |
+| Citation hit | An expected source appears among the returned citations. |
+| Entailment | The cited passage supports the actual claim, including its numbers and qualifiers. |
+| Replay | A judge scores a saved answer without generating a new answer. |
+
+See [benchmark notes](docs/Benchmark-Notes.md) for examples.
+
 Canonical vocabulary used across `docs/`, `AGENTS.md`, `backend/`, `frontend/`, and `eval/`. Every module and specification uses these terms consistently without inventing synonyms.
 
 ---
@@ -63,7 +76,7 @@ The uniform Pydantic v2 output contract returned by every `BaseJudgeEvaluator` i
 Provider-agnostic generative evaluator (`eval/eval_harness/judges/llm_as_judge.py`) supporting OpenAI-compatible (DeepSeek, OpenAI, OpenRouter, Groq), Anthropic, Google Gemini, and local Ollama backends with structured JSON output.
 
 ### `DecisionModelAsJudge` (`DecisionModel-as-a-Judge`)
-Provider-agnostic discriminative / System-1 evaluator (`eval/eval_harness/judges/decision_model_judge.py`) supporting OpenRouter's native Decisions API v1 (`POST https://openrouter.ai/api/v1/decisions`, `OPENROUTER_API_KEY`) for both `typesafe/jev-1.16` and evaluation-only `google/gemini-decision-2`, air-gapped local ONNX NLI (`LocalNLIVerifier`, `Xenova/mDeBERTa-v3-base-xnli-multilingual-nli-2mil7`), and explicit legacy opt-in `google_gemini_direct`. Runs two isolated calls per sample (evidence-only vs reference-grounded), fails closed on `type: "refusal"`, and pairs with `LLMAsAJudge` inside `ConfidenceCascadeEvaluator` (`arXiv:2609.26550`) gated strictly on calibrated `model_confidence`.
+Provider-agnostic discriminative / System-1 evaluator (`eval/eval_harness/judges/decision_model_judge.py`) supporting OpenRouter's native Decisions API v1 (`POST https://openrouter.ai/api/v1/decisions`, `OPENROUTER_API_KEY`) for both `typesafe/jev-1.16` and evaluation-only `google/gemini-decision-2`, air-gapped local ONNX NLI (`LocalNLIVerifier`, `Xenova/mDeBERTa-v3-base-xnli-multilingual-nli-2mil7`), and explicit legacy opt-in `google_gemini_direct`. Runs two isolated calls per sample (evidence-only vs reference-grounded), fails closed on `type: "refusal"`, and pairs with `LLMAsAJudge` inside `ConfidenceCascadeEvaluator` (`arXiv:2609.26550`) with a provisional confidence gate.
 
 ### `InterJudgeAgreement`
 The statistical alignment between judge binary `PASS`/`FAIL` decisions across a dataset, reported as raw percentage agreement and chance-corrected Cohen's Kappa ($\kappa$).

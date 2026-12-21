@@ -1,5 +1,11 @@
 # System Architecture: `sovereign-agentic-rag` (`v3.2.2`)
 
+## Follow one request
+
+Start with [conversation routing](../backend/app/agents/conversation_router.py). “Hi, who are you?” reaches Rara’s localized help. “Hi, what is the overtime rate?” keeps the policy question after the greeting. The latter follows the selected retrieval workflow. Inspect the terminal SSE event and citations together when diagnosing a refusal.
+
+The evaluation process consumes recorded outputs or HTTP events. The returned source list describes the evidence surfaced to the reader. Only a separately recorded candidate list can establish retrieval recall. [Measurement boundaries](Benchmark-Notes.md)
+
 > **Audience:** Engineers implementing, reviewing, auditing, or debugging any layer.
 > **Vocabulary:** Canonical terms follow [GLOSSARY.md](../GLOSSARY.md). Product scope lives in [PRD.md](PRD.md).
 > **Source of Truth:** This document reflects the exact `v3.2.2` codebase (`fix/v3.2.2-conversation-reliability`).
@@ -136,7 +142,7 @@ sovereign-agentic-rag/
     │                             #   v322_conversation_scenarios.jsonl (300), v322_control_fixtures.jsonl (12)
     ├── examples/                 # Domain-neutral standalone smoke fixtures
     ├── reports/                  # Historical v3.1 benchmark Markdown/JSON and recorded traces
-    └── tests/                    # 42 tests (OpenRouter Decisions v1, metric integrity, isolation, 300-scenario validation)
+    └── tests/                    # 53 tests (OpenRouter Decisions v1, metric integrity, L1-L6, isolation, 300-scenario validation)
 ```
 
 ---
@@ -301,3 +307,16 @@ sequenceDiagram
 | `GET /api/v1/studio/{traces,traces/{id},feedback,eval/reports,health}` | Developer Studio observability routes | `require_studio_auth` (`401` if unauthorized) |
 
 All non-streaming errors use `{"error": {"code", "message", "detail", "request_id"}}` with automatic secret redaction and `X-Request-ID` header. SSE frames emit typed `node_status`, `token`, `citations`, `done`, and `error` events matching `frontend/src/types/api.ts`.
+
+## 9. Diagnose a failed answer
+
+Use the [three architecture maps](diagrams/README.md) alongside the trace. Keep collection scope and sample ID fixed across comparisons.
+
+| Observation | First check | Avoid conflating |
+| --- | --- | --- |
+| “Hi” changes the answer | Compare the normalized question and conversation action before search | Intent error and retrieval error |
+| Correct file, wrong paragraph | Inspect ranked child hits, parent IDs and the page breadcrumb | File presence and page match |
+| Passage found but no answer | Compare raw and expanded reranker scores and the refusal reason | Confidence rejection and absent documents |
+| Numbers reversed | Compare the original line, units and inequality with the final answer | Valid source key and factual support |
+| High p95 | Count repeated query and parent pairs within a turn before changing retry limits | Cold model load and repeat work |
+| Citations disappear on reload | Compare terminal events, persisted history and the UI restoration path | Transport loss and missing retrieval |

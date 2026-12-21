@@ -1,46 +1,23 @@
-# Standalone Evaluation Pipeline (`eval/`)
+# Evaluate recorded answers or a running RAG service
 
-Decoupled evaluation sub-project comparing **generative `LLM-as-a-Judge` (`LLMAsAJudge`)** against **discriminative `DecisionModel-as-a-Judge` (`DecisionModelAsJudge`)** and **air-gapped ONNX NLI (`LocalNLIVerifier`)** via a confidence-gated cascade (`ConfidenceCascadeEvaluator`) across latency, API token cost (`$`), multi-run variance ($\sigma$), raw agreement rate, and **Cohen's Kappa ($\kappa$)**.
+[Benchmark notes](../docs/Benchmark-Notes.md) · [Metric definitions](../docs/Eval-Subproject.md)
 
-> **Naming Note:** The Python import package remains `eval/eval_harness/` so module paths and `python -m eval_harness.runner` stay backward-compatible; all prose, CLI labels, and documentation refer to this subsystem as the **evaluation pipeline** or **evaluation suite**.
+## 1. First run without API keys
 
----
-
-## 1. Standalone Setup (Zero Backend Coupling)
-
-`eval/` ships a proper `[build-system]` and console script (`rag-eval = "eval_harness.runner:main"`) in `pyproject.toml`. Cloud-only evaluation requires only `pydantic` and `httpx` (no `numpy`, `onnxruntime`, or `backend/` imports).
+Use Python 3.11 or newer. From this directory, create a virtual environment with `python -m venv .venv`. Activate it with `source .venv/bin/activate` on Unix or `.\.venv\Scripts\Activate.ps1` in PowerShell.
 
 ```bash
-cd eval
-uv venv .venv --python 3.11
-
-# Minimal cloud-only + lexical smoke install (no ML/ONNX dependencies)
-uv pip install --python .venv/Scripts/python.exe -e .
-
-# Optional local ONNX NLI dependencies (mDeBERTa-v3)
-uv pip install --python .venv/Scripts/python.exe -e ".[local]"
-
-# Development & test tooling (pytest, pytest-asyncio, ruff)
-uv pip install --python .venv/Scripts/python.exe -e ".[dev]"
-
-# Generic standalone smoke test (zero API keys, zero backend required)
-rag-eval \
-  --dataset examples/generic_dataset.jsonl \
-  --trace-file examples/generic_recorded_trace.jsonl \
-  --judges local_nli \
-  --jev-backend lexical \
-  --runs 2
+python -m pip install -e .
+rag-eval --dataset examples/generic_dataset.jsonl --trace-file examples/generic_recorded_trace.jsonl --judges local_nli --jev-backend lexical --runs 2
 ```
 
-> Keeping verifier weights (`onnxruntime`, `tokenizers`, and `mDeBERTa-v3` ONNX) inside the optional `[local]` extra guarantees they never consume RAM inside the live `backend/` API container on 16 GB workstations or `4096 MiB` CPU containers.
+Expect two examples and two runs per example. Inspect the generated Markdown and JSON under reports/. Use a fresh output location for each comparison. The lexical scorer checks wiring and word overlap. It can miss reversed inequalities. The historical report heading may still say v3.1, so record the Git revision separately.
 
-### Authentication (`OPENROUTER_API_KEY`)
+Use `python -m pip install -e ".[dev,local]"` for the development suite with optional ONNX dependencies. The serving API does not need these judge weights.
 
-- Both `google/gemini-decision-2` (`gemini_decisions`) and `typesafe/jev-1.16` (`openrouter_decisions`) route through **OpenRouter Decisions API v1** (`POST https://openrouter.ai/api/v1/decisions`) and authenticate strictly with **`OPENROUTER_API_KEY`**.
-- `GEMINI_API_KEY` is **NOT** required for OpenRouter `gemini_decisions`; it is only used when explicitly selecting the legacy `--decision-backend google_gemini_direct` path.
-- Set keys only in your local shell environment (`$env:OPENROUTER_API_KEY = "..."` in PowerShell) or an uncommitted gitignored `.env` file. Never commit API keys to Git.
+For a new integration, start with the generic JSONL pair. Match each output to its sample ID and preserve evidence provenance. The recorded adapter works independently of the application. The HTTP adapter expects the project's streaming protocol. Language and query-type constraints remain in the schemas.
 
----
+**Paid runs** require separate authorization and credentials. Set OPENROUTER_API_KEY for the two decision models and DEEPSEEK_API_KEY for DeepSeek. The Gemini OpenRouter path does not need a Google key. Never put these in frontend settings.
 
 ## 2. Package Architecture
 
@@ -55,14 +32,14 @@ rag-eval \
   1. **Evidence-only call** (`faithfulness`, `answer_relevancy`, `citation_entailment`, `overall_verdict`) excluding `ground_truth_answer` and `ground_truth_contexts` so reference text cannot mask missing retrieved evidence.
   2. **Reference-grounded call** (`context_recall`, `context_precision`, `answer_correctness`) including ground-truth references.
 - **[`eval_harness/judges/local_nli_verifier.py`](eval_harness/judges/local_nli_verifier.py):** Air-gapped `$0` discriminative NLI verifier (`ONNXMultilingualNLIBackend` with lazy `numpy`/`onnxruntime` import inside the backend, plus `LexicalDiscriminativeBackend` for offline smoke checks). Marks deterministic refusal overrides explicitly (`policy_override_applied=True`, `model_confidence=None`).
-- **[`eval_harness/judges/cascade_judge.py`](eval_harness/judges/cascade_judge.py):** `ConfidenceCascadeEvaluator` (`arXiv:2609.26550`) gating strictly on calibrated `model_confidence` (never policy-inflated scores), tracking `stage1_confidence`, `stage1_cost_usd`, `stage2_cost_usd`, and `escalation_reason`, and propagating Stage-1 errors without billing Stage-2.
+- [Cascade](eval_harness/judges/cascade_judge.py) forwards uncertain cases to a second judge. The current decision adapter takes a minimum across several reported confidence values. This rule is still under evaluation. Compare signed costs using the [pilot table](../docs/Benchmark-Notes.md).
 - **[`eval_harness/metrics.py`](eval_harness/metrics.py) & [`eval_harness/runner.py`](eval_harness/runner.py):** Computes percentiles (`p50`/`p95`), per-sample StdDev across `--runs N`, cascade cost/latency savings, cost-source attribution, and Cohen's Kappa ($\kappa$). Explicit cascade selectors (`cascade_gemini_deepseek`, `cascade_jev_deepseek`, `cascade_nli_deepseek`) and `--decision-backend` are honored strictly with zero env-var hijacking.
 - **[`eval_harness/v322_suite.py`](eval_harness/v322_suite.py):** HTTP-only conversational reliability & retrieval runner (`execute_http_scenarios`, `validate_v322_dataset`, `compute_v322_metrics`) with exact per-citation `doc_id:page` pair matching (`match_exact_doc_page_pairs()`). Reports `citation_hit_at_k`, `doc_page_exact_match`, `citation_filename_match`, `citation_identifier_valid`, `citation_coverage`, and preserves `retrieval_recall_at_k=None`, `rerank_recall_at_k=None`, `citation_entailment=None`, and `billed_cost_usd=None` whenever raw candidates or provider billing are absent.
 - **Datasets & Examples:**
   - [`datasets/golden_dataset.jsonl`](datasets/golden_dataset.jsonl): 36 curated bilingual samples (`15` `it_infra_sops`, `21` `malaysian_enterprise_policy`, including `6` `unanswerable_refusal` traps).
   - [`datasets/golden_dataset_v32_multiformat.jsonl`](datasets/golden_dataset_v32_multiformat.jsonl): 18 multi-format samples covering regulatory PDFs, tabular numeric queries, OCR visual docs, and refusal traps aligned with `data/real_kb_manifest.json`.
   - [`datasets/v322_conversation_scenarios.jsonl`](datasets/v322_conversation_scenarios.jsonl): 300 human-reviewed bilingual scenarios across 14 categories (`198` `dev`, `102` `held_out`, `260` unique semantic groups with zero cross-split paraphrase leakage, covering all `R001` to `R051` regression cases).
-  - [`datasets/v322_control_fixtures.jsonl`](datasets/v322_control_fixtures.jsonl): 12 balanced EN/BM/mixed positive and adversarial negative control fixtures (wrong citation, wrong answer with right filename, wrong page, cross-doc page mismatch, reversed inequality `<=` vs `>=`, missing context, appropriate refusal, false refusal, contradictory evidence, hallucinated trap).
+  - [`datasets/v322_control_fixtures.jsonl`](datasets/v322_control_fixtures.jsonl): 12 EN/BM/mixed (3 positive, 9 negative) positive and adversarial negative control fixtures (wrong citation, wrong answer with right filename, wrong page, cross-doc page mismatch, reversed inequality `<=` vs `>=`, missing context, appropriate refusal, false refusal, contradictory evidence, hallucinated trap).
   - [`examples/generic_dataset.jsonl`](examples/generic_dataset.jsonl) & [`examples/generic_recorded_trace.jsonl`](examples/generic_recorded_trace.jsonl): Domain-neutral standalone smoke fixtures.
 
 ---
@@ -82,7 +59,7 @@ rag-eval \
 ## 4. Running Tests & Benchmarks
 
 ```bash
-# Unit, contract, OpenRouter v1, metric-integrity & 300-scenario validation suite (42 tests, zero paid keys)
+# Unit, contract, OpenRouter v1, metric-integrity, L1-L6 & 300-scenario validation suite (53 tests, zero paid keys)
 ruff check eval_harness tests
 pytest tests -q
 
@@ -104,3 +81,5 @@ python -m eval_harness.runner \
 ```
 
 Available explicit `--judges` selectors: `local_nli`, `jev_1_16` (`typesafe_jev_1_16`), `gemini_decision_2` (`gemini_decisions`), `decision_model`, `llm_as_judge` (`deepseek`), `cascade`, `cascade_gemini_deepseek`, `cascade_jev_deepseek`, `cascade_nli_deepseek`, `typesafe_jev` (legacy `/chat/completions`), `google_gemini_direct` (legacy direct Google opt-in), `all_local`, `all_cloud`, and `legacy`.
+
+Opt-in `--cascade-gate` modes: `legacy_min` (default compatibility), `symmetric_noul`, and `choice_margin_policy` (experimental; validates `max(overall_pass_prob, 1 - overall_pass_prob)` and raw-vs-composite agreement, skipping Stage-2 only for verified deterministic refusal reasons). Reports now compute signed cost savings (`cost_savings_pct`, nullable with reason when baseline unavailable/unequal/zero), unified refusal denominators (`trap_refusal_accuracy` and `false_refusal_rate`), per-cascade Stage-2 binding independent of list order, duplicate `sample_id` rejection, and dynamic `report_version` headings.

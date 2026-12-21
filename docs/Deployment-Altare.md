@@ -1,27 +1,27 @@
-# Altare Free Singapore Deployment Guide (`docs/Deployment-Altare.md`)
+# Deploy the API on Altare Singapore
 
-> **Deployment & Rollout Status (`v3.2.2`):** Code, tests, and deployment templates are prepared on `fix/v3.2.2-conversation-reliability`; Docker `linux/amd64` container image build (`Dockerfile.altare`), GHCR image push, and live Altare backend rollout remain manual owner-authorized steps (Docker CLI is not installed on the local Windows workstation). Never assume a GitHub branch push or Vercel frontend preview automatically updates the Altare backend container.
+[Cost boundaries](Deployment-Zero-Cost.md) · [Architecture](Architecture.md)
 
-This guide deploys **Sovereign Agentic RAG (`v3.2.2`)** with **`$0/mo` hosting infrastructure** (Altare Free Singapore backend + embedded Qdrant on `/data` + SQLite WAL on `/data` + Vercel Free frontend) paired with **controlled, owner-funded DeepSeek cloud inference** (**Option B** public launch). Recruiters open your URL and chat immediately without signing up or supplying an API key.
+The reference installation runs the UI on Vercel and the API in an Altare Docker app. For an existing installation, preserve the volume and credentials. Skip account creation and seeding. Record the running image digest and verify a restorable backup before changing the image.
 
----
+## 1. Prepare a release image
 
-## 1. Why Altare Free Singapore + Embedded Qdrant (Replacing HF Spaces Free & Qdrant Cloud)
+Use a reviewed revision and a clean build context. Inspect .dockerignore and the final layers for credentials, databases and personal documents. Build from the repository root on an approved builder.
 
-| Earlier Draft Assumption | Actual Dec 2026 Reality | Updated Plan (`v3.2`) |
-| :--- | :--- | :--- |
-| Hugging Face Spaces Free Docker (`16 GB RAM`) | Docker SDK now requires paid Hugging Face PRO (`$9/mo`). | **Altare Free Singapore** (`linux/amd64`, `4096 MiB` RAM, ~`1.25` CPU, `15360 MiB` disk, persistent `/data`). |
-| Qdrant Cloud Free Forever | Free regions are distant for Malaysia (`Seoul`/`Sydney`/US/EU) and require billing/account friction. | **Embedded Qdrant (`QDRANT_LOCAL_PATH=/data/qdrant`)** inside the same Singapore container: zero external vector latency, zero extra account, persistent on `/data`. |
-| Oracle Cloud Free Tier | Requires a credit card for verification. | Not used. |
+```bash
+REV=$(git rev-parse HEAD)
+IMAGE=ghcr.io/amirulhazym/sovereign-agentic-rag-backend
+docker buildx build --platform linux/amd64 -f Dockerfile.altare -t "$IMAGE:$REV" --load .
+```
 
----
+Test against a disposable writable /data volume with the intended limits. Publish only the tested image through the authorized registry workflow. Record the registry digest. Use your own namespace for forks. A successful frontend preview cannot verify an API image.
 
 ## 2. Target Architecture (Option B Public Launch)
 
 ```mermaid
 flowchart LR
     Visitor["Public Visitor Browser"] -->|"HTTPS"| Vercel["Vercel Free (Hobby)<br/>Next.js 15 App Router (/chat, /studio)"]
-    Vercel -->|"HTTPS REST + SSE<br/>X-Visitor-Token / Cookie / Bearer"| Altare["Altare Free Singapore (linux/amd64)<br/>4096 MiB RAM | ~1.25 vCPU | 15360 MiB Disk<br/>Dockerfile.altare (single uvicorn worker)"]
+    Visitor -->|"HTTPS REST + SSE<br/>X-Visitor-Token / Cookie / Bearer"| Altare["Altare Free Singapore (linux/amd64)<br/>4096 MiB RAM | ~1.25 vCPU | 15360 MiB Disk<br/>Dockerfile.altare (single uvicorn worker)"]
     Altare --> DataVol[("/data Persistent Volume<br/>/data/sqlite | /data/qdrant | /data/models")]
     Altare -->|"HTTPS (Server Key or BYOK Allowlist)"| LLM["DeepSeek (deepseek-flash)<br/>or Visitor BYOK Provider"]
 ```
@@ -42,12 +42,12 @@ Measured with real cached FastEmbed ONNX models (`BAAI/bge-m3`, `Qdrant/bm25`, `
 | After `bge-m3` + `bm25` + 4 seed docs | `1,060.6 MB` | `1,060.0 MB` | `15.5s` cold seed |
 | After real KB sample ingest (`csv`, `docx`, `jpg`, `md`, `pdf` OCR, `png`, `txt`, `xlsx`) | *(skipped)* | **`3,222.2 MB`** | - |
 | After first hybrid search (embedded Qdrant) | `1,061.0 MB` | `3,223.2 MB` | **`31.2 ms`** warm |
-| After `bge-reranker-v2-m3` cold load + GC | **`1,998.2 MB`** | **`4,154.7 MB`** *(exceeds 4,096 MiB!)* | **`12.9s`** cold / **`1.74s`** warm |
+| After `bge-reranker-v2-m3` cold load + GC | **`1,998.2 MB`** | **`4,154.7 MB`** *(near the memory limit, verify units)* | **`12.9s`** cold / **`1.74s`** warm |
 | After concurrent `N=2` retrieval + rerank | `2,358.0 MB` | - | `3.92s` wall |
 | After concurrent `N=3` retrieval + rerank | **`2,625.9 MB`** | - | `5.80s` wall |
 
 > [!WARNING]
-> **Critical 4 GiB Container Rule:** Run **serving-only** in the live Altare container (pre-index heavy PDF/RapidOCR documents offline onto `/data` or restart the container cleanly after admin ingestion). Running live PDF/RapidOCR parsing inside the same Python serving process spiked to **`4,154.7 MB` RSS**, exceeding Altare Free's `4,096 MiB` RAM ceiling. Linux AMD64 container RSS still requires live validation on Altare.
+> **Critical 4 GiB Container Rule:** Run **serving-only** in the live Altare container (pre-index heavy PDF/RapidOCR documents offline onto `/data` or restart the container cleanly after admin ingestion). Running live PDF/RapidOCR parsing inside the same Python serving process spiked to **`4,154.7 MB` RSS**, leaving little headroom under a 4 GiB limit if MB denotes decimal units. Linux AMD64 container RSS still requires live validation on Altare.
 
 ---
 
@@ -66,9 +66,10 @@ Measured with real cached FastEmbed ONNX models (`BAAI/bge-m3`, `Qdrant/bm25`, `
 ## 4. Step-by-Step: Create the Altare Backend Service
 
 1. Sign in to Altare and create a new **Container / Docker App** in **Singapore** (`linux/amd64`, Free plan: `4096 MiB` RAM, `125%` CPU, `15360 MiB` disk).
-2. **Source Repository:** Select `amirulhazym/sovereign-agentic-rag`, branch `main`.
-3. **Dockerfile Path:** Set **`Dockerfile.altare`** (NOT `Dockerfile` or `Dockerfile.hf`).
-4. **Build Context:** Repository root (`.`).
+2. Choose **Docker image** and enter the published GHCR image reference from step 1.
+3. Verify the digest and linux/amd64 compatibility.
+4. Keep updates manual. For an existing service, change its image while retaining its configuration and /data.
+
 5. **Port:** **`8000`** (matches `PORT=8000` and `/health` check).
 6. **Persistent Volume / Storage:** Mount persistent storage at **`/data`**.
    - Startup automatically creates `/data/sqlite`, `/data/qdrant`, `/data/models/fastembed`, `/data/models/huggingface`, `/data/documents`, and `/data/cache`.
@@ -109,8 +110,8 @@ Measured with real cached FastEmbed ONNX models (`BAAI/bge-m3`, `Qdrant/bm25`, `
 
 ### 4.1 GHCR Image Flow, Manual Backend Rollout & Frontend Compatibility (`v3.2.2`)
 
-- **GHCR Image & Manual Altare Rollout:** When Altare pulls a prebuilt `linux/amd64` image from GitHub Container Registry (`ghcr.io/<owner>/sovereign-agentic-rag:<tag>`), build and push the `Dockerfile.altare` image explicitly on a Linux AMD64 builder, record the previous working image digest for rollback, and trigger the Altare redeploy manually while preserving the persistent `/data` mount (`/data/sqlite`, `/data/qdrant`, `/data/models`). Merging a PR to GitHub `main` does **not** automatically publish a GHCR image or redeploy Altare.
-- **Zero-Downtime Bidirectional Compatibility (`5bda048` <-> `v3.2.2`):** If Vercel deploys the `v3.2.2` frontend while Altare still runs `5bda048`, `fetchRuntimeCapabilities()` treats `404` or missing boolean fields on `GET /api/v1/capabilities` safely as `null` without crashing. Conversely, if Altare upgrades to `v3.2.2` before Vercel redeploys, all new SSE `done` metadata fields (`conversation_action`, `refusal_reason`) are additive and optional, preserving every legacy `v3.2` contract field.
+- **GHCR Image & Manual Altare Rollout:** When Altare pulls a prebuilt `linux/amd64` image from GitHub Container Registry (`ghcr.io/<owner>/sovereign-agentic-rag-backend:<tag>`), build and push the `Dockerfile.altare` image explicitly on a Linux AMD64 builder, record the previous working image digest for rollback, and trigger the Altare redeploy manually while preserving the persistent `/data` mount (`/data/sqlite`, `/data/qdrant`, `/data/models`). Merging a PR to GitHub `main` does **not** automatically publish a GHCR image or redeploy Altare.
+- **Cross-version compatibility tests (`5bda048` <-> `v3.2.2`):** If Vercel deploys the `v3.2.2` frontend while Altare still runs `5bda048`, `fetchRuntimeCapabilities()` treats `404` or missing boolean fields on `GET /api/v1/capabilities` safely as `null` without crashing. Conversely, if Altare upgrades to `v3.2.2` before Vercel redeploys, all new SSE `done` metadata fields (`conversation_action`, `refusal_reason`) are additive and optional, preserving every legacy `v3.2` contract field.
 
 ---
 
@@ -132,25 +133,11 @@ Measured with real cached FastEmbed ONNX models (`BAAI/bge-m3`, `Qdrant/bm25`, `
 
 ---
 
-## 6. Seed the Knowledge Base (Authenticated)
+## 6. Seed a new workspace
 
-Wait until Altare `/ready` returns `"status": "ready"`, then run from your PC (inside repo root, using your downloaded `data/real_kb/` files):
+Check /ready first. Sign in to Developer Studio with the administrator PIN and open Knowledge base. Choose **Load demos** once. Verify that both collections contain two ready documents each. Skip seeding when the documents already exist.
 
-```powershell
-# Prompt safely for STUDIO_DEV_PIN without echoing or storing it in history
-python scripts/curate_real_kb.py --skip-download --seed-api https://<your-altare-url> --prompt-pin
-```
-
-Or seed the lightweight built-in markdown demo collections first:
-```powershell
-# Replace <PIN> interactively or via PowerShell Read-Host
-$pin = Read-Host -Prompt "Studio Admin PIN" -AsSecureString
-$plain = [Runtime.InteropServices.Marshal]::PtrToStringAuto([Runtime.InteropServices.Marshal]::SecureStringToBSTR($pin))
-$token = (Invoke-RestMethod -Method Post -Uri "https://<your-altare-url>/api/v1/studio/verify-pin" -ContentType "application/json" -Body (@{ pin = $plain } | ConvertTo-Json)).auth_token
-Invoke-RestMethod -Method Post -Uri "https://<your-altare-url>/api/v1/collections/seed" -Headers @{ Authorization = "Bearer $token" }
-```
-
----
+For a large corpus, index offline in an isolated environment before migrating a validated snapshot. Avoid live OCR workloads on the 4 GiB instance. Keep the public workspace read-only.
 
 ## 7. Post-Deployment Smoke Checks & Emergency Controls
 
@@ -158,5 +145,5 @@ Invoke-RestMethod -Method Post -Uri "https://<your-altare-url>/api/v1/collection
 2. **Anonymous Studio Blocked:** `https://<your-altare-url>/api/v1/studio/health` returns HTTP `401`.
 3. **Anonymous KB Write Blocked:** `POST https://<your-altare-url>/api/v1/collections/seed` without token returns HTTP `403`.
 4. **Two-Turn Public Chat Test:** Open your Vercel URL, ask Question 1, wait for citations, ask a follow-up Question 2 in the same thread (confirms visitor cookie/token session continuity).
-5. **Emergency `$0` Spend Cutoff:** Remove `DEEPSEEK_API_KEY` in Altare Environment Variables and restart. Server-funded calls stop immediately while BYOK continues working.
-6. **Verify `TRUST_PROXY_HEADERS` Live:** Before switching `TRUST_PROXY_HEADERS=true`, test two separate IPs (e.g. Wi-Fi vs mobile hotspot) and verify whether your Altare reverse proxy appends `X-Forwarded-For` cleanly with 1 hop or multiple hops.
+5. Verify quota handling with distinct authorized test clients. Keep proxy trust disabled until the real hop chain and sanitized forwarded headers are confirmed.
+6. Verify the selected image version via /health, then check conversation continuity and a citation. If readiness or data checks fail, restore the previous digest with the same compatible volume. Stop writes before restoring any backup.

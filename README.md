@@ -1,142 +1,153 @@
-# Sovereign Agentic RAG (`sovereign-agentic-rag` v3.2.2)
+# Sovereign Agentic RAG
 
-**A bilingual (EN / BM / BM-EN Code-Switching), provider-agnostic Agentic RAG platform built for `$0/mo` hosting infrastructure paired with controlled owner-funded DeepSeek cloud inference (zero signup, zero API key required for first-time visitors), local Ollama Qwen on-prem sovereignty, optional session-only BYOK (free or paid models), shared pre-retrieval conversational routing (`Fast RAG` + `Agentic Tools`), safe domain acronym retrieval recovery, Docling + RapidOCR ingestion with deterministic SQL tabular aggregation, server-enforced public-demo security, and a 3-Judge Hybrid + 300-scenario bilingual evaluation pipeline.**
+**Bilingual document search with inspectable answers, local or cloud inference, and a separate evaluation suite.**
 
-> **Release Status (`v3.2.2`):** End-to-end across **Backend (`backend/`)**, **Dual-Surface Next.js UI (`frontend/`: `/chat` Workspace + `/studio` Developer Console)**, **Standalone Evaluation Pipeline (`eval/` including 300 reviewed bilingual scenarios)**, **Shared Pre-Retrieval Conversational Routing & Live Capabilities (`GET /api/v1/capabilities`)**, **21 Curated Real Public KB Manifest (`data/real_kb_manifest.json`)**, **Server-Enforced Public Demo Security**, **SQLite-Persisted Rate/Spend Safeguards**, and **`$0/mo` Altare Singapore Deployment Templates (`Dockerfile.altare`, `.env.altare.example`, `docs/Deployment-Altare.md`, `frontend/vercel.json`)**. Docker `linux/amd64` container image build and manual Altare backend rollout remain separate owner-authorized steps (Docker CLI is absent on the local Windows workstation).
+[**Try the public demo ↗**](https://sovereign-agentic-rag.vercel.app/chat) · [Product tour](#product-tour) · [Architecture](#how-it-works) · [Benchmarks](#engineering-results) · [Run locally](#run-locally)
 
----
+Ask **Rara** a question in English, Bahasa Melayu or a mix of both. Open a citation to check the wording, numbers and page behind the answer. In Developer Studio, inspect which passages the system considered and why it answered or declined.
 
-## Architecture & Cost Model (Hosting vs Inference)
+I built this project to answer two questions. Can a small, CPU-only installation handle bilingual policies and technical runbooks without sending documents to a cloud model? And how can I tell when a plausible answer is wrong, even if it cites the right file?
 
-| Dimension | Implemented Strategy |
-| :--- | :--- |
-| **Hosting Infrastructure (`$0/mo` Target)** | **Vercel Free** (`frontend/`), **Altare Free Singapore** (`linux/amd64`, `4096 MiB` RAM, ~`1.25` CPU, `15360 MiB` disk, `Dockerfile.altare`), and **Embedded Qdrant** on persistent `/data` volume (replaces HF Spaces Free Docker, which now requires paid PRO, and distant Qdrant Cloud free regions). |
-| **Public Default Cloud Inference (`Fast cloud`)** | **Server-managed DeepSeek (`deepseek-flash` -> `DeepSeek-V4.1-Flash-1214`)** funded by the project owner with Prefix Context Caching (`72% to 84%` measured hit rate). Recruiters and hiring teams open the site and get real grounded answers, citations, and multi-turn chat **immediately without an account or API key**. |
-| **Local / On-Prem Inference (`Private local`)** | **Ollama Qwen3.8 (`Qwen3.8-4B-Distill` / `9B`)** + local FastEmbed ONNX (`bge-m3` + `bge-reranker-v2-m3-int8`) preserved for air-gapped local development and on-premises deployments; exempt from paid cloud quotas (`RATE_LIMIT_EXEMPT_LOCAL_MODE=true`). |
-| **3-Layer Cost & Abuse Safeguards** | (1) **Per-IP Cloud Quota:** `10/hr, 25/day` (`1` question = `1` quota for both `Fast RAG` and `Agentic Tools`; zero-LLM deterministic turns exempt via `RATE_LIMIT_EXEMPT_DETERMINISTIC_REPLIES=true`) with friendly `429` wait guidance + 1-click **`Use your own API key (BYOK)`** recovery button. (2) **Global Daily Safeguards (SQLite-Persisted):** `GLOBAL_DAILY_SPEND_CAP_USD=0.70` (~RM 3/day) with pre-execution conservative reservation and `GLOBAL_DAILY_HOSTED_QUERIES=500` (up to `20` users hitting `25/day` each). (3) **Separate Anti-Abuse Guard:** `60 req/hr` per IP (`ABUSE_RATE_LIMIT_EXCEEDED`, `byok_bypassable=false`, never suggesting BYOK) metered on every request including deterministic replies, BYOK, and `/providers/test`. |
-| **First-Class Optional BYOK (Free & Paid Models)** | Visitors, developers, and reviewers can supply any compatible free-tier or paid provider key (DeepSeek, OpenAI, Anthropic, Google Gemini, OpenRouter free/paid, Groq, Together AI, Ollama, or custom OpenAI-compatible) in React memory only (never stored in `localStorage`, cookies, or SQLite). BYOK bypasses owner-funded DeepSeek quotas while remaining under platform anti-abuse and SSRF controls. |
+![Agentic RAG showing a document answer alongside its original source passage](docs/screenshots/chat-evidence-drawer-v32.png)
 
----
+| What I built | What I measured |
+| --- | --- |
+| A shared conversation router for two retrieval modes | On 12 paired prompts, adding “Hi” incorrectly bypassed search in 9 cases before the fix and 0 after. |
+| A local inference path alongside hosted DeepSeek | Historical local median answer time fell from 310.56 s to 24.63 s on the project benchmark. Cloud inference took 4.23 s on the later comparison. |
+| A separate evaluation CLI that replays the same answers across judges | Two decision pipelines matched all 36 control labels after policy checks. Raw model choices matched 33/36 each. |
+| A mobile chat workspace and an authenticated diagnostic console | 14 viewport sizes checked in browser emulation. Physical keyboard testing remains open. |
 
-## Core Capabilities (`v3.2.2`)
+**Version scope** · This page describes the [v3.2.2 candidate](https://github.com/amirulhazym/sovereign-agentic-rag/pull/1). The [reviewed CI run](https://github.com/amirulhazym/sovereign-agentic-rag/actions/runs/50724333417) covers commit `cba6ae6`. The demo backend is released separately. Check [its version](https://agentic-rag-api.go.altare.global/health) before reproducing results.
 
-| Area | Implemented Capabilities |
-| :--- | :--- |
-| **Shared Pre-Retrieval Conversation Router & Live Capabilities (`v3.2.2`)** | `decide_conversation_action()` (`conversation_router.py`) runs before embeddings, vector search, reranking, or LLM billing across both `Fast RAG` and `Agentic Tools`. Introduces the assistant persona **`Rara`** (`"I am Rara, your Agentic RAG, ..."` / BM `"Saya Rara, pembantu Agentic RAG ..."`), strips standalone greeting wrappers without losing factual subqueries, uses whole-word matching, serves accurate read-only/local/collection facts via `GET /api/v1/capabilities` (zero secrets, backward-compatible `404` fallback), clarifies ambiguous requests without inventing prior context, and prepends brief intros on mixed social+factual turns. |
-| **Safe Acronym Retrieval Recovery (`v3.2.2`)** | `expand_retrieval_query()` (`retrieval_query.py`) expands domain acronyms (`DR`, `RTO`, `RPO`, `OT`, `WFH`, `PDPA`, `travel claim`) using whole-word boundaries across both `Fast RAG` and `Agentic Tools`, scoring expanded/rewritten queries in `CrossEncoderReranker` only when raw scores fall below `tau_high=0.65`, while preserving default `0.25`/`0.65` gates and explicit collection scope. |
-| **Provider-Agnostic LLM Registry & BYOK (`R1`)** | Unified `LLMProviderRegistry` supporting **OpenAI-compatible** (DeepSeek, OpenAI, OpenRouter, Groq, Together AI, vLLM, LM Studio), **Anthropic** (`/v1/messages`), **Google Gemini** (`v1beta` with `x-goog-api-key`), and **Local Ollama** (`/api/chat` with `think: false`). |
-| **Multi-Format Ingestion & Deterministic Tabular SQL (`R2`)** | Unified `DocumentParser` seam (`DoclingRapidOCRParser` behind `DocumentParserRegistry`) supporting **`.pdf`, `.md`, `.txt`, `.docx`, `.xlsx`, `.csv`, `.png`, `.jpg`**, Google Docs/Sheets export URL normalization, and SQLite `tabular_datasets` storage for exact deterministic aggregations (`sum`, `avg`, `min`, `max`, `count`, `group_by`) without LLM arithmetic guessing. Includes `scripts/curate_real_kb.py` and `data/real_kb_manifest.json` referencing 21 official public documents. |
-| **Dual Retrieval: `Fast RAG` vs `Agentic Tools` (`R3`)** | **Level 2 `Fast RAG`** (bounded LangGraph state machine, `max_retries=2`, `<5ms` deterministic router, ONNX cross-encoder 3-band confidence gate) and **Level 3 `Agentic Tools`** (opt-in bounded native tool-calling loop, `max_steps=5`, with 4 strictly read-only, collection-scoped tools: `list_kb_documents`, `hybrid_search`, `read_document_section`, `query_tabular_data`). |
-| **Public-Demo Security Controls (`R2` Hardening)** | Server-enforced Studio Admin authentication (`HttpOnly` HMAC-SHA256 signed cookies + Bearer tokens via `POST /api/v1/studio/verify-pin`, fail-closed when `PUBLIC_DEMO_MODE=true`), per-visitor chat session isolation (`visitor_id` scoping via signed cookie + `X-Visitor-Token`), read-only public demo KB protection (`403` for anonymous KB mutations), strict outbound HTTPS + host allowlist + IP/DNS SSRF guard on BYOK overrides, proxy-aware rate limiting (`TRUST_PROXY_HEADERS`), `413` upload size caps, and automatic secret redaction in error envelopes. |
-| **Provider-Agnostic Evaluation Pipeline (`R4` & `v3.2.2` Extension)** | Decoupled `eval/` package (`pyproject.toml` + `rag-eval` CLI, zero `backend/` coupling) exposing **`LLM-as-a-Judge` (`LLMAsAJudge`)** (OpenAI-compat, Anthropic, Gemini, Ollama) and **`DecisionModel-as-a-Judge` (`DecisionModelAsJudge`)** (native **OpenRouter Decisions API v1** `POST https://openrouter.ai/api/v1/decisions` using `OPENROUTER_API_KEY` for `typesafe/jev-1.16` and **evaluation-only `google/gemini-decision-2`**, plus air-gapped local ONNX NLI `mDeBERTa-v3`). Uses two isolated calls per sample (evidence-only vs reference-grounded), fails closed on refusals, gates `ConfidenceCascadeEvaluator` strictly on calibrated `model_confidence`, and includes 36 bilingual + 18 multi-format + 300 conversational + 12 adversarial control fixtures. |
-| **Zero-Cost (`$0/mo`) Deployment Templates (`R5`)** | Active target templates for **Altare Free Singapore** (`Dockerfile.altare`, `.env.altare.example`, `docs/Deployment-Altare.md`) with embedded Qdrant on `/data` and **Vercel Free** (`frontend/vercel.json`). Optional `Dockerfile.hf` retained for paid HF PRO / remote Qdrant setups. |
+## Product tour
 
----
+### Start with a question you can verify
 
-## Dual-Surface Interface (`/chat` and `/studio`)
+The public workspace includes four sample documents across IT infrastructure and Malaysian enterprise policy. No account or personal API key is required for the hosted path while quota is available. The sample policies are illustrative.
 
-### 1. End-User Chat Workspace (`/chat`)
-Warm white and soft gray layout with orange primary controls (`#f5611b`), `Inter` and `Lora` local fonts, **Private local** (`LOCAL_ONPREM`) vs **Fast cloud** (`CLOUD_API`) inference selector, **Fast RAG** vs **Agentic Tools** retrieval toggle, isolated **Collection** switcher, **Provider Settings** drawer + hosted demo quota badge, clickable verified source citations opening an auto-hiding **Verified Source** drawer (side panel on desktop, bottom sheet on mobile), and slash commands (`/hr`, `/it`, `/auto`, `/local`, `/cloud`, `/compare`).
+> **What are the RPO and RTO targets for Tier-1 Critical workloads?**
 
-| Desktop `/chat` Welcome Workspace (`1440x900`) | Active Markdown Table + Verified Source Drawer (`1440x900`) |
-| :---: | :---: |
-| ![Agentic RAG Desktop Chat Workspace](docs/screenshots/chat-workspace-v32.png) | ![Agentic RAG Verified Source Drawer](docs/screenshots/chat-evidence-drawer-v32.png) |
+Open page 1 of the [disaster recovery runbook](data/seed_collections/it_infra_sops/disaster_recovery_failover_runbook.md). The recovery point objective limits acceptable data loss to **5 minutes**. The recovery time objective limits recovery time to **15 minutes**. Reversing either inequality changes the meaning.
 
-### 2. Developer Studio (`/studio`) & Mobile Experience (`390x844`)
-Server-authenticated 4-tab console (`Playground`, `Knowledge base`, `Evaluation`, `Health`) synced live with `/chat` via `BroadcastChannel`, plus responsive mobile navigation drawer and bottom sheets verified across `320px` to `1920px`.
+| Then try | What to inspect |
+| --- | --- |
+| “What about Tier-3?” | Does the follow-up retain the runbook and the comparison context? |
+| “Terangkan perbezaan RPO dan RTO dalam Bahasa Melayu.” | Do the units and limits survive translation? |
+| “Berapa kadar OT pada cuti umum?” | Open the [employment policy](data/seed_collections/malaysian_enterprise_policy/hr_employment_and_overtime_policy_my.md) and check the relevant conditions. |
+| “What can you do?” | On v3.2.2, Rara explains the active workspace without searching documents or calling a model. |
 
-| Developer Studio Playground & Live Traces | Developer Studio Runtime Health & Parameters |
-| :---: | :---: |
-| ![Developer Studio Playground](docs/screenshots/studio-playground-v32.png) | ![Developer Studio Runtime Health](docs/screenshots/studio-runtime-health-v32.png) |
+![Chat home with collection picker, inference selector and example questions](docs/screenshots/chat-workspace-v32.png)
 
-| Studio Multi-Format Knowledge Base & Chunks | Mobile `/chat` Read-Only Help (`390x844`, `v3.2.2`) |
-| :---: | :---: |
-| ![Developer Studio Knowledge Base](docs/screenshots/studio-kb-v32.png) | ![Agentic RAG Mobile Read-Only Help](docs/screenshots/chat-mobile-v322-readonly-help.png) |
+### Choose how to search and where to run the model
 
-| Mobile `/chat` Grounded DR Matrix (`390x844`, `v3.2.2`) | Mobile `/chat` Welcome Workspace (`390x844`) |
-| :---: | :---: |
-| ![Agentic RAG Mobile DR Matrix](docs/screenshots/chat-mobile-v322-dr-matrix.png) | ![Agentic RAG Mobile Workspace](docs/screenshots/chat-mobile-v32.png) |
+| Control | Use it for | Trade-off |
+| --- | --- | --- |
+| **Fast RAG** | A direct lookup, summary or follow-up | Bounded LangGraph workflow with up to two retries. A difficult query can still take longer than a direct hit. |
+| **Agentic Tools** | Inspecting several sections or aggregating a table | Up to five steps. Requires a provider that can use the available tools. |
+| **Private local** | Processing documents on your own host with Ollama | Requires local model weights, memory and compute. The hosted demo does not run Qwen. |
+| **Fast cloud** | Trying the demo with managed DeepSeek or a supported user key | Relevant text goes to the chosen provider. Provider charges and limits may apply. |
 
----
+Fast RAG and Agentic Tools control the search strategy. Private local and Fast cloud control inference. For confidential data, verify the entire local configuration, including OCR and provider settings, before ingestion.
 
-## Unified System Architecture (`v3.2`)
+### Mobile and Developer Studio
 
-```mermaid
-flowchart TD
-    subgraph UI_Tier["1. Dual-Surface Next.js 15 App Router UI (/chat + /studio)"]
-        ChatUI["/chat Workspace<br/>Private local / Fast cloud | Fast RAG / Agentic Tools | BYOK Drawer | Verified Source Sheet"]
-        StudioUI["/studio Developer Console<br/>Server-Enforced PIN Auth | Trace Waterfall | Multi-Format KB | Eval Hub | Health"]
-    end
+| Welcome | Read-only help | Recovery table |
+| :---: | :---: | :---: |
+| ![Mobile home](docs/screenshots/chat-mobile-v32.png) | ![Rara explains read-only capabilities](docs/screenshots/chat-mobile-v322-readonly-help.png) | ![Mobile DR comparison](docs/screenshots/chat-mobile-v322-dr-matrix.png) |
 
-    subgraph Security_Edge["2. Security & Policy Enforcement Layer (FastAPI)"]
-        Sec["SecurityManager + SQLiteRateLimiter<br/>Studio HMAC Auth | Visitor Session Scoping | Public Read-Only KB Guard<br/>BYOK Outbound HTTPS + SSRF Allowlist | Persisted 10/hr, 25/day & Spend Caps | 413 Upload Cap"]
-    end
+The mobile chat keeps wide tables inside the answer and opens evidence in a bottom sheet. Desktop uses a side drawer. The welcome and desktop captures show the v3.2 design. The help and recovery examples show the v3.2.2 candidate.
 
-    subgraph Ingest_Track["3. Multi-Format Ingestion Pipeline (BackgroundTasks -> asyncio.to_thread)"]
-        Hash["SHA-256 Deduplicator (HTTP 202 Accepted)"]
-        Parser["DoclingRapidOCRParser<br/>PDF, DOCX, XLSX, CSV, MD, TXT, PNG/JPG OCR"]
-        Chunker["Two-Tier Hierarchical Chunker + Tabular Extractor<br/>ParentChunks + Breadcrumb ChildChunks + SQLite Tables"]
-        FastEmbedIngest["FastEmbed ONNX<br/>Dense (bge-m3) + Sparse (bm25)"]
-        Hash --> Parser --> Chunker --> FastEmbedIngest
-    end
+**Inside Studio** an authorized operator can reproduce a question, inspect its retrieval attempts and compare the result with the original chunks. The public visitor does not need Studio access.
 
-    subgraph Storage_Tier["4. Persistence Layer"]
-        SQLite[("SQLite WAL Async (aiosqlite)<br/>collections | documents | parent_chunks | tabular_datasets<br/>chat_sessions (visitor_id) | chat_messages | execution_traces | message_feedback")]
-        Qdrant[("Qdrant Vector DB (Local or Cloud Free 1GB)<br/>Dense + Sparse BM25 RRF + collection_id Payload Index")]
-    end
+![Developer Studio playground and execution timeline](docs/screenshots/studio-playground-v32.png)
 
-    subgraph Retrieval_Modes["5. Dual Retrieval Engine"]
-        FastMode["Level 2: Fast RAG (Bounded LangGraph, max_retries=2)<br/>Deterministic Router -> Hybrid RRF -> ONNX 3-Band Gate -> Grader -> Citations / Refusal"]
-        AgenticMode["Level 3: Agentic Tools (max_steps=5)<br/>list_kb_documents | hybrid_search | read_document_section | query_tabular_data"]
-    end
+| Knowledge base | Runtime health |
+| --- | --- |
+| ![Documents, ingestion state and chunk inspector](docs/screenshots/studio-kb-v32.png) | ![Provider and parser health](docs/screenshots/studio-runtime-health-v32.png) |
 
-    subgraph Provider_Seam["6. Provider-Agnostic LLMProviderRegistry + Session-Only BYOK"]
-        Providers["OpenAI-Compatible (DeepSeek, OpenAI, OpenRouter, Groq, Together, vLLM)<br/>Anthropic (/v1/messages) | Google Gemini (v1beta) | Local Ollama (/api/chat)"]
-    end
+[Interface guide](docs/Design-System.md) · [Frontend development](frontend/README.md) · [Screenshot coverage](docs/Visual-Evidence.md)
 
-    subgraph Eval_Tier["7. Standalone Evaluation Pipeline (eval/ CLI)"]
-        EvalRunner["golden_dataset.jsonl (36) + golden_dataset_v32_multiformat.jsonl (18)<br/>LLMAsAJudge | DecisionModelAsJudge (OpenRouter JEV-1.16, Gemini Decision 2, Local NLI)"]
-    end
+## From the first prototype to this system
 
-    ChatUI --> Sec
-    StudioUI --> Sec
-    Sec --> Hash
-    Chunker --> SQLite
-    FastEmbedIngest --> Qdrant
-    Sec -->|"rag_mode=fast"| FastMode
-    Sec -->|"rag_mode=agentic"| AgenticMode
-    FastMode <--> Qdrant
-    FastMode <--> SQLite
-    AgenticMode <--> Qdrant
-    AgenticMode <--> SQLite
-    FastMode <--> Providers
-    AgenticMode <--> Providers
-    EvalRunner -->|"HTTP SSE Contract"| Sec
-```
+The [earlier Malay QA prototype](https://github.com/amirulhazym/malay-qa-bot-rag) used a linear search-and-generate flow. Its limitations shaped the current design.
 
----
+| Problem I encountered | Engineering decision | How to check it |
+| --- | --- | --- |
+| A paragraph could match the topic and still omit the relevant heading or table row. | Search smaller child chunks, then recover the parent section and breadcrumb. | Compare a hit in Studio with the cited page. |
+| Dense similarity alone struggled with exact identifiers and acronyms. | Fuse semantic and keyword rankings, rerank parents and expand ambiguous terms when confidence is low. | Compare the raw and expanded DR queries in the trace. |
+| “Hello bot” triggered search while “Hi, what is overtime?” could skip it. | Strip greeting wrappers, classify the remaining intent, and consult actual workspace permissions. | Run the [conversation suite](eval/datasets/v322_conversation_scenarios.jsonl). |
+| A generated answer could cite a real document yet reverse its numeric condition. | Evaluate the claim against evidence separately from checking the filename. | Inspect the [reversed inequality control](eval/datasets/v322_control_fixtures.jsonl). |
+| Generating fresh answers during each judge run made comparisons difficult. | Record answers once and replay the same inputs across evaluators. | Run the [offline example](eval/README.md). |
 
-## RAG Architecture Progression: Level 1 -> Level 2 (`Fast RAG`) -> Level 3 (`Agentic Tools`)
+## How it works
 
-1. **Level 1 (Linear RetrievalQA, `malay-qa-bot-rag` 2025 baseline):** Single-shot query -> top-k vector search -> prompt stuffing -> generation. No intent routing, no reranker confidence gate, no retries, and unreliable numeric lookups over tables.
-2. **Level 2 (`Fast RAG`, Default):** Bounded LangGraph state machine (`max_retries=2`). Runs deterministic Python `QueryRouter` (`direct`, `explain_previous`, `retry_previous`, `followup_lookup`, `single_collection`, `multi_doc_compare`), Attempt-0 hybrid Dense+Sparse RRF retrieval with automatic cross-collection fallback in `auto` mode, ONNX Cross-Encoder 3-band confidence gating (`tau_high=0.65`, `tau_low=0.25`), pre-emit `StreamingCitationGuard`, and bilingual `GracefulRefusal`.
-3. **Level 3 (`Agentic Tools`, Opt-In):** Bounded native tool-calling loop (`max_steps=5`) where the LLM plans multi-step research across 4 strictly read-only, collection-scoped tools (`list_kb_documents`, `hybrid_search`, `read_document_section`, `query_tabular_data`).
+### Technology stack
 
----
+| Layer | Implementation | Responsibility |
+| --- | --- | --- |
+| Browser | Next.js 15 App Router, React, TypeScript, Tailwind CSS | Chat, Markdown tables, citations, Studio and streamed updates |
+| API | Python 3.11, FastAPI, Pydantic v2, server-sent events | Validation, visitor ownership, quota enforcement and response streaming |
+| Orchestration | LangGraph and a bounded tool runner | Route, retrieve, inspect, retry, generate or decline |
+| Ingestion | Docling, RapidOCR, spreadsheet and text parsing | Read PDF, DOCX, XLSX, CSV, Markdown, TXT, PNG and JPEG |
+| Search | FastEmbed, ONNX Runtime, BGE-M3, BM25, Qdrant, BGE reranker | Hybrid retrieval, reciprocal rank fusion and passage scoring |
+| Persistence | SQLite WAL and Qdrant | Parent text, tables, chats, traces, spending ledger and vector indexes |
+| Inference | Ollama, DeepSeek and provider adapters | Local Qwen, owner-funded cloud and optional BYOK |
+| Evaluation | Python CLI, HTTP or JSONL adapters, OpenRouter Decisions, DeepSeek and local verifiers | Reproducible comparisons outside the serving process |
+| Delivery | Docker, GHCR, Altare Singapore, Vercel and GitHub Actions | Independently versioned API image, frontend build and CI checks |
 
-## OCR & Document Parsing Trade-Off (`Docling + RapidOCR` vs `PaddleOCR-VL-1.6`)
+### 1. Turn documents into searchable evidence
 
-| Parser Engine | Hardware Tier | Memory Footprint | CPU Speed | Role in `v3.2` |
-| :--- | :--- | :---: | :---: | :--- |
-| **Docling + RapidOCR ONNX** (`docling_rapidocr`) | 16 GB CPU workstation / `$0` HF Space | `~1.5 to 3.0 GB RAM` | `~1 to 2s / page` | **Active Default.** Unified layout-aware parsing across PDF, DOCX, XLSX, CSV, MD, TXT, PNG, and JPG without requiring a GPU. Falls back cleanly to PyMuPDF4LLM, `python-docx`, `openpyxl`, and RapidOCR when optional `docling` (`requirements-ocr.txt`) is not installed. |
-| **PaddleOCR-VL-1.6 (0.9B VLM)** (`paddleocr_vl`) | GPU (`>= 16 GB VRAM`) | `~8 to 10 GB RAM/VRAM` | Slow on CPU (OOM risk) | **Documented Optional Seam.** Listed in `DocumentParserRegistry` for GPU deployments needing dense chart or formula VLM OCR; excluded from CPU defaults to keep 16 GB hosts stable. |
-| **Cloud Vision OCR** (`cloud_vision`) | External Vision API (BYOK) | Minimal local RAM | API-bound | **Documented Optional Seam** for scanned pages requiring remote VLM OCR. |
+![Ingestion path from authorized upload through parsing to SQLite and Qdrant](docs/diagrams/ingest.svg)
 
----
+An accepted upload enters background processing. A content digest identifies duplicates. The parser preserves page and section information, and the chunker links each searchable child to its parent. SQLite also retains structured rows for exact calculations. Qdrant indexes semantic and sparse representations under the collection scope.
 
-## Verified Benchmark Results (`v3.0` -> `v3.1` Historical Baseline)
+**Why this split matters.** Search can find a short phrase without sacrificing the surrounding policy conditions. A total over spreadsheet rows can use a read-only database operation instead of relying on a model to add numbers from prose. The CPU path uses Docling and RapidOCR. GPU vision parsing and external vision OCR are optional extension points.
 
-> **Model Provenance Note:** Backend and evaluation code reference the rolling model alias `deepseek-flash`. As of Dec 2026, `deepseek-flash` resolves to **`DeepSeek-V4.1-Flash-1214`**. The live 12-sample benchmark numbers below were recorded on `2026-12-09` when `deepseek-flash` resolved to `DeepSeek-V4.1-Flash-1017` on a **16 GB RAM CPU-only Windows workstation** (`Ollama Qwen3.8-4B-Distill-GGUF:Q4_K_M` + FastEmbed ONNX `BAAI/bge-m3` / `bge-reranker-v2-m3-int8`); they are preserved as an honest historical baseline and have not been re-run on `1214`.
+### 2. Route, retrieve and answer
+
+![Main factual path through the conversation router, evidence checks and streamed citations](docs/diagrams/answer.svg)
+
+1. **Access and context.** The server resolves the visitor, checks ownership and abuse limits, and loads permitted history. A new explicit collection scope cannot silently reuse another collection’s evidence.
+2. **Direct replies.** Identity, help and workspace discovery use server capabilities or permitted metadata. A greeting does not become evidence for the next question.
+3. **Factual requests.** Hosted calls reserve capacity. The fast workflow fuses rankings and reranks parent passages. At the reviewed defaults, scores below 0.25 can trigger rejection or retry, scores at least 0.65 can bypass model grading, and the middle band uses the grader. These scores are relevance signals, not probabilities of correctness.
+4. **Alternative tool path.** The agent can call `list_kb_documents`, `hybrid_search`, `read_document_section` and `query_tabular_data`. A structured query need not traverse every vector-search step in the diagram.
+5. **Response.** Stream progress, text and citation events. When evidence remains insufficient, return a scoped refusal. The reader can inspect a source and an operator can review the trace.
+
+[Routing code](backend/app/agents/conversation_router.py) · [Retrieval recovery](backend/app/agents/retrieval_query.py) · [Fast workflow](backend/app/agents/graph.py) · [Tool runner](backend/app/agents/agentic_runner.py) · [Full architecture and failure paths](docs/Architecture.md)
+
+### 3. Evaluate the saved answer
+
+![Evaluation path from a frozen sample through two decision calls to a verdict and optional escalation](docs/diagrams/evaluate.svg)
+
+The [evaluation package](eval/) accepts recorded traces or HTTP responses. For Gemini Decision 2 and JEV, an evidence-only call scores support, relevance and citation entailment without seeing the reference answer. A second call compares evidence and answer with reference material. The framework stores the model choice separately from its composite verdict and deterministic refusal policy.
+
+The default verdict threshold is 0.70 on the mean of faithfulness, answer relevance and context recall. A cascade can ask DeepSeek for a second opinion when stage-one confidence falls below 0.85. The experiment below measures the price of that extra call.
+
+[Explore the three maps offline](docs/diagrams/Explore.html) · [Archify source files and rendering guide](docs/diagrams/README.md)
+
+## Engineering results
+
+### Local conversation regression study
+
+The same Windows workstation ran both revisions with real ONNX retrieval, embedded Qdrant and a stubbed language model. The 68 cases include 25 held-out cases. These timings describe the test environment.
+
+| Measurement | Earlier release | v3.2.2 candidate |
+| --- | ---: | ---: |
+| Correct routing decisions | 26/68 | **59/68** |
+| Held-out routing decisions | 14/25 | **24/25** |
+| Factual questions sent to a direct reply | 6/33 | **0/33** |
+| Answerable questions refused | 10/33 | 8/33 |
+| Read-only visitors advised to upload | 29 | **0** |
+| Median latency, 67 timed cases | 8.83 s | **3.59 s** |
+| 95th percentile latency | 13.78 s | **32.41 s** |
+| Peak process RSS | 2,533 MiB | 2,563 MiB |
+
+The common case got faster, but difficult questions became slower. Repeated reranking during retries is a candidate for request-local caching. The next measurement should compare the same difficult cases with and without caching.
+
+<details>
+<summary><strong>Earlier local and cloud inference study · v3.0 to v3.1</strong></summary>
+
+These historical runs used a 16 GB CPU workstation. The cloud baseline used a previous DeepSeek Flash revision. Model aliases can change over time.
 
 | Metric | `v3.0` Baseline (`LOCAL_ONPREM` CPU) | `v3.1` Upgraded (`LOCAL_ONPREM` CPU) | `v3.1` Upgraded (`CLOUD_API` `deepseek-flash`) |
 | :--- | :---: | :---: | :---: |
@@ -144,123 +155,107 @@ flowchart TD
 | **Headline BM-EN OT Query (`auto`)** | `310.56s` (`0` citations) | **`38.69s`** (`1` verified citation) | **`5.79s`** (`1` inline citation, **`72.0%` prefix cache hit**) |
 | **Direct Greeting (`Hai, apa khabar?`)** | `~25s+` (LLM router) | **`5.29s`** (`0ms` deterministic router) | **`0.67s`** (`TTFT 579ms`, `0` retrieval calls) |
 | **DeepSeek Prefix Context Cache Hit** | Not verified live | Local Ollama KV prefix cache | **`1,536 to 2,176` tokens/req (`72% to 84%` hit rate)** |
-| **Answerable Citation Reliability** | `0%` on 4B OT query | **`100%` (10/10)** verified citations | **`100%` (10/10)** verified inline citations |
-| **Unanswerable Trap Refusal Accuracy** | `100%` | **`100%` (2/2)** (`0` hallucinations) | **`100%` (2/2)** (`0` hallucinations, `10.8 to 16.3s`) |
 
-### 3-Judge Hybrid Evaluation Pipeline & Confidence Cascade (`arXiv:2609.26550`)
+The cloud and local paths have different privacy and compute requirements. The measured speedup combines model and pipeline changes. It cannot be attributed to one optimization.
 
-Measured live via `python -m eval_harness.runner` across **12 stratified samples** (`eval/reports/benchmark_report_v31.md` and `benchmark_report_v31_local.md`):
+[Cloud evaluation](eval/reports/benchmark_report_v31_cloud.md) · [Local evaluation](eval/reports/benchmark_report_v31_local.md) · [NLI evaluation](eval/reports/benchmark_report_v31_nli.md)
 
-| Benchmark Suite & Judge | Composite | Faithfulness | Relevancy | Context Prec / Recall | Refusal Acc | Pass Rate | Escalation % | P50 Latency | Total Cost | Score StdDev ($\sigma$) |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **`CLOUD_API` (`deepseek-flash`, 12 x 3 runs = 36 verdicts/judge)** | | | | | | | | | | |
-| `LocalNLIVerifier` (`mDeBERTa-v3` ONNX) | `0.8670` | `0.7870` | `0.9414` | `1.000 / 0.873` | `1.000` | **`100.0%`** | - | `1,818 ms` | **`$0.000000`** | **`0.000000`** |
-| `DeepSeekLLMJudge` (`deepseek-flash`) | `0.9995` | `0.9986` | `1.0000` | `0.972 / 1.000` | `1.000` | **`100.0%`** | - | `1,892 ms` | `$0.033362` | `0.000803` |
-| **`ConfidenceCascade` (`LocalNLI -> deepseek-flash @ 0.85`)** | **`0.9824`** | **`0.9744`** | **`0.9913`** | **`0.986 / 0.982`** | **`1.000`** | **`100.0%`** | **`66.7%`** | `4,093 ms` | **`$0.026804`** (`-19.7%`) | **`0.000000`** |
-| **`LOCAL_ONPREM` (`Qwen3.8-4B-Distill`, air-gapped 3-way)** | | | | | | | | | | |
-| `LocalNLIVerifier` (`mDeBERTa-v3` ONNX, 3 runs) | `0.8542` | `0.7598` | `0.9302` | `1.000 / 0.873` | `1.000` | **`100.0%`** | - | `1,579 ms` | **`$0.000000`** | **`0.000000`** |
-| `DeepSeekLLMJudge` (`ollama:Qwen3.8-4B`) | `1.0000` | `1.0000` | `1.0000` | `1.000 / 1.000` | `1.000` | **`100.0%`** | - | `23,779 ms` | `$0.000000` | `0.000000` |
-| **`ConfidenceCascade` (`LocalNLI -> ollama @ 0.85`)** | **`0.9790`** | **`0.9720`** | **`0.9825`** | **`1.000 / 0.982`** | **`1.000`** | **`100.0%`** | **`58.3%`** | **`1.80x` speedup** | **`$0.000000`** (`-41.7%` compute) | **`0.000000`** |
+</details>
 
-- **Honest Interpretation:** Raw agreement was `100%` (`Cohen's Kappa = 1.0000`) because every judge marked all 12 baseline outputs `PASS`; measuring true disagreement discrimination requires adding intentionally degraded outputs. In the cloud run, the cascade cut cost by `19.7%` while adding wall-clock latency (`0.53x`) on escalated items because both stages ran sequentially.
-- **Why Custom Structured-JSON Scoring Came Before Upstream `ragas`:** In the 2025 `malay-qa-bot-rag` pipeline, running upstream `ragas` across full knowledge bases on free-tier APIs hit RPM/TPM limits across generator and evaluator calls alongside unthrottled batch execution, causing partial failures that surfaced as `NaN` scores and `IndexError` on empty parsed lists. Direct structured-JSON scoring (`LLMAsAJudge`) and decision endpoints (`DecisionModelAsJudge`) were prioritized first for deterministic schema control and rate-limit resilience; a rate-limited upstream `ragas` adapter remains planned.
+### Can a cheaper judge catch a reversed inequality?
 
-### `v3.2.2` Local Conversational Reliability & Real ONNX Retrieval Benchmark (`5bda048` vs `v3.2.2`)
+On the same 12 controls repeated three times, a lexical baseline scored the correct and reversed inequalities identically. Gemini Decision 2 and JEV rejected the reversed claim. Both raw models also accepted one inappropriate refusal on every run. The framework’s refusal rule corrected those three verdicts per model.
 
-Measured like-for-like on Windows 11 (`12` CPU cores, real cached ONNX `BAAI/bge-m3` + `Qdrant/bm25` + `BAAI/bge-reranker-v2-m3`, `tau_low=0.25`, `tau_high=0.65`, disposable SQLite + embedded Qdrant with the 4 built-in seed Markdown documents, zero-cost stubbed LLM generation -> **`$0.00` billed**; NOT live production DeepSeek traffic):
+| Evaluator | Correct final decisions by run | Total | Median | USD for 36 decisions |
+| --- | --- | ---: | ---: | ---: |
+| Local lexical baseline | 11 / 11 / 11 | 33/36 | <1 ms | 0 |
+| Gemini Decision 2 | 12 / 12 / 12 | **36/36** | 1.12 s | 0.004475 reported |
+| TypeSafe JEV-1.16 | 12 / 12 / 12 | **36/36** | 1.11 s | 0.001238 reported |
+| DeepSeek Flash | 11 / 11 / 12 | 34/36 | 2.02 s | 0.025183 estimated |
+| Gemini then DeepSeek | 12 / 12 / 11 | 35/36 | 3.02 s | 0.026526 mixed |
+| JEV then DeepSeek | 11 / 11 / 11 | 33/36 | 2.84 s | 0.020209 mixed |
 
-| Metric | Baseline `5bda048` (Real ONNX, `n=68`) | Candidate `v3.2.2` (Real ONNX, `n=68`) | Held-Out `v3.2.2` (`n=25`) | Full HTTP Routing Matrix (`n=265`, fake embed) |
-| :--- | :---: | :---: | :---: | :---: |
-| **Action Accuracy** | `38.24%` (`26/68`) | **`86.76%` (`59/68`)** | **`96.00%` (`24/25`)** | `54.72%` -> **`89.43%`** |
-| **False-Direct Rate (over factual prompts)** | `18.18%` (`6/33`) | **`0.00%` (`0/33`)** | **`0.00%` (`0/12`)** | `7/166` -> **`1/166` (`0/109` dev)** |
-| **Paired `"Hi, "` Short-Prompt Flips to `direct`** | `9/12` (`75.0%`) | **`0/12` (`0.0%`)** | - | `9/12` -> **`0/12`** |
-| **False-Refusal Rate (over answerable prompts)** | `30.30%` (`10/33`) | **`24.24%` (`8/33`)** | **`0.00%` (`0/12`)** | - |
-| **Recall@3 (historical label: final `citation_hit_at_k`)** | `42.42%` (`14/33`) | **`51.52%` (`17/33`)** | `66.67%` (`8/12`) | - |
-| **Citation Support (historical label: filename presence)** | `51.52%` (`17/33`) | **`72.73%` (`24/33`)** | **`91.67%` (`11/12`)** | - |
-| **Read-Only Upload-CTA Violations** | `29` | **`0`** | **`0`** | **`0`** |
-| **Warm Latency `p50` / `p95` (`n=67`)** | `8,829 ms` / `13,776 ms` | **`3,591 ms`** / `32,410 ms` | **`3,368 ms`** / `14,762 ms` | `443 ms` / `1,068 ms` |
-| **Peak Process RSS** | `2,533.2 MiB` | `2,562.9 MiB` | - | `192.5 MiB` |
+Standalone Gemini and JEV cost approximately **82% and 95% less** than the estimated DeepSeek control total in this pilot. The result depends on the test set and pricing at the time. On 12 recorded application answers, both cascades cost more than DeepSeek alone. The gate sent 33 of 36 decisions to the second judge in each case.
 
-- **Key Verified Prompts:** `"Hi, can you tell me about you, and what can you do?"` (`R001`: `refusal` `22.7s` w/ upload CTA -> deterministic `product_help` `306ms`, `0` LLM/search calls), `"What is the DR failover target?"` (`R038`: `refusal` `13.3s` -> `retrieve` `6.1s` citing `disaster_recovery_failover_runbook.md` p.1), `"What are the RPO and RTO targets for Tier-1 Critical workloads?"` (`R039` -> `R040` `"What about Tier-3?"` -> `R041` `"Terangkan dalam BM"`), and `"Can I upload files?"` (`R033` read-only vs `R034` local admin).
-- **Metric Integrity Note:** In the stubbed-LLM run above, the historical labels `Recall@3` and `Citation Support` measured final SSE returned citation hits (`citation_hit_at_k`) and filename presence (`citation_filename_match`), not raw retriever candidate recall or semantic entailment. The updated `eval/eval_harness/v322_suite.py` now separates `citation_hit_at_k`, `doc_page_exact_match` (preventing cross-document page mismatch), `citation_filename_match`, `citation_identifier_valid`, `citation_coverage`, and explicitly reports `retrieval_recall_at_k=None`, `rerank_recall_at_k=None`, `citation_entailment=None`, and `billed_cost_usd=None` unless raw candidate lists or provider-reported billing exist.
-- **Honest Remaining Gaps:** The `8` dev refusals in the stubbed-LLM run are English-to-BM HR queries (e.g., `"What is the leave entitlement?"` against a Bahasa Melayu document) where the benchmark stub `QueryRewriter` returned raw English without live LLM translation; retry-exhausted turns also raised `p95` to `32.4s` when expanded reranking ran across retries. Live production validation on Altare + DeepSeek remains a separate post-rollout check.
+[Detailed results and limitations](docs/Benchmark-Notes.md) · [Evaluation design](docs/Eval-Subproject.md) · [Recalculate from the exported results](eval/analysis/README.md)
 
----
+## Deployment and data boundaries
 
-## Quickstart (`LOCAL_ONPREM`, `CLOUD_API`, & `$0/mo` Public Hosting)
+| | Public demo | Local installation |
+| --- | --- | --- |
+| Interface | Vercel | Next.js on your machine |
+| API and storage | Altare Singapore, single worker, embedded Qdrant and SQLite under /data | Docker Compose or configured local services |
+| Inference | DeepSeek or supported BYOK | Ollama Qwen or configured cloud provider |
+| Documents | Read-only for visitors | Writable when authorized |
+| Costs | Free hosting allocation plus metered inference | Hardware, electricity and any chosen API usage |
 
-### Option A: Local Containerized Stack (`Docker Compose`)
+The reference deployment has 4 GiB RAM, 1.25 CPU cores and 15 GiB disk. The application limits hosted usage to 10 questions per hour and 25 per day per IP, with a separate abuse limit of 60 per hour. Global settings target 500 questions and USD 0.70 per rolling day. Provider billing remains authoritative.
+
+Signed visitor sessions isolate conversations. Studio uses server-side authorization. Public BYOK destinations are restricted to approved HTTPS hosts. These controls do not provide organizational SSO or enterprise tenant administration. [Hosting costs](docs/Deployment-Zero-Cost.md) · [Deployment and rollback](docs/Deployment-Altare.md)
+
+## Run locally
+
+Use Docker with Compose, Git and a configured model provider. For local inference, start Ollama and make it reachable from the backend container. The first model download can take time.
 
 ```bash
-# 1. Configure runtime environment
+git clone https://github.com/amirulhazym/sovereign-agentic-rag.git
+cd sovereign-agentic-rag
+git switch --detach cba6ae6
 cp .env.example .env
-
-# 2. Optional: pull local quantized Qwen model for Private local mode
-ollama pull hf.co/empero-ai/Qwen3.8-4B-Distill-GGUF:Q4_K_M
-
-# 3. Start Qdrant, FastAPI backend, and Next.js frontend
-docker compose up --build -d
-
-# 4. Seed demo collections OR download and upload the 21 curated real public documents
-curl -X POST http://localhost:8000/api/v1/collections/seed
-python scripts/curate_real_kb.py --seed-api http://localhost:8000
-
-# Chat Workspace:       http://localhost:3000/chat
-# Developer Studio:     http://localhost:3000/studio
-# FastAPI OpenAPI Docs: http://localhost:8000/docs
 ```
 
-### Option B: Zero-Cost (`$0/mo`) Public Cloud Hosting (Altare Singapore + Vercel)
-
-Follow **[docs/Deployment-Altare.md](docs/Deployment-Altare.md)** and **[.env.altare.example](.env.altare.example)** to deploy `backend/` (`Dockerfile.altare` with embedded Qdrant + SQLite WAL on persistent `/data`) to Altare Free Singapore (`4096 MiB` RAM, `linux/amd64`) and `frontend/` to Vercel Free with `PUBLIC_DEMO_MODE=true`, `PUBLIC_DEMO_READONLY_KB=true`, `SERVER_LOCAL_LLM_ENABLED=false`, and `STUDIO_DEV_PIN` enabled. (Optional Hugging Face PRO / Qdrant Cloud reference remains in **[docs/Deployment-Zero-Cost.md](docs/Deployment-Zero-Cost.md)**.)
-
----
-
-## Documentation Index
-
-- **[Altare Free Singapore Deployment Guide (`docs/Deployment-Altare.md`)](docs/Deployment-Altare.md)** - Active `$0/mo` target: Altare `linux/amd64` + embedded Qdrant on `/data` + Vercel Free + beginner checklist.
-- **[Optional HF/Qdrant Cloud Reference (`docs/Deployment-Zero-Cost.md`)](docs/Deployment-Zero-Cost.md)** - Legacy alternative when a paid HF PRO Space or remote Qdrant cluster is used.
-- **[Product Requirements Document (`docs/PRD.md`)](docs/PRD.md)** - Problem statement, user stories, locked specifications, and non-functional requirements.
-- **[System Architecture Guide (`docs/Architecture.md`)](docs/Architecture.md)** - Component seams, SQLite & Qdrant schemas, LangGraph workflow, Agentic Tools, security boundaries, and SSE contracts.
-- **[Design System (`docs/Design-System.md`)](docs/Design-System.md)** - Approved warm-orange visual identity, dual-surface layout, responsive rules, and accessibility coverage.
-- **[Evaluation Pipeline Specification (`docs/Eval-Subproject.md`)](docs/Eval-Subproject.md)** - `BaseJudgeEvaluator` seam, `LLMAsAJudge`, `DecisionModelAsJudge`, `ConfidenceCascadeEvaluator`, and Cohen's Kappa reporting.
-- **[Standalone Evaluation Pipeline Guide (`eval/README.md`)](eval/README.md)** - Setup and CLI benchmark commands.
-- **[Next.js Frontend Workspace Guide (`frontend/README.md`)](frontend/README.md)** - `/chat` + `/studio` components, auth/visitor headers, typed SSE client, and verification commands.
-- **[Domain & Architecture Glossary (`GLOSSARY.md`)](GLOSSARY.md)** - Canonical project vocabulary.
-- **[Agent Engineering Rules (`AGENTS.md`)](AGENTS.md)** - Architectural invariants, TDD discipline, and verification commands.
-
----
-
-## Verified Test Suites (`218` Automated Tests)
+The checkout pins the reviewed candidate. Choose a provider in the private `.env` file. For the local path, pull the configured model. Cloud users can skip this command and configure their server-side credentials instead.
 
 ```bash
-# Backend unit, v3.2.2 conversational routing/quotas (Rara persona), ingestion, Docling/RapidOCR, tabular SQL, LangGraph, Agentic Tools, SSE & security tests (142 tests, ruff clean)
-cd backend && ruff check app tests && pytest tests -q
-
-# Standalone provider-agnostic evaluation pipeline, OpenRouter Decisions v1, metric integrity & 300-scenario validation tests (42 tests, ruff clean, zero backend imports)
-cd eval && ruff check eval_harness tests && pytest tests -q
-
-# Next.js workspace typecheck, ESLint, Vitest (34 tests) & production build
-cd frontend && npm run typecheck && npm run lint && npm test -- --run && npm run build
-
-# Download and checksum-verify all 21 real public KB documents (into gitignored data/real_kb/)
-python scripts/curate_real_kb.py --output-dir data/real_kb
+ollama pull hf.co/empero-ai/Qwen3.8-4B-Distill-GGUF:Q4_K_M
 ```
 
----
+```bash
+docker compose up --build -d
+curl -fsS http://localhost:8000/ready
+```
 
-## Known Limitations & Production Roadmap
+Once ready, seed the built-in examples on a writable local installation.
 
-- **Public Local LLM Feasibility & In-Process Ingestion RAM (`4,096 MiB` Free Container):** Serving-only (`bge-m3` + `bm25` + `bge-reranker-v2-m3`) measured `1,998.2 MB` RSS idle-loaded and `2,625.9 MB` RSS under `N=3` concurrent queries on Native Windows 11 (`OMP_NUM_THREADS=1`, `ORT_NUM_THREADS=1`). Heavy PDF/RapidOCR ingestion inside the same live serving process spiked to `4,154.7 MB` RSS (exceeding `4,096 MiB`), so production containers should serve pre-indexed knowledge bases or restart cleanly after admin uploads. Option A (co-hosting Ollama `Qwen3.8-4B-Distill`) is unsuitable inside `4,096 MiB` RAM.
-- **Single-Node Persistence & SQLite Rate Limiter:** SQLite WAL (now backing `collections`, `parent_chunks`, `tabular_datasets`, sessions, traces, AND persistent rate-limit/spend events) and FastAPI `BackgroundTasks` are designed for single-container deployment. Multi-replica horizontal scaling requires PostgreSQL, Redis-backed rate-limit counters, and an external worker queue (ARQ/Celery).
-- **Public Local LLM Feasibility (Option A vs Option B):** Option B (`Fast cloud` DeepSeek + optional BYOK, `SERVER_LOCAL_LLM_ENABLED=false`) is the active public launch configuration. Option A (co-hosting Ollama `Qwen3.8-4B-Distill` inside a public free container alongside FastEmbed ONNX) requires dedicated Linux AMD64 container RAM validation and currently exceeds free `4096 MiB` container memory budgets comfortably.
-- **Visitor Identity vs Full Enterprise SSO:** Public demonstration mode enforces signed per-visitor session isolation (`visitor_id` cookie + `X-Visitor-Token`) and HMAC-signed Studio Admin auth (`STUDIO_DEV_PIN`), which protects anonymous portfolio visitors from reading each other's chats or mutating the shared KB. Full multi-tenant enterprise SaaS requires OAuth2/OIDC SSO and per-organization RBAC.
-- **GPU Multimodal VLM OCR (`PaddleOCR-VL-1.6`):** `DoclingRapidOCRParser` runs reliably inside 16 GB CPU RAM; `PaddleOCR-VL-1.6` (0.9B VLM) remains an optional GPU extension seam in `DocumentParserRegistry` to prevent 8 to 10 GB RAM OOM failures on free CPU tiers.
-- **Upstream `ragas` Adapter & Live Paid Decision Benchmarks:** `DecisionModelAsJudge` (`google/gemini-decision-2` and `typesafe/jev-1.16` via native OpenRouter Decisions API v1 using `OPENROUTER_API_KEY`, evaluation-only) and non-DeepSeek `LLMAsAJudge` adapters are verified via mocked HTTP contract tests; live paid runs over `v322_control_fixtures.jsonl` and `golden_dataset_v32_multiformat.jsonl` require explicit owner API budget approval. A rate-limited upstream `ragas` adapter remains planned.
-- **Container Build & Physical Device Verification:** Responsive layouts across all `14` viewports (`320x640` through `1920x1080`, mobile landscape `844x390`, `390x520` keyboard height, and `200%` text scaling) are verified in Chromium Playwright emulation; physical iOS Safari / Android Chrome virtual-keyboard testing and Linux AMD64 `Dockerfile.altare` container builds remain manual post-PR checks (Docker CLI is not installed on the local Windows workstation).
+```bash
+curl -fsS -X POST http://localhost:8000/api/v1/collections/seed
+```
 
----
+Open [Chat](http://localhost:3000/chat), [Developer Studio](http://localhost:3000/studio) or the [API reference](http://localhost:8000/docs). For a read-only public instance use the [authenticated deployment procedure](docs/Deployment-Altare.md).
 
-## Author
+### Evaluate without a server or API key
 
-**Amirulhazym** | [GitHub](https://github.com/amirulhazym) · [Previous Prototype (`malay-qa-bot-rag`)](https://github.com/amirulhazym/malay-qa-bot-rag)
+From an activated Python 3.11 environment at the repository root, run the small recorded example.
+
+```bash
+cd eval
+python -m pip install -e .
+rag-eval --dataset examples/generic_dataset.jsonl --trace-file examples/generic_recorded_trace.jsonl --judges local_nli --jev-backend lexical --runs 2
+```
+
+This checks the CLI and reporting path using two examples. The lexical scorer differs from the optional multilingual ONNX verifier. [Setup, tests and provider selection](eval/README.md)
+
+## Verification and open work
+
+The reviewed candidate reported **229 automated tests** across the backend (142), evaluation suite (53, including L1-L6 regressions) and frontend (34). The separate 300-scenario dataset spans 14 categories. These counts describe different checks.
+
+| Remaining issue | Next verification |
+| --- | --- |
+| Slow retries and cross-language refusals | Replay the slowest queries with a real rewriter and measure duplicate reranking. |
+| Confidence and cost reporting | Compare raw and policy verdicts on new labeled cases. Show negative savings and missing billing data explicitly. |
+| Large PDF ingestion on a small server | Test a disposable Linux volume under the same resource limits. Keep heavy OCR offline meanwhile. |
+| Mobile keyboard and accessibility | Repeat table, drawer and last-message checks on physical Android and iOS devices. |
+| Reusable evaluation package | Test a wheel outside the source tree and integrate another application through the recorded adapter. |
+
+## Explore the repository
+
+| Goal | Guide |
+| --- | --- |
+| Understand product boundaries | [Requirements](docs/PRD.md) · [Glossary](GLOSSARY.md) |
+| Trace a request or inspect storage | [Architecture](docs/Architecture.md) |
+| Work on chat and Studio | [Frontend setup](frontend/README.md) · [Design system](docs/Design-System.md) |
+| Replay an evaluation without API keys | [Evaluation quickstart](eval/README.md) · [Metric definitions](docs/Eval-Subproject.md) |
+| Operate the demo | [Hosting and costs](docs/Deployment-Zero-Cost.md) · [Altare rollout](docs/Deployment-Altare.md) |
+| Contribute and run checks | [Engineering guide](AGENTS.md) |
+
+Built by [Amirulhazym](https://github.com/amirulhazym) · [Earlier Malay QA prototype](https://github.com/amirulhazym/malay-qa-bot-rag)

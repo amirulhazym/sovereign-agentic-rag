@@ -1,14 +1,13 @@
 # Product Requirements Document: `sovereign-agentic-rag` (`v3.2.2`)
 
-> **Status:** `v3.2.2` complete (`R1` to `R5` + `R2` public-demo security hardening + UI/UX redesign + 3-layer quota/spend safeguards + conversational reliability, safe acronym retrieval recovery, live capabilities endpoint, and 300-scenario bilingual evaluation suite). Covered by `206` automated tests (`142` backend, `30` eval, `34` frontend) and 14-viewport + `200%` text Playwright verification.
-> **Owner:** Amirulhazym
-> **Lineage:** Successor to [`malay-qa-bot-rag`](https://github.com/amirulhazym/malay-qa-bot-rag) (`v1` local FAISS, `v2` Pinecone + Gemini). Release history: `v3.0` (bounded LangGraph + hybrid retrieval) -> `v3.1` (dual-surface UI, confidence gating, hybrid evaluation) -> `v3.2` (provider-agnostic registry, multi-format Docling + tabular SQL, Level 3 Agentic Tools, warm-orange UI redesign, server-enforced public-demo security, Altare Singapore templates) -> `v3.2.2` (shared deterministic pre-retrieval conversation router, `GET /api/v1/capabilities`, distinct `ABUSE_RATE_LIMIT_EXCEEDED` vs hosted quota, safe domain acronym expansion, permission-aware mobile UX, and 300-scenario evaluation suite).
+> v3.2.2 is the candidate reviewed in [PR #1](https://github.com/amirulhazym/sovereign-agentic-rag/pull/1). Confirm deployed behavior against the API version. See [benchmark limitations](Benchmark-Notes.md).
+> Owner: [Amirulhazym](https://github.com/amirulhazym) · [Earlier prototype](https://github.com/amirulhazym/malay-qa-bot-rag)
 
 ---
 
 ## 1. Executive Summary
 
-`sovereign-agentic-rag` is a collection-scoped **Agentic Retrieval-Augmented Generation** platform that runs at `$0/mo` infrastructure cost and keeps retrieval strictly inside the tenant boundary.
+`sovereign-agentic-rag` is a collection-scoped **Agentic Retrieval-Augmented Generation** platform that uses a free hosting allocation for the reference demo and scopes retrieval to permitted collections.
 
 - **Two inference modes:** `LOCAL_ONPREM` (**Private local**: Ollama, air-gapped, sized for a 16 GB RAM CPU workstation) and `CLOUD_API` (**Fast cloud**: any OpenAI-compatible, Anthropic, or Google Gemini endpoint; default `deepseek-flash`).
 - **Two retrieval modes:** **Fast RAG** (Level 2 bounded LangGraph state machine) and **Agentic Tools** (Level 3 bounded native tool-calling loop, `max_steps=5`).
@@ -96,12 +95,12 @@ Auditing `malay-qa-bot-rag` (`v1`/`v2`) and early `v3` prototypes surfaced five 
 
 | Requirement | Target | Status |
 | :--- | :--- | :--- |
-| Infrastructure hosting cost | `$0/mo` | Ready (Vercel Free + Altare Free Singapore + embedded Qdrant; live deploy pending approval) |
+| Infrastructure hosting cost | `$0/mo` | Ready (Vercel Free + Altare Free Singapore + embedded Qdrant; candidate backend rollout tracked separately) |
 | Local memory footprint | Stable on 16 GB RAM CPU-only host | Verified (`Qwen3.8-4B-Distill` Q4_K_M + ONNX FastEmbed) |
-| Hosted LLM spend protection | Bounded per visitor IP | Verified (`10/hr, 25/day`, proxy-header safe, BYOK bypass) |
+| Hosted LLM spend protection | Bounded per visitor IP | Configured at 10/hour and 25/day. Verify deployed proxy behavior separately. |
 | Public demo security controls | Studio auth, visitor isolation, read-only KB, SSRF block, 413 cap | Verified (`backend/tests/test_r2_security_hardening.py`) |
 | Responsive UI/UX | Zero horizontal overflow across phone, tablet, desktop | Verified across 14 Playwright viewports (`320px` to `1920px` + landscape + `200%` zoom) |
-| Automated test coverage | Green across backend, eval, and frontend | `206/206` passing (`142` backend, `30` eval, `34` frontend) |
+| Automated test coverage | Green across backend, eval, and frontend | `229/229` passing (`142` backend, `53` eval, `34` frontend) |
 
 ---
 
@@ -113,3 +112,14 @@ Auditing `malay-qa-bot-rag` (`v1`/`v2`) and early `v3` prototypes surfaced five 
 - Enterprise OAuth2/OIDC SSO and multi-organization RBAC (public demos use signed anonymous visitor isolation + Studio Admin PIN auth).
 - Multi-replica horizontal scaling (PostgreSQL, Redis-backed rate limits, external worker queues).
 - Live paid benchmark execution of `DecisionModelAsJudge` on `golden_dataset_v32_multiformat.jsonl` (contract-verified via mocked HTTP transports; requires user API keys at runtime).
+
+## Acceptance scenarios for the release candidate
+
+| User | Task | Observable outcome |
+| --- | --- | --- |
+| First-time visitor | Ask Rara what she can do in a workspace with no documents | Explain actual capabilities without spending a hosted question or promising upload access |
+| Policy reader | Add a greeting to an overtime question | Preserve the factual intent and cite permitted evidence or ask for missing context |
+| Operator | Compare a wrong answer with its source | Inspect the trace and identify the stage where evidence was lost |
+| Evaluator | Replay two saved examples offline | Produce a report without a server or provider key |
+
+A browser preview proves frontend compatibility only. Record backend revision and a physical-device check separately. [Capture guide](Visual-Evidence.md)

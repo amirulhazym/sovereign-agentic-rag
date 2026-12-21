@@ -1,5 +1,9 @@
 # Agent Instructions (`sovereign-agentic-rag`)
 
+## Release evidence
+
+Keep the serving revision, evaluator revision and deployed image digest separate. Preserve historical reports. For new comparisons include the fixture count, repetitions, raw versus policy decisions, evidence provenance and reported versus estimated costs. Validate the [offline example](eval/README.md) before running paid evaluations. Never commit API keys, personal traces or unredacted request logs.
+
 Authoritative engineering guide for AI coding agents working in this repository.
 
 ## 1. Context Pointers (Read Before Acting)
@@ -66,7 +70,7 @@ Every code change follows **Red -> Verify Red -> Green -> Verify Green -> Refact
 ruff check app tests
 pytest tests -q
 
-# Standalone evaluation pipeline, OpenRouter Decisions v1 & 300-scenario validation tests (42 tests, run inside eval/)
+# Standalone evaluation pipeline, OpenRouter Decisions v1, L1-L6 & 300-scenario validation tests (53 tests, run inside eval/)
 ruff check eval_harness tests
 pytest tests -q
 python -m eval_harness.runner --dataset datasets/golden_dataset.jsonl --runs 3
