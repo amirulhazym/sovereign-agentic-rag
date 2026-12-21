@@ -1,6 +1,6 @@
 # Product Requirements Document: `sovereign-agentic-rag` (`v3.2.2`)
 
-> v3.2.2 is the candidate reviewed in [PR #1](https://github.com/amirulhazym/sovereign-agentic-rag/pull/1). Confirm deployed behavior against the API version. See [benchmark limitations](Benchmark-Notes.md).
+> **v3.2.2** is merged on `main` ([PR #1](https://github.com/amirulhazym/sovereign-agentic-rag/pull/1)). Confirm live deployed behavior against the API `/health` version and `/api/v1/capabilities`. See [benchmark limitations](Benchmark-Notes.md).
 > Owner: [Amirulhazym](https://github.com/amirulhazym) · [Earlier prototype](https://github.com/amirulhazym/malay-qa-bot-rag)
 
 ---
@@ -95,7 +95,7 @@ Auditing `malay-qa-bot-rag` (`v1`/`v2`) and early `v3` prototypes surfaced five 
 
 | Requirement | Target | Status |
 | :--- | :--- | :--- |
-| Infrastructure hosting cost | `$0/mo` | Ready (Vercel Free + Altare Free Singapore + embedded Qdrant; candidate backend rollout tracked separately) |
+| Infrastructure hosting cost | `$0/mo` | Vercel Free + Altare Free Singapore + embedded Qdrant (free GHCR image builds via GitHub Actions) |
 | Local memory footprint | Stable on 16 GB RAM CPU-only host | Verified (`Qwen3.8-4B-Distill` Q4_K_M + ONNX FastEmbed) |
 | Hosted LLM spend protection | Bounded per visitor IP | Configured at 10/hour and 25/day. Verify deployed proxy behavior separately. |
 | Public demo security controls | Studio auth, visitor isolation, read-only KB, SSRF block, 413 cap | Verified (`backend/tests/test_r2_security_hardening.py`) |
@@ -113,7 +113,7 @@ Auditing `malay-qa-bot-rag` (`v1`/`v2`) and early `v3` prototypes surfaced five 
 - Multi-replica horizontal scaling (PostgreSQL, Redis-backed rate limits, external worker queues).
 - Live paid benchmark execution of `DecisionModelAsJudge` on `golden_dataset_v32_multiformat.jsonl` (contract-verified via mocked HTTP transports; requires user API keys at runtime).
 
-## Acceptance scenarios for the release candidate
+## Acceptance scenarios for v3.2.2
 
 | User | Task | Observable outcome |
 | --- | --- | --- |
