@@ -127,6 +127,8 @@ class AgenticRAGWorkflow:
         inference_mode: Literal["LOCAL_ONPREM", "CLOUD_API"] = "LOCAL_ONPREM",
         language_filter: str | None = None,
         doc_type_filter: str | None = None,
+        can_upload_documents: bool = True,
+        social_intro: str = "",
     ) -> AsyncIterator[WorkflowEvent]:
         """Execute LangGraph workflow and yield live node_status, token, citations, and done."""
         start_time = time.perf_counter()
@@ -174,6 +176,9 @@ class AgenticRAGWorkflow:
             "validated_citations": [],
             "citation_mode": "none",
             "refusal_triggered": False,
+            "refusal_reason": "",
+            "can_upload_documents": can_upload_documents,
+            "social_intro": social_intro,
             "cache_hit_tokens": 0,
             "prompt_tokens": 0,
             "completion_tokens": 0,
@@ -218,6 +223,7 @@ class AgenticRAGWorkflow:
                 ttft_ms=final_state.get("ttft_ms", 0),
                 latency_ms=total_ms,
                 refusal_triggered=final_state.get("refusal_triggered", False),
+                refusal_reason=final_state.get("refusal_reason", ""),
                 routed_collection_id=final_state.get("routed_collection_id", collection_id),
                 routed_collection_name=final_state.get(
                     "routed_collection_name", collection_name or collection_id
