@@ -1,0 +1,133 @@
+direction right
+colorMode outline
+styleMode plain
+typeface clean
+
+Web [label: "01  Web clients | Vercel", color: orange] {
+  Visitor [icon: user, label: "Visitor | EN / BM"]
+  Chat [icon: message-square, label: "Next.js /chat"]
+  Source [icon: book-open, label: "Answer and source drawer"]
+  Admin [icon: user-check, label: "Operator"]
+  Studio [icon: monitor, label: "Developer Studio"]
+}
+Service [label: "02  Altare Singapore | FastAPI | one worker", color: orange] {
+  Boundary [label: "Access and conversation", color: red] {
+    Entry [icon: shield, label: "Signed visitor + abuse limit"]
+    Memory [icon: layers, label: "Session owner + cited context"]
+    Router [icon: git-branch, label: "Conversation router"]
+    Help [icon: info, label: "Rara | capabilities and help"]
+    Budget [icon: lock, label: "Hosted quota + spend ledger"]
+    Auth [icon: key, label: "Studio PIN + signed token"]
+    Inspect [icon: activity, label: "Traces / KB / health / reports"]
+  }
+  Retrieval [label: "Fast RAG | LangGraph", color: green] {
+    Scope [icon: filter, label: "Collection scope + query expansion"]
+    Hybrid [icon: search, label: "Dense + BM25 / RRF"]
+    Rank [icon: list, label: "Parent context + ONNX reranker"]
+    Grade [icon: check-circle, label: "Evidence grading"]
+    Rewrite [icon: refresh-cw, label: "Rewrite | max 2 retries"]
+    Generate [icon: file-text, label: "Grounded answer or refusal"]
+  }
+  Agent [label: "Agentic Tools", color: purple] {
+    Plan [icon: cpu, label: "Planner | max 5 steps"]
+    Read [icon: folder, label: "List documents / read section"]
+    SearchTool [icon: search, label: "Hybrid search tool"]
+    SQL [icon: database, label: "Read-only table query"]
+  }
+  Delivery [icon: send, label: "SSE | steps, tokens, citations, done"]
+  Ingest [label: "Authorized ingestion", color: blue] {
+    Upload [icon: upload, label: "Seed or upload / deduplicate"]
+    Parse [icon: file, label: "Docling / RapidOCR / tables"]
+    Split [icon: layers, label: "Page, breadcrumb, parent and child"]
+    Embed [icon: cpu, label: "BGE-M3 + sparse BM25"]
+  }
+  Data [label: "Persistent /data", color: green] {
+    DB [icon: database, label: "SQLite WAL | metadata, tables, sessions, traces"]
+    Vector [icon: database, label: "Embedded Qdrant | child vectors"]
+    Files [icon: hard-drive, label: "Documents and model cache"]
+  }
+}
+Models [label: "03  Inference options", color: purple] {
+  Adapter [icon: settings, label: "Provider adapter"]
+  Hosted [icon: cloud, label: "DeepSeek | owner key"]
+  BYOK [icon: key, label: "Allowed BYOK endpoints"]
+  Local [icon: server, label: "Ollama Qwen | local install only"]
+}
+Evaluation [label: "04  Separate evaluation process | rag-eval", color: blue] {
+  Dataset [icon: file-text, label: "Cases + recorded JSONL or HTTP adapter"]
+  Runner [icon: terminal, label: "Pair sample ID and repetition"]
+  NLI [icon: cpu, label: "Lexical or ONNX NLI"]
+  Judge [icon: cloud, label: "DeepSeek LLM judge"]
+  Decision [icon: cloud, label: "OpenRouter | Gemini Decision 2 or JEV"]
+  Rubric [icon: layers, label: "Evidence-only call then reference call"]
+  Policy [icon: check-square, label: "Raw choice / composite / refusal rules"]
+  Gate [icon: git-branch, label: "Optional confidence cascade"]
+  Second [icon: cloud, label: "DeepSeek second opinion"]
+  Metrics [icon: bar-chart, label: "Agreement, refusal, latency, signed costs"]
+  Reports [icon: file-text, label: "JSON + Markdown"]
+}
+Visitor > Chat: Question and scope
+Chat > Entry: HTTPS POST chat stream
+Entry > Memory
+Memory <> DB: Authorized history
+Memory > Router
+Router > Help: Direct
+DB > Help: Permitted metadata
+Help > Delivery: No retrieval
+Router > Budget: Evidence required
+Budget <> DB: Hosted spend
+Budget > Scope: Fast
+Budget > Plan: Agentic
+Scope > Hybrid
+Hybrid <> Vector: Ranked hits
+Hybrid > Rank
+DB > Rank: Parents
+Rank > Grade
+Grade > Rewrite: Weak evidence
+Rewrite > Scope
+Grade > Generate: Ready or exhausted
+Generate > Delivery
+Plan <> Read
+Plan <> SQL
+Plan <> SearchTool
+Read <> DB
+SQL <> DB
+SearchTool <> Hybrid: Tool results return to planner
+Plan > Delivery: Answer or refusal
+Plan <> Adapter
+Generate <> Adapter: Supported answer
+Grade --> Adapter: Conditional grading
+Adapter > Hosted
+Adapter > BYOK
+Adapter > Local: On premises
+Delivery > Source: Stream
+Source > Visitor: Inspect citations
+Delivery > DB: Persist turn and trace
+Admin > Studio
+Studio > Auth
+Auth > Inspect
+Inspect <> DB
+Auth > Upload: Authorized writes
+Upload > Files
+Upload > Parse
+Parse > DB: Structured rows
+Parse > Split
+Split > DB: Parent passages
+Split > Embed
+Embed > Vector
+Dataset > Runner
+Runner --> Entry: HTTP mode only
+Runner > NLI
+Runner > Judge
+Runner > Decision
+Decision > Rubric
+Rubric > Policy
+NLI > Policy
+Judge > Policy
+Policy > Metrics: Standalone
+Policy > Gate: Cascade enabled
+Gate > Second: Uncertain
+Gate > Metrics: Accepted
+Second > Metrics
+Metrics > Reports
+Reports --> Inspect: Available report files
