@@ -1,8 +1,8 @@
 # Altare Free Singapore Deployment Guide (`docs/Deployment-Altare.md`)
 
-> **Deployment Status:** Configuration and code preparation are complete; live container build verification (`docker build`) and public Altare/Vercel deployment have **not** been executed yet. Follow this beginner-friendly checklist only when you approve going live.
+> **Deployment & Rollout Status (`v3.2.2`):** Code, tests, and deployment templates are prepared on `fix/v3.2.2-conversation-reliability`; Docker `linux/amd64` container image build (`Dockerfile.altare`), GHCR image push, and live Altare backend rollout remain manual owner-authorized steps (Docker CLI is not installed on the local Windows workstation). Never assume a GitHub branch push or Vercel frontend preview automatically updates the Altare backend container.
 
-This guide deploys **Sovereign Agentic RAG (`v3.2`)** with **`$0/mo` hosting infrastructure** (Altare Free Singapore backend + embedded Qdrant on `/data` + SQLite WAL on `/data` + Vercel Free frontend) paired with **controlled, owner-funded DeepSeek cloud inference** (**Option B** public launch). Recruiters open your URL and chat immediately without signing up or supplying an API key.
+This guide deploys **Sovereign Agentic RAG (`v3.2.2`)** with **`$0/mo` hosting infrastructure** (Altare Free Singapore backend + embedded Qdrant on `/data` + SQLite WAL on `/data` + Vercel Free frontend) paired with **controlled, owner-funded DeepSeek cloud inference** (**Option B** public launch). Recruiters open your URL and chat immediately without signing up or supplying an API key.
 
 ---
 
@@ -99,12 +99,18 @@ Measured with real cached FastEmbed ONNX models (`BAAI/bge-m3`, `Qdrant/bm25`, `
    - `RATE_LIMIT_ENABLED` = `true`
    - `RATE_LIMIT_QUERIES_PER_HOUR` = `10`
    - `RATE_LIMIT_QUERIES_PER_DAY` = `25`
+   - `RATE_LIMIT_EXEMPT_DETERMINISTIC_REPLIES` = `true` *(exempts zero-LLM social/help/metadata turns from paid cloud quota while still enforcing `60/hr` anti-abuse on every request)*
    - `ABUSE_RATE_LIMIT_PER_HOUR` = `60`
    - `GLOBAL_DAILY_HOSTED_QUERIES` = `500` *(supports up to 20 users hitting 25/day each, or more visitors sending fewer queries)*
    - `GLOBAL_DAILY_SPEND_CAP_USD` = `0.70` *(hard rolling 24h cap persisted in SQLite)*
    - `CORS_ORIGINS` = `["https://PLACEHOLDER.vercel.app"]` *(you will update this right after Vercel gives you the real URL!)*
 8. Deploy the container and copy your Altare HTTPS URL (example: `https://my-rag.altare.example`).
 9. Check `/health` in a browser: `https://<your-altare-url>/health` should return `{"status":"ok",...}`.
+
+### 4.1 GHCR Image Flow, Manual Backend Rollout & Frontend Compatibility (`v3.2.2`)
+
+- **GHCR Image & Manual Altare Rollout:** When Altare pulls a prebuilt `linux/amd64` image from GitHub Container Registry (`ghcr.io/<owner>/sovereign-agentic-rag:<tag>`), build and push the `Dockerfile.altare` image explicitly on a Linux AMD64 builder, record the previous working image digest for rollback, and trigger the Altare redeploy manually while preserving the persistent `/data` mount (`/data/sqlite`, `/data/qdrant`, `/data/models`). Merging a PR to GitHub `main` does **not** automatically publish a GHCR image or redeploy Altare.
+- **Zero-Downtime Bidirectional Compatibility (`5bda048` <-> `v3.2.2`):** If Vercel deploys the `v3.2.2` frontend while Altare still runs `5bda048`, `fetchRuntimeCapabilities()` treats `404` or missing boolean fields on `GET /api/v1/capabilities` safely as `null` without crashing. Conversely, if Altare upgrades to `v3.2.2` before Vercel redeploys, all new SSE `done` metadata fields (`conversation_action`, `refusal_reason`) are additive and optional, preserving every legacy `v3.2` contract field.
 
 ---
 

@@ -1,8 +1,8 @@
-# Sovereign Agentic RAG (`sovereign-agentic-rag` v3.2)
+# Sovereign Agentic RAG (`sovereign-agentic-rag` v3.2.2)
 
-**A bilingual (EN / BM / BM-EN Code-Switching), provider-agnostic Agentic RAG platform built for `$0/mo` hosting infrastructure paired with controlled owner-funded DeepSeek cloud inference (zero signup, zero API key required for first-time visitors), local Ollama Qwen on-prem sovereignty, optional session-only BYOK (free or paid models), Level 2 `Fast RAG` + Level 3 `Agentic Tools`, Docling + RapidOCR ingestion with deterministic SQL tabular aggregation, server-enforced public-demo security, and a 3-Judge Hybrid evaluation pipeline.**
+**A bilingual (EN / BM / BM-EN Code-Switching), provider-agnostic Agentic RAG platform built for `$0/mo` hosting infrastructure paired with controlled owner-funded DeepSeek cloud inference (zero signup, zero API key required for first-time visitors), local Ollama Qwen on-prem sovereignty, optional session-only BYOK (free or paid models), shared pre-retrieval conversational routing (`Fast RAG` + `Agentic Tools`), safe domain acronym retrieval recovery, Docling + RapidOCR ingestion with deterministic SQL tabular aggregation, server-enforced public-demo security, and a 3-Judge Hybrid + 300-scenario bilingual evaluation pipeline.**
 
-> **Release Status (`v3.2`):** End-to-end across **Backend (`backend/`)**, **Dual-Surface Next.js UI (`frontend/`: `/chat` Workspace + `/studio` Developer Console)**, **Standalone Evaluation Pipeline (`eval/`)**, **21 Curated Real Public KB Manifest (`data/real_kb_manifest.json`)**, **Server-Enforced Public Demo Security**, **SQLite-Persisted Rate/Spend Safeguards**, and **`$0/mo` Altare Singapore Deployment Templates (`Dockerfile.altare`, `.env.altare.example`, `docs/Deployment-Altare.md`, `frontend/vercel.json`)**. Live Altare/Vercel public deployment and Docker image build verification remain pending owner approval / container tooling.
+> **Release Status (`v3.2.2`):** End-to-end across **Backend (`backend/`)**, **Dual-Surface Next.js UI (`frontend/`: `/chat` Workspace + `/studio` Developer Console)**, **Standalone Evaluation Pipeline (`eval/` including 300 reviewed bilingual scenarios)**, **Shared Pre-Retrieval Conversational Routing & Live Capabilities (`GET /api/v1/capabilities`)**, **21 Curated Real Public KB Manifest (`data/real_kb_manifest.json`)**, **Server-Enforced Public Demo Security**, **SQLite-Persisted Rate/Spend Safeguards**, and **`$0/mo` Altare Singapore Deployment Templates (`Dockerfile.altare`, `.env.altare.example`, `docs/Deployment-Altare.md`, `frontend/vercel.json`)**. Docker `linux/amd64` container image build and manual Altare backend rollout remain separate owner-authorized steps (Docker CLI is absent on the local Windows workstation).
 
 ---
 
@@ -13,15 +13,17 @@
 | **Hosting Infrastructure (`$0/mo` Target)** | **Vercel Free** (`frontend/`), **Altare Free Singapore** (`linux/amd64`, `4096 MiB` RAM, ~`1.25` CPU, `15360 MiB` disk, `Dockerfile.altare`), and **Embedded Qdrant** on persistent `/data` volume (replaces HF Spaces Free Docker, which now requires paid PRO, and distant Qdrant Cloud free regions). |
 | **Public Default Cloud Inference (`Fast cloud`)** | **Server-managed DeepSeek (`deepseek-flash` -> `DeepSeek-V4.1-Flash-1214`)** funded by the project owner with Prefix Context Caching (`72% to 84%` measured hit rate). Recruiters and hiring teams open the site and get real grounded answers, citations, and multi-turn chat **immediately without an account or API key**. |
 | **Local / On-Prem Inference (`Private local`)** | **Ollama Qwen3.8 (`Qwen3.8-4B-Distill` / `9B`)** + local FastEmbed ONNX (`bge-m3` + `bge-reranker-v2-m3-int8`) preserved for air-gapped local development and on-premises deployments; exempt from paid cloud quotas (`RATE_LIMIT_EXEMPT_LOCAL_MODE=true`). |
-| **3-Layer Cost & Abuse Safeguards** | (1) **Per-IP Cloud Quota:** `10/hr, 25/day` (`1` question = `1` quota for both `Fast RAG` and `Agentic Tools`) with friendly `429` wait guidance + 1-click **`Use your own API key (BYOK)`** recovery button. (2) **Global Daily Safeguards (SQLite-Persisted):** `GLOBAL_DAILY_SPEND_CAP_USD=0.70` (~RM 3/day) with pre-execution conservative reservation and `GLOBAL_DAILY_HOSTED_QUERIES=500` (up to `20` users hitting `25/day` each). (3) **Separate Anti-Abuse Guard:** `60 req/hr` per IP applied to all traffic including BYOK and `/providers/test`. |
+| **3-Layer Cost & Abuse Safeguards** | (1) **Per-IP Cloud Quota:** `10/hr, 25/day` (`1` question = `1` quota for both `Fast RAG` and `Agentic Tools`; zero-LLM deterministic turns exempt via `RATE_LIMIT_EXEMPT_DETERMINISTIC_REPLIES=true`) with friendly `429` wait guidance + 1-click **`Use your own API key (BYOK)`** recovery button. (2) **Global Daily Safeguards (SQLite-Persisted):** `GLOBAL_DAILY_SPEND_CAP_USD=0.70` (~RM 3/day) with pre-execution conservative reservation and `GLOBAL_DAILY_HOSTED_QUERIES=500` (up to `20` users hitting `25/day` each). (3) **Separate Anti-Abuse Guard:** `60 req/hr` per IP (`ABUSE_RATE_LIMIT_EXCEEDED`, `byok_bypassable=false`, never suggesting BYOK) metered on every request including deterministic replies, BYOK, and `/providers/test`. |
 | **First-Class Optional BYOK (Free & Paid Models)** | Visitors, developers, and reviewers can supply any compatible free-tier or paid provider key (DeepSeek, OpenAI, Anthropic, Google Gemini, OpenRouter free/paid, Groq, Together AI, Ollama, or custom OpenAI-compatible) in React memory only (never stored in `localStorage`, cookies, or SQLite). BYOK bypasses owner-funded DeepSeek quotas while remaining under platform anti-abuse and SSRF controls. |
 
 ---
 
-## Core Capabilities (`v3.2`)
+## Core Capabilities (`v3.2.2`)
 
 | Area | Implemented Capabilities |
 | :--- | :--- |
+| **Shared Pre-Retrieval Conversation Router & Live Capabilities (`v3.2.2`)** | `decide_conversation_action()` (`conversation_router.py`) runs before embeddings, vector search, reranking, or LLM billing across both `Fast RAG` and `Agentic Tools`. Strips standalone greeting wrappers without losing factual subqueries, uses whole-word matching, serves accurate read-only/local/collection facts via `GET /api/v1/capabilities` (zero secrets, backward-compatible `404` fallback), clarifies ambiguous requests without inventing prior context, and prepends brief intros on mixed social+factual turns. |
+| **Safe Acronym Retrieval Recovery (`v3.2.2`)** | `expand_retrieval_query()` (`retrieval_query.py`) expands domain acronyms (`DR`, `RTO`, `RPO`, `OT`, `WFH`, `PDPA`, `travel claim`) using whole-word boundaries across both `Fast RAG` and `Agentic Tools`, scoring expanded/rewritten queries in `CrossEncoderReranker` only when raw scores fall below `tau_high=0.65`, while preserving default `0.25`/`0.65` gates and explicit collection scope. |
 | **Provider-Agnostic LLM Registry & BYOK (`R1`)** | Unified `LLMProviderRegistry` supporting **OpenAI-compatible** (DeepSeek, OpenAI, OpenRouter, Groq, Together AI, vLLM, LM Studio), **Anthropic** (`/v1/messages`), **Google Gemini** (`v1beta` with `x-goog-api-key`), and **Local Ollama** (`/api/chat` with `think: false`). |
 | **Multi-Format Ingestion & Deterministic Tabular SQL (`R2`)** | Unified `DocumentParser` seam (`DoclingRapidOCRParser` behind `DocumentParserRegistry`) supporting **`.pdf`, `.md`, `.txt`, `.docx`, `.xlsx`, `.csv`, `.png`, `.jpg`**, Google Docs/Sheets export URL normalization, and SQLite `tabular_datasets` storage for exact deterministic aggregations (`sum`, `avg`, `min`, `max`, `count`, `group_by`) without LLM arithmetic guessing. Includes `scripts/curate_real_kb.py` and `data/real_kb_manifest.json` referencing 21 official public documents. |
 | **Dual Retrieval: `Fast RAG` vs `Agentic Tools` (`R3`)** | **Level 2 `Fast RAG`** (bounded LangGraph state machine, `max_retries=2`, `<5ms` deterministic router, ONNX cross-encoder 3-band confidence gate) and **Level 3 `Agentic Tools`** (opt-in bounded native tool-calling loop, `max_steps=5`, with 4 strictly read-only, collection-scoped tools: `list_kb_documents`, `hybrid_search`, `read_document_section`, `query_tabular_data`). |
@@ -47,9 +49,13 @@ Server-authenticated 4-tab console (`Playground`, `Knowledge base`, `Evaluation`
 | :---: | :---: |
 | ![Developer Studio Playground](docs/screenshots/studio-playground-v32.png) | ![Developer Studio Runtime Health](docs/screenshots/studio-runtime-health-v32.png) |
 
-| Studio Multi-Format Knowledge Base & Chunks | Mobile `/chat` Workspace (`390x844`) |
+| Studio Multi-Format Knowledge Base & Chunks | Mobile `/chat` Read-Only Help (`390x844`, `v3.2.2`) |
 | :---: | :---: |
-| ![Developer Studio Knowledge Base](docs/screenshots/studio-kb-v32.png) | ![Agentic RAG Mobile Workspace](docs/screenshots/chat-mobile-v32.png) |
+| ![Developer Studio Knowledge Base](docs/screenshots/studio-kb-v32.png) | ![Agentic RAG Mobile Read-Only Help](docs/screenshots/chat-mobile-v322-readonly-help.png) |
+
+| Mobile `/chat` Grounded DR Matrix (`390x844`, `v3.2.2`) | Mobile `/chat` Welcome Workspace (`390x844`) |
+| :---: | :---: |
+| ![Agentic RAG Mobile DR Matrix](docs/screenshots/chat-mobile-v322-dr-matrix.png) | ![Agentic RAG Mobile Workspace](docs/screenshots/chat-mobile-v32.png) |
 
 ---
 
@@ -159,6 +165,25 @@ Measured live via `python -m eval_harness.runner` across **12 stratified samples
 - **Honest Interpretation:** Raw agreement was `100%` (`Cohen's Kappa = 1.0000`) because every judge marked all 12 baseline outputs `PASS`; measuring true disagreement discrimination requires adding intentionally degraded outputs. In the cloud run, the cascade cut cost by `19.7%` while adding wall-clock latency (`0.53x`) on escalated items because both stages ran sequentially.
 - **Why Custom Structured-JSON Scoring Came Before Upstream `ragas`:** In the 2025 `malay-qa-bot-rag` pipeline, running upstream `ragas` across full knowledge bases on free-tier APIs hit RPM/TPM limits across generator and evaluator calls alongside unthrottled batch execution, causing partial failures that surfaced as `NaN` scores and `IndexError` on empty parsed lists. Direct structured-JSON scoring (`LLMAsAJudge`) and decision endpoints (`DecisionModelAsJudge`) were prioritized first for deterministic schema control and rate-limit resilience; a rate-limited upstream `ragas` adapter remains planned.
 
+### `v3.2.2` Local Conversational Reliability & Real ONNX Retrieval Benchmark (`5bda048` vs `v3.2.2`)
+
+Measured like-for-like on Windows 11 (`12` CPU cores, real cached ONNX `BAAI/bge-m3` + `Qdrant/bm25` + `BAAI/bge-reranker-v2-m3`, `tau_low=0.25`, `tau_high=0.65`, disposable SQLite + embedded Qdrant with the 4 built-in seed Markdown documents, zero-cost stubbed LLM generation -> **`$0.00` billed**; NOT live production DeepSeek traffic):
+
+| Metric | Baseline `5bda048` (Real ONNX, `n=68`) | Candidate `v3.2.2` (Real ONNX, `n=68`) | Held-Out `v3.2.2` (`n=25`) | Full HTTP Routing Matrix (`n=265`, fake embed) |
+| :--- | :---: | :---: | :---: | :---: |
+| **Action Accuracy** | `38.24%` (`26/68`) | **`86.76%` (`59/68`)** | **`96.00%` (`24/25`)** | `54.72%` -> **`89.43%`** |
+| **False-Direct Rate (over factual prompts)** | `18.18%` (`6/33`) | **`0.00%` (`0/33`)** | **`0.00%` (`0/12`)** | `7/166` -> **`1/166` (`0/109` dev)** |
+| **Paired `"Hi, "` Short-Prompt Flips to `direct`** | `9/12` (`75.0%`) | **`0/12` (`0.0%`)** | - | `9/12` -> **`0/12`** |
+| **False-Refusal Rate (over answerable prompts)** | `30.30%` (`10/33`) | **`24.24%` (`8/33`)** | **`0.00%` (`0/12`)** | - |
+| **Recall@3 (exact filename + exact page)** | `42.42%` (`14/33`) | **`51.52%` (`17/33`)** | `66.67%` (`8/12`) | - |
+| **Citation Support (filename grounded, non-refusal)** | `51.52%` (`17/33`) | **`72.73%` (`24/33`)** | **`91.67%` (`11/12`)** | - |
+| **Read-Only Upload-CTA Violations** | `29` | **`0`** | **`0`** | **`0`** |
+| **Warm Latency `p50` / `p95` (`n=67`)** | `8,829 ms` / `13,776 ms` | **`3,591 ms`** / `32,410 ms` | **`3,368 ms`** / `14,762 ms` | `443 ms` / `1,068 ms` |
+| **Peak Process RSS** | `2,533.2 MiB` | `2,562.9 MiB` | - | `192.5 MiB` |
+
+- **Key Verified Prompts:** `"Hi, can you tell me about you, and what can you do?"` (`R001`: `refusal` `22.7s` w/ upload CTA -> deterministic `product_help` `306ms`, `0` LLM/search calls), `"What is the DR failover target?"` (`R038`: `refusal` `13.3s` -> `retrieve` `6.1s` citing `disaster_recovery_failover_runbook.md` p.1), `"What are the RPO and RTO targets for Tier-1 Critical workloads?"` (`R039` -> `R040` `"What about Tier-3?"` -> `R041` `"Terangkan dalam BM"`), and `"Can I upload files?"` (`R033` read-only vs `R034` local admin).
+- **Honest Remaining Gaps:** The `8` dev refusals in the stubbed-LLM run are English-to-BM HR queries (e.g., `"What is the leave entitlement?"` against a Bahasa Melayu document) where the benchmark stub `QueryRewriter` returned raw English without live LLM translation; retry-exhausted turns also raised `p95` to `32.4s` when expanded reranking ran across retries. Live production validation on Altare + DeepSeek remains a separate post-rollout check.
+
 ---
 
 ## Quickstart (`LOCAL_ONPREM`, `CLOUD_API`, & `$0/mo` Public Hosting)
@@ -205,17 +230,17 @@ Follow **[docs/Deployment-Altare.md](docs/Deployment-Altare.md)** and **[.env.al
 
 ---
 
-## Verified Test Suites (`163` Automated Tests)
+## Verified Test Suites (`206` Automated Tests)
 
 ```bash
-# Backend unit, ingestion, Docling/RapidOCR, tabular SQL, LangGraph, Agentic Tools, SSE, persistent quota & security tests (107 tests, ruff clean)
-cd backend && pytest tests -v && ruff check app tests
+# Backend unit, v3.2.2 conversational routing/quotas, ingestion, Docling/RapidOCR, tabular SQL, LangGraph, Agentic Tools, SSE & security tests (142 tests, ruff clean)
+cd backend && ruff check app tests && pytest tests -q
 
-# Standalone provider-agnostic evaluation pipeline tests & lint (25 tests, ruff clean)
-cd eval && pytest tests -v && ruff check eval_harness tests
+# Standalone provider-agnostic evaluation pipeline & 300-scenario dataset validation tests (30 tests, ruff clean, zero backend imports)
+cd eval && ruff check eval_harness tests && pytest tests -q
 
-# Next.js workspace typecheck, ESLint, Vitest (31 tests) & production build
-cd frontend && npm run typecheck && npm run lint && npm test && npm run build
+# Next.js workspace typecheck, ESLint, Vitest (34 tests) & production build
+cd frontend && npm run typecheck && npm run lint && npm test -- --run && npm run build
 
 # Download and checksum-verify all 21 real public KB documents (into gitignored data/real_kb/)
 python scripts/curate_real_kb.py --output-dir data/real_kb
@@ -231,7 +256,7 @@ python scripts/curate_real_kb.py --output-dir data/real_kb
 - **Visitor Identity vs Full Enterprise SSO:** Public demonstration mode enforces signed per-visitor session isolation (`visitor_id` cookie + `X-Visitor-Token`) and HMAC-signed Studio Admin auth (`STUDIO_DEV_PIN`), which protects anonymous portfolio visitors from reading each other's chats or mutating the shared KB. Full multi-tenant enterprise SaaS requires OAuth2/OIDC SSO and per-organization RBAC.
 - **GPU Multimodal VLM OCR (`PaddleOCR-VL-1.6`):** `DoclingRapidOCRParser` runs reliably inside 16 GB CPU RAM; `PaddleOCR-VL-1.6` (0.9B VLM) remains an optional GPU extension seam in `DocumentParserRegistry` to prevent 8 to 10 GB RAM OOM failures on free CPU tiers.
 - **Upstream `ragas` Adapter & Live Paid Decision Benchmarks:** `DecisionModelAsJudge` (`typesafe/jev-1.16` via OpenRouter Decisions and `gemini-decision-2` via Gemini) and non-DeepSeek `LLMAsAJudge` adapters are verified via mocked HTTP contract tests; live paid runs over `golden_dataset_v32_multiformat.jsonl` require user-supplied API keys. A rate-limited upstream `ragas` adapter remains planned.
-- **Physical Device Verification:** Responsive layouts across `320px` to `1920px`, mobile landscape (`844x390`), and `200%` text scaling are verified in Chromium Playwright mobile emulation; physical iOS Safari / Android Chrome virtual-keyboard testing remains a manual post-deployment check.
+- **Container Build & Physical Device Verification:** Responsive layouts across all `14` viewports (`320x640` through `1920x1080`, mobile landscape `844x390`, `390x520` keyboard height, and `200%` text scaling) are verified in Chromium Playwright emulation; physical iOS Safari / Android Chrome virtual-keyboard testing and Linux AMD64 `Dockerfile.altare` container builds remain manual post-PR checks (Docker CLI is not installed on the local Windows workstation).
 
 ---
 

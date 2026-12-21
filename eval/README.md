@@ -30,17 +30,19 @@ uv pip install --python .venv/Scripts/python.exe -r requirements.txt
 - **[`eval_harness/judges/local_nli_verifier.py`](eval_harness/judges/local_nli_verifier.py):** Air-gapped `$0` discriminative NLI verifier (`ONNXMultilingualNLIBackend` using `Xenova/mDeBERTa-v3-base-xnli-multilingual-nli-2mil7`, plus `LexicalDiscriminativeBackend` for offline smoke checks).
 - **[`eval_harness/judges/cascade_judge.py`](eval_harness/judges/cascade_judge.py):** `ConfidenceCascadeEvaluator` (`arXiv:2609.26550`) accepting confident System-1 verdicts (`confidence >= cascade_threshold`) and escalating uncertain items to System-2.
 - **[`eval_harness/metrics.py`](eval_harness/metrics.py) & [`eval_harness/runner.py`](eval_harness/runner.py):** Computes percentiles (`p50`/`p95`), per-sample StdDev across `--runs N`, cascade cost/latency savings, and Cohen's Kappa ($\kappa$), exporting Markdown and JSON reports.
+- **[`eval_harness/v322_suite.py`](eval_harness/v322_suite.py):** HTTP-only conversational reliability & retrieval runner (`execute_http_scenarios`, `validate_v322_dataset`, `compute_v322_metrics`) reporting per-intent confusion matrix, false-direct rate, false-refusal rate, Recall@k, citation support, p50/p95 latency, peak RAM, and billed vs estimated USD cost with zero `backend/` imports.
 - **Datasets:**
   - [`datasets/golden_dataset.jsonl`](datasets/golden_dataset.jsonl): 36 curated bilingual samples (`15` `it_infra_sops`, `21` `malaysian_enterprise_policy`, including `6` `unanswerable_refusal` traps).
   - [`datasets/golden_dataset_v32_multiformat.jsonl`](datasets/golden_dataset_v32_multiformat.jsonl): 18 multi-format samples covering regulatory PDFs, tabular numeric queries, OCR visual docs, and refusal traps aligned with `data/real_kb_manifest.json`.
+  - [`datasets/v322_conversation_scenarios.jsonl`](datasets/v322_conversation_scenarios.jsonl): 300 human-reviewed bilingual scenarios across 14 categories (`198` `dev`, `102` `held_out`, `260` unique semantic groups with zero cross-split paraphrase leakage, covering all `R001` to `R051` regression cases).
 
 ---
 
 ## 3. Running Tests & Benchmarks
 
 ```bash
-# Unit & contract suite (25 tests, zero external downloads or paid keys)
-pytest tests -v
+# Unit, contract & 300-scenario dataset validation suite (30 tests, zero external downloads or paid keys)
+pytest tests -q
 ruff check eval_harness tests
 
 # Air-gapped 3-way local evaluation (Local NLI + Ollama Qwen3.8 + Confidence Cascade)

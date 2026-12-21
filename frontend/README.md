@@ -10,10 +10,10 @@ Agentic RAG uses Next.js 15 App Router, strict TypeScript (`strict: true`), and 
 cd frontend
 npm ci
 
-# Strict TypeScript check, ESLint, and Vitest (31 tests)
+# Strict TypeScript check, ESLint, and Vitest (34 tests)
 npm run typecheck
 npm run lint
-npm test
+npm test -- --run
 
 # Standalone production bundle
 npm run build
@@ -39,7 +39,8 @@ All `NEXT_PUBLIC_*` variables are baked at Next.js build time and are public cli
 
 - **`/` and `/chat`** mount [ChatApp.tsx](src/components/ChatApp.tsx):
   - Welcome screen with warm white/orange aesthetic, `Inter` + `Lora` locally bundled fonts (Fontsource), adaptive starter prompts (empty-KB setup guidance vs collection-specific vs generic starters), and horizon illustration.
-  - Composer pairing **Upload documents** (modal dialog with `aria-modal="true"`, Escape close, `inert` background, dynamic Tab focus trapping, and focus return), **Collection Scope** selector (isolating explicit `Collection A -> Collection B` switches into clean sessions while preserving drafts), and **Fast RAG / Agentic Tools** toggle.
+  - Live capability discovery via `GET /api/v1/capabilities` (`fetchRuntimeCapabilities()`): hides unavailable upload buttons (`.uploadBtn`) and empty-KB upload CTAs when `can_upload_documents=false`, hides restricted Studio trace links when unauthenticated, omits fake `Steps` pills on deterministic social/help replies, omits BYOK recovery CTAs on `ABUSE_RATE_LIMIT_EXCEEDED` (`byok_bypassable=false`), keeps post-turn-1 mobile composer compact with `visualViewport` resize + `env(safe-area-inset-bottom)` support, and falls back safely when connected to an older backend missing `/api/v1/capabilities`.
+  - Composer pairing optional **Upload documents** (shown when authorized; modal dialog with `aria-modal="true"`, Escape close, `inert` background, dynamic Tab focus trapping, and focus return), **Collection Scope** selector (isolating explicit `Collection A -> Collection B` switches into clean sessions while preserving drafts), and **Fast RAG / Agentic Tools** toggle.
   - Header inference toggle (**Private local** vs **Fast cloud**), desktop hosted quota badge, and **Provider Settings** drawer (memory-only session BYOK, never stored in `localStorage` or cookies; validates local vs remote mode compatibility before streaming).
   - Mobile slide-over navigation drawer (`< 1024px`) showing recent sessions, stacked Provider + Quota status card, and Studio links.
   - [MarkdownAnswer.tsx](src/components/MarkdownAnswer.tsx) renders GFM tables (horizontally scrollable without mid-word squishing on mobile), code blocks, and clickable citation pills that open [AutoHideEvidenceDrawer.tsx](src/components/AutoHideEvidenceDrawer.tsx) (side drawer on desktop, bottom sheet on mobile).
@@ -53,5 +54,5 @@ All `NEXT_PUBLIC_*` variables are baked at Next.js build time and are public cli
 
 ## 4. Verification Summary
 
-- **Automated Suite:** `31/31` Vitest + React Testing Library tests across 8 test files covering SSE framing, welcome flow, citation evidence drawer, Fast RAG vs Agentic Tools, BYOK/quota truth, 429 BYOK recovery, cross-tab BroadcastChannel sync, collection isolation (`A -> auto -> B -> explicit A`), modal accessibility, Studio health error recovery, and pre-auth Studio gating.
-- **Responsive Verification:** Verified in Playwright Chromium mobile/desktop emulation across 14 viewports (`320x640` through `1920x1080`, `844x390` landscape, and `200%` text scaling) with `0px` horizontal overflow and zero clipped interactive controls. Physical iOS Safari and Android Chrome virtual-keyboard verification remains a post-deployment manual check.
+- **Automated Suite:** `34/34` Vitest + React Testing Library tests across 9 test files covering SSE framing, welcome flow, citation evidence drawer, Fast RAG vs Agentic Tools, BYOK/quota truth, 429 BYOK vs abuse-limit recovery, live capability permission hiding, legacy backend `404 /api/v1/capabilities` fallback, cross-tab BroadcastChannel sync, collection isolation (`A -> auto -> B -> explicit A`), modal accessibility, Studio health error recovery, and pre-auth Studio gating.
+- **Responsive Verification (`v3.2.2`):** Verified in Playwright Chromium mobile/desktop emulation across all 14 viewports (`320x640`, `360x800`, `375x812`, `390x844`, `412x915`, `430x932`, `844x390` landscape, `768x1024`, `820x1180`, `1024x768`, `1280x720`, `1366x768`, `1440x900`, `1920x1080`) plus `200%` text scaling (`0px` page horizontal overflow, zero clipped controls, confined DR table horizontal scroll at `390x520` keyboard viewport). Physical iOS Safari and Android Chrome virtual-keyboard verification remains a post-deployment manual check.

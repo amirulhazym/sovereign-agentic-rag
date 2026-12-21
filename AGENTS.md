@@ -4,12 +4,12 @@ Authoritative engineering guide for AI coding agents working in this repository.
 
 ## 1. Context Pointers (Read Before Acting)
 
-- **Vocabulary:** Read [GLOSSARY.md](GLOSSARY.md) whenever naming or modifying domain entities, seams, or adapters; enforce exact canonical terms (`Collection`, `ParentChunk`, `ChildChunk`, `Breadcrumb`, `CitationKey`, `InferenceMode`, `GracefulRefusal`, `JudgeVerdict`).
+- **Vocabulary:** Read [GLOSSARY.md](GLOSSARY.md) whenever naming or modifying domain entities, seams, or adapters; enforce exact canonical terms (`Collection`, `ParentChunk`, `ChildChunk`, `Breadcrumb`, `CitationKey`, `InferenceMode`, `ConversationDecision`, `RuntimeCapabilities`, `GracefulRefusal`, `JudgeVerdict`).
 - **Product Scope & User Stories:** Read [docs/PRD.md](docs/PRD.md) before adding endpoints, features, or UI workflows.
 - **Backend, Qdrant, LangGraph, Security & SSE Contracts:** Read [docs/Architecture.md](docs/Architecture.md) before modifying `backend/` modules, SQLite tables, Qdrant schemas, security middleware, prompt prefix ordering, or SSE events.
 - **Frontend UI & Tokens:** Read [docs/Design-System.md](docs/Design-System.md) before building or editing `frontend/` components.
 - **Evaluation Pipeline (`eval/`):** Read [docs/Eval-Subproject.md](docs/Eval-Subproject.md) before modifying `eval/` judges, dataset schemas, or benchmark reports. (Note: the Python package folder remains `eval/eval_harness/` for import stability, while all prose, docs, and CI labels use **evaluation pipeline** or **evaluation suite**.)
-- **Zero-Cost Public Deployment:** Read [docs/Deployment-Zero-Cost.md](docs/Deployment-Zero-Cost.md) before modifying `Dockerfile.hf`, `frontend/vercel.json`, `docker-compose.yml`, or `.env.production.example`.
+- **Zero-Cost Public Deployment:** Read [docs/Deployment-Altare.md](docs/Deployment-Altare.md) and [docs/Deployment-Zero-Cost.md](docs/Deployment-Zero-Cost.md) before modifying `Dockerfile.altare`, `Dockerfile.hf`, `frontend/vercel.json`, `docker-compose.yml`, `.env.altare.example`, or `.env.production.example`.
 
 ---
 
@@ -19,10 +19,11 @@ Authoritative engineering guide for AI coding agents working in this repository.
 2. **Strict Package Decoupling (`eval/` vs `backend/`):** `eval/` communicates with `backend/` exclusively via `RAGTargetAdapter` over HTTP (or recorded JSONL outputs). Keep verifier weights inside `eval/` so they never enter `backend/` RAM.
 3. **16 GB RAM Protection (`LOCAL_ONPREM`):** Use FastEmbed (`ONNX`) rather than PyTorch `sentence-transformers` inside `backend/`. Default `LOCAL_LLM_MODEL` to `hf.co/empero-ai/Qwen3.8-4B-Distill-GGUF:Q4_K_M` (`2.78 GB`), with `hf.co/empero-ai/Qwen3.8-9B-Distill-GGUF:Q4_K_M` (`5.78 GB`) supported as a high-precision option.
 4. **Fast Control Nodes & Cache-Friendly Generation:**
-   - `QueryRouter` stays deterministic Python (zero LLM call).
+   - Run the shared deterministic `decide_conversation_action()` (`backend/app/agents/conversation_router.py`) before embeddings, vector search, reranking, or LLM calls in BOTH `Fast RAG` and `Agentic Tools`. Strip standalone greeting wrappers cleanly without dropping factual subqueries, use whole-word regex matching, serve live runtime facts from `GET /api/v1/capabilities`, and keep `QueryRouter` deterministic Python (zero LLM call).
+   - Expand domain acronyms safely (`backend/app/agents/retrieval_query.py`) for hybrid search and reranker recovery when raw query scores fall below `tau_high`, keeping default `0.25`/`0.65` gates and explicit collection scope strictly intact.
    - Strip `<think>...</think>` spans on `empero-ai/Qwen3.8-*-Distill-GGUF` outputs and enforce `temperature=0.0` + `"think": false` / JSON mode on `QueryRewriter` and `RelevanceGrader`.
    - Order `GroundedGenerator` messages strictly static-to-dynamic (Static System Prompt + Rules `>= 1,024` tokens for cloud -> Collection Descriptor -> Prior History -> Sorted `ParentChunk` blocks -> Current Question) for DeepSeek Prefix Context Caching (`deepseek-flash`, resolving to `DeepSeek-V4.1-Flash-1214`).
-5. **Bounded Agent Loops & Sovereignty:** Cap `Fast RAG` retries at `max_retries=2` and `Agentic Tools` iterations at `max_steps=5`. When retries exhaust with no relevant evidence, emit deterministic bilingual `GracefulRefusal` (`citations: []`). Keep all retrieval and tool calls strictly inside the active `collection_id` scope; never call external web search.
+5. **Bounded Agent Loops, Quotas & Sovereignty:** Cap `Fast RAG` retries at `max_retries=2` and `Agentic Tools` iterations at `max_steps=5`. Enforce `60/hr` per-IP anti-abuse throttling (`ABUSE_RATE_LIMIT_EXCEEDED`, `byok_bypassable=false`, never suggesting BYOK) on every request, while allowing zero-LLM deterministic turns to bypass owner-funded `10/hr, 25/day` DeepSeek quotas when `RATE_LIMIT_EXEMPT_DETERMINISTIC_REPLIES=true`. When retries exhaust with no relevant evidence, emit deterministic bilingual `GracefulRefusal` (`citations: []`, never suggesting uploads in read-only mode). Keep all retrieval and tool calls strictly inside the active `collection_id` scope; never call external web search.
 6. **Non-Blocking Ingestion & Streaming:** Run CPU-bound document parsing (`DoclingRapidOCRParser`) and embedding inside `asyncio.to_thread()` via FastAPI `BackgroundTasks`. Check `await request.is_disconnected()` inside SSE generators.
 7. **Server-Enforced Security (`SecurityManager`):**
    - Protect all `/api/v1/studio/*` data routes with `Depends(require_studio_auth)` (HMAC-SHA256 signed `HttpOnly` cookie or `Authorization: Bearer` token, fail-closed when `PUBLIC_DEMO_MODE=true` and `STUDIO_DEV_PIN` is empty).
@@ -58,19 +59,19 @@ Every code change follows **Red -> Verify Red -> Green -> Verify Green -> Refact
 ## 5. Verification Commands
 
 ```bash
-# Backend unit, contract & R2 security tests (92 tests, run inside backend/)
+# Backend unit, contract, v3.2.2 routing/quota & R2 security tests (142 tests, run inside backend/)
 ruff check app tests
-pytest tests -v
+pytest tests -q
 
-# Standalone evaluation pipeline tests (25 tests, run inside eval/)
+# Standalone evaluation pipeline & 300-scenario dataset validation tests (30 tests, run inside eval/)
 ruff check eval_harness tests
-pytest tests -v
+pytest tests -q
 python -m eval_harness.runner --dataset datasets/golden_dataset.jsonl --runs 3
 
-# Frontend typecheck, lint, Vitest (31 tests) & production build (run inside frontend/)
+# Frontend typecheck, lint, Vitest (34 tests) & production build (run inside frontend/)
 npm run typecheck
 npm run lint
-npm test
+npm test -- --run
 npm run build
 
 # Full containerized stack

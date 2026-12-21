@@ -2,7 +2,7 @@
 
 > **Dec 2026 Hosting Update:** Hugging Face Spaces Docker SDK now requires a paid PRO plan (`$9/mo`), and Qdrant Cloud Free clusters are distant for Malaysia (`Seoul`/`Sydney`/US/EU) with account friction. **Use [Deployment-Altare.md](Deployment-Altare.md) as the active `$0/mo` deployment target** (Altare Free Singapore `linux/amd64` with embedded Qdrant on `/data` + Vercel Free frontend). The HF Spaces / Qdrant Cloud steps below are retained strictly as an optional alternative when a paid PRO Space or remote Qdrant cluster is available.
 
-This guide documents **Sovereign Agentic RAG (`v3.2`)** on **`$0/mo` hosting infrastructure** paired with **controlled, owner-funded DeepSeek cloud inference** so recruiters and visitors can test immediately without accounts or API keys, backed by server-enforced public-demo security, SQLite-persisted per-IP + global spend caps, and first-class optional BYOK (free or paid models).
+This guide documents **Sovereign Agentic RAG (`v3.2.2`)** on **`$0/mo` hosting infrastructure** paired with **controlled, owner-funded DeepSeek cloud inference** so recruiters and visitors can test immediately without accounts or API keys, backed by server-enforced public-demo security, SQLite-persisted per-IP + global spend caps (`RATE_LIMIT_EXEMPT_DETERMINISTIC_REPLIES=true` for zero-LLM social/help turns, separate `60/hr` `ABUSE_RATE_LIMIT_EXCEEDED` guard), live capability discovery (`GET /api/v1/capabilities` with backward-compatible `404` fallback across mixed frontend/backend rollouts), and first-class optional BYOK (free or paid models).
 
 ---
 
