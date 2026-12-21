@@ -454,7 +454,7 @@ def test_global_rate_limit_applies_to_cloud_exempts_local_and_enforces_global_sp
     limiter.consume("198.51.100.1", has_byok_key=True)
     with pytest.raises(Exception) as abuse_exc:
         limiter.consume("198.51.100.1", has_byok_key=True)
-    assert getattr(abuse_exc.value, "code", "") == "RATE_LIMIT_EXCEEDED"
+    assert getattr(abuse_exc.value, "code", "") == "ABUSE_RATE_LIMIT_EXCEEDED"
     assert "abuse limit" in str(abuse_exc.value)
 
     limiter.record_hosted_spend(0.75)

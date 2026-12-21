@@ -160,13 +160,13 @@ def test_classify_intent_routes_all_five_categories_with_history() -> None:
     assert route_explain == "explain_previous"
     assert lang_explain == "mixed"
 
-    # Without prior grounded answer, explain cue must fall back to retrieval, not hallucinate
+    # Without prior grounded answer, explain cue routes to direct clarification, not hallucination
     route_no_hist, _ = classify_query_intent(
         "Tak faham, what does it mean? Can you simply explain?",
         chat_history=[],
         has_prior_grounded_answer=False,
     )
-    assert route_no_hist == "single_collection"
+    assert route_no_hist == "direct"
 
     # Standalone technical question starting with "Explain" must NOT hijack into explain_previous
     route_standalone, _ = classify_query_intent(

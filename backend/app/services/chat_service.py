@@ -10,6 +10,14 @@ from uuid import uuid4
 from pydantic import BaseModel
 
 from app.agents.agentic_runner import AgenticToolRunner
+from app.agents.conversation_router import (
+    AccessibleDocumentSummary,
+    ConversationDecision,
+    RuntimeCapabilities,
+    build_deterministic_reply,
+    build_mixed_social_intro,
+    decide_conversation_action,
+)
 from app.agents.graph import AgenticRAGWorkflow
 from app.agents.nodes import (
     _looks_like_refusal,
@@ -58,6 +66,19 @@ class PriorTurnContext:
     prior_grounded_parents: list[ScoredParent] = field(default_factory=list)
     prior_substantive_question: str = ""
     prior_turn_failed_or_refused: bool = False
+
+
+@dataclass(slots=True)
+class PreparedChatTurn:
+    """Validated pre-stream turn state including shared ConversationDecision."""
+
+    collection: CollectionRead | None
+    session_id: str
+    chat_history: list[ChatMessage]
+    mode: Literal["LOCAL_ONPREM", "CLOUD_API"]
+    prior_ctx: PriorTurnContext
+    decision: ConversationDecision
+    persist_session: bool = True
 
 
 def format_sse(event_name: str, payload: BaseModel) -> str:
@@ -211,11 +232,6 @@ class ChatService:
             if rec.role == "assistant" and not _is_refusal_record(rec) and rec.citations:
                 grounded_rec = rec
                 break
-        if grounded_rec is None:
-            for rec in reversed(prior_records):
-                if rec.role == "assistant" and not _is_refusal_record(rec) and rec.content.strip():
-                    grounded_rec = rec
-                    break
 
         if grounded_rec is None:
             return PriorTurnContext(
@@ -282,38 +298,136 @@ class ChatService:
             prior_turn_failed_or_refused=prior_failed_or_refused,
         )
 
-    async def prepare_stream_with_context(
+    async def prepare_turn(
         self,
         request: ChatStreamRequest,
         *,
         byok_override: BYOKProviderOverride | None = None,
         visitor_id: str | None = None,
-    ) -> tuple[
-        CollectionRead,
-        str,
-        list[ChatMessage],
-        Literal["LOCAL_ONPREM", "CLOUD_API"],
-        PriorTurnContext,
-    ]:
-        """Validate/auto-route collection & provider, sanitize history, and return prior context."""
-        if request.collection_id in {"auto", "all"}:
-            collections = await self._sqlite.list_collections()
-            if not collections:
-                raise CollectionNotFoundError(request.collection_id)
-            collection = await auto_select_collection(
-                question=request.question,
-                collections=collections,
-                sqlite_repo=self._sqlite,
-                embedding_provider=self._embedder,
-            )
-        else:
-            collection = await self._sqlite.get_collection(request.collection_id)
-
+        capabilities: RuntimeCapabilities | None = None,
+        persist_user_message: bool = False,
+    ) -> PreparedChatTurn:
+        """Validate session ownership, classify intent before expensive work, and resolve scope."""
+        _ = capabilities
         mode: Literal["LOCAL_ONPREM", "CLOUD_API"] = (
             request.inference_mode or self._default_mode
         )
+        requested_session_id = request.session_id
+        explicit_scope = request.collection_id not in {"auto", "all"}
+
+        # 1. Verify session ownership FIRST before returning any data or invoking models/search
+        prior_records: list[ChatMessageRead] = []
+        prior_collection_id = ""
+        if requested_session_id:
+            if visitor_id is not None:
+                owner_info = await self._sqlite.get_chat_session_owner(requested_session_id)
+                if owner_info is None:
+                    raise SessionNotFoundError(requested_session_id)
+                owner_session, owner_vid = owner_info
+                if not visitor_id or owner_vid != visitor_id:
+                    raise ForbiddenOperationError(
+                        "You do not have access to this conversation session.",
+                        code="SESSION_ACCESS_DENIED",
+                    )
+                prior_collection_id = owner_session.collection_id
+                if explicit_scope and owner_session.collection_id != request.collection_id:
+                    requested_session_id = None
+            else:
+                existing_session = await self._sqlite.get_chat_session(requested_session_id)
+                if existing_session is not None:
+                    prior_collection_id = existing_session.collection_id
+                    if explicit_scope and existing_session.collection_id != request.collection_id:
+                        requested_session_id = None
+
+        if requested_session_id:
+            prior_records = await self._sqlite.list_session_messages(
+                requested_session_id,
+                visitor_id=visitor_id,
+            )
+
+        fallback_cid = request.collection_id if explicit_scope else (prior_collection_id or "auto")
+        prior_ctx = await self._build_prior_turn_context(prior_records, fallback_cid)
+        raw_history = [
+            ChatMessage(role=msg.role, content=msg.content) for msg in prior_records
+        ]
+        sanitized_history = sanitize_chat_history(raw_history)
+        chat_history = compress_chat_history(sanitized_history)
+
+        has_grounded_prior = bool(prior_ctx.prior_grounded_answer)
+        decision = decide_conversation_action(
+            request.question,
+            scope="auto" if not explicit_scope else request.collection_id,
+            chat_history=chat_history,
+            has_prior_grounded_answer=has_grounded_prior,
+            prior_turn_failed_or_refused=prior_ctx.prior_turn_failed_or_refused,
+        )
+
+        # 2. Deterministic zero-LLM turns skip provider checks & embedding auto-selection
+        if not decision.needs_evidence:
+            collection: CollectionRead | None = None
+            if explicit_scope:
+                collection = await self._sqlite.get_collection(request.collection_id)
+            else:
+                all_cols = await self._sqlite.list_collections()
+                if all_cols:
+                    if prior_collection_id:
+                        collection = next(
+                            (c for c in all_cols if c.id == prior_collection_id), all_cols[0]
+                        )
+                    else:
+                        collection = all_cols[0]
+
+            session_id = requested_session_id or f"sess_{uuid4().hex[:12]}"
+            persist_session = collection is not None
+            if persist_session and persist_user_message and collection is not None:
+                await self._sqlite.ensure_chat_session(
+                    session_id=session_id,
+                    collection_id=collection.id,
+                    title=request.question[:60],
+                    visitor_id=visitor_id or "",
+                )
+                await self._sqlite.append_chat_message(
+                    session_id=session_id,
+                    role="user",
+                    content=request.question,
+                    inference_mode=mode,
+                )
+            return PreparedChatTurn(
+                collection=collection,
+                session_id=session_id,
+                chat_history=chat_history,
+                mode=mode,
+                prior_ctx=prior_ctx,
+                decision=decision,
+                persist_session=persist_session,
+            )
+
+        # 3. Evidence/LLM turns validate collection & provider strictly
+        if not explicit_scope:
+            collections = await self._sqlite.list_collections()
+            if not collections:
+                raise CollectionNotFoundError(request.collection_id)
+            sticky_cid = ""
+            if decision.action in {"followup", "explain_previous", "retry_previous"}:
+                if prior_ctx.prior_grounded_parents:
+                    sticky_cid = prior_ctx.prior_grounded_parents[0].parent.collection_id
+                elif prior_collection_id:
+                    sticky_cid = prior_collection_id
+            sticky_col = next((c for c in collections if c.id == sticky_cid), None)
+            if sticky_col is not None:
+                collection = sticky_col
+            else:
+                selection_query = decision.factual_subquery or request.question
+                collection = await auto_select_collection(
+                    question=selection_query,
+                    collections=collections,
+                    sqlite_repo=self._sqlite,
+                    embedding_provider=self._embedder,
+                )
+        else:
+            collection = await self._sqlite.get_collection(request.collection_id)
+
         if byok_override is not None:
-            # Validate BYOK config, outbound SSRF policy, and mode compatibility
             override_cfg = self._llm_registry.resolve_override_config(byok_override)
             validate_byok_mode_compatibility(override_cfg, mode)
             if self._security is not None:
@@ -327,55 +441,82 @@ class ChatService:
                 f"Inference mode '{mode}' is not configured on this server.",
             )
 
-        requested_session_id = request.session_id
-        explicit_scope = request.collection_id not in {"auto", "all"}
-        if requested_session_id:
-            if visitor_id is not None:
-                owner_info = await self._sqlite.get_chat_session_owner(requested_session_id)
-                if owner_info is None:
-                    raise SessionNotFoundError(requested_session_id)
-                owner_session, owner_vid = owner_info
-                if not visitor_id or owner_vid != visitor_id:
-                    raise ForbiddenOperationError(
-                        "You do not have access to this conversation session.",
-                        code="SESSION_ACCESS_DENIED",
-                    )
-                if explicit_scope and owner_session.collection_id != collection.id:
-                    # Isolate explicit Collection A -> Collection B switches into a fresh session
-                    requested_session_id = None
-            elif explicit_scope:
-                existing_session = await self._sqlite.get_chat_session(requested_session_id)
-                if existing_session is not None and existing_session.collection_id != collection.id:
-                    requested_session_id = None
-
         session_id = requested_session_id or f"sess_{uuid4().hex[:12]}"
-        await self._sqlite.ensure_chat_session(
+        if persist_user_message:
+            await self._sqlite.ensure_chat_session(
+                session_id=session_id,
+                collection_id=collection.id,
+                title=request.question[:60],
+                visitor_id=visitor_id or "",
+            )
+            await self._sqlite.append_chat_message(
+                session_id=session_id,
+                role="user",
+                content=request.question,
+                inference_mode=mode,
+            )
+        return PreparedChatTurn(
+            collection=collection,
             session_id=session_id,
-            collection_id=collection.id,
-            title=request.question[:60],
+            chat_history=chat_history,
+            mode=mode,
+            prior_ctx=prior_ctx,
+            decision=decision,
+            persist_session=True,
+        )
+
+    async def commit_user_turn(
+        self,
+        prepared: PreparedChatTurn,
+        *,
+        question: str,
+        visitor_id: str | None = None,
+    ) -> None:
+        """Persist session and user turn after rate-limit admission succeeds."""
+        if not prepared.persist_session or prepared.collection is None:
+            return
+        await self._sqlite.ensure_chat_session(
+            session_id=prepared.session_id,
+            collection_id=prepared.collection.id,
+            title=question[:60],
             visitor_id=visitor_id or "",
         )
-
-        # Load prior turns BEFORE inserting the current user question to avoid duplicate tail
-        prior_records = await self._sqlite.list_session_messages(
-            session_id,
-            visitor_id=visitor_id,
-        )
-        prior_ctx = await self._build_prior_turn_context(prior_records, collection.id)
-
-        raw_history = [
-            ChatMessage(role=msg.role, content=msg.content) for msg in prior_records
-        ]
-        sanitized_history = sanitize_chat_history(raw_history)
-        chat_history = compress_chat_history(sanitized_history)
-
         await self._sqlite.append_chat_message(
-            session_id=session_id,
+            session_id=prepared.session_id,
             role="user",
-            content=request.question,
-            inference_mode=mode,
+            content=question,
+            inference_mode=prepared.mode,
         )
-        return collection, session_id, chat_history, mode, prior_ctx
+
+    async def prepare_stream_with_context(
+        self,
+        request: ChatStreamRequest,
+        *,
+        byok_override: BYOKProviderOverride | None = None,
+        visitor_id: str | None = None,
+    ) -> tuple[
+        CollectionRead,
+        str,
+        list[ChatMessage],
+        Literal["LOCAL_ONPREM", "CLOUD_API"],
+        PriorTurnContext,
+    ]:
+        """Backwards-compatible wrapper preserving tuple return for existing callers/tests."""
+        prepared = await self.prepare_turn(
+            request,
+            byok_override=byok_override,
+            visitor_id=visitor_id,
+            persist_user_message=True,
+        )
+        if prepared.collection is None:
+            raise CollectionNotFoundError(request.collection_id)
+        return (
+            prepared.collection,
+            prepared.session_id,
+            prepared.chat_history,
+            prepared.mode,
+            prepared.prior_ctx,
+        )
 
     async def prepare_stream(
         self, request: ChatStreamRequest
@@ -386,11 +527,38 @@ class ChatService:
         )
         return collection, session_id, chat_history, mode
 
+    async def _list_authorized_documents(
+        self,
+        *,
+        requested_scope: str,
+        collection: CollectionRead | None,
+    ) -> list[AccessibleDocumentSummary]:
+        """Read authorized document metadata from SQLite without touching Qdrant or LLMs."""
+        if requested_scope not in {"auto", "all"} and collection is not None:
+            target_cols = [collection]
+        else:
+            target_cols = await self._sqlite.list_collections()
+        summaries: list[AccessibleDocumentSummary] = []
+        for col in target_cols:
+            col_name = friendly_collection_name(col.id, col.name)
+            docs = await self._sqlite.list_collection_documents(col.id)
+            for doc in docs:
+                summaries.append(
+                    AccessibleDocumentSummary(
+                        collection_id=col.id,
+                        collection_name=col_name,
+                        filename=doc.filename,
+                        doc_type=doc.doc_type,
+                        language=doc.language,
+                    )
+                )
+        return summaries
+
     async def stream_events(
         self,
         *,
         request: ChatStreamRequest,
-        collection: CollectionRead,
+        collection: CollectionRead | None,
         session_id: str,
         chat_history: list[ChatMessage],
         mode: Literal["LOCAL_ONPREM", "CLOUD_API"],
@@ -399,8 +567,128 @@ class ChatService:
         visitor_id: str | None = None,
         is_disconnected: Callable[[], Awaitable[bool]] | None = None,
         spend_reservation_id: str = "",
+        decision: ConversationDecision | None = None,
+        capabilities: RuntimeCapabilities | None = None,
+        persist_session: bool = True,
     ) -> AsyncIterator[str]:
-        """Execute AgenticRAGWorkflow, persist rich execution traces, and yield typed SSE frames."""
+        """Execute deterministic reply or bounded RAG workflow and yield typed SSE frames."""
+        was_auto_routed = request.collection_id in {"auto", "all"}
+        effective_scope = "auto" if was_auto_routed else request.collection_id
+        resolved_decision = decision or decide_conversation_action(
+            request.question,
+            scope=effective_scope,
+            chat_history=chat_history,
+            has_prior_grounded_answer=bool(prior_ctx and prior_ctx.prior_grounded_answer),
+            prior_turn_failed_or_refused=bool(
+                prior_ctx and prior_ctx.prior_turn_failed_or_refused
+            ),
+        )
+
+        # Zero-LLM deterministic path shared across BOTH Fast RAG and Agentic Tools
+        if not resolved_decision.needs_evidence:
+            resolved_caps = capabilities or RuntimeCapabilities(
+                app_version="3.2.2",
+                public_demo_mode=False,
+                public_demo_readonly_kb=False,
+                can_upload_documents=True,
+                can_manage_kb=True,
+                studio_requires_auth=False,
+                studio_authorized=True,
+                server_local_configured="LOCAL_ONPREM" in self._llm_providers,
+                server_cloud_configured="CLOUD_API" in self._llm_providers,
+                default_inference_mode=self._default_mode,
+            )
+            accessible_docs = (
+                await self._list_authorized_documents(
+                    requested_scope=effective_scope,
+                    collection=collection,
+                )
+                if resolved_decision.action == "workspace_metadata"
+                else []
+            )
+            reply_text = build_deterministic_reply(
+                resolved_decision,
+                resolved_caps,
+                accessible_docs,
+            )
+            message_id = f"msg_{uuid4().hex[:12]}"
+            trace_id = f"trace_{uuid4().hex[:12]}"
+            yield format_sse("token", TokenEventPayload(delta=reply_text))
+            yield format_sse("citations", CitationsEventPayload(sources=[], citation_mode="none"))
+
+            if persist_session and collection is not None:
+                await self._sqlite.append_chat_message(
+                    message_id=message_id,
+                    session_id=session_id,
+                    role="assistant",
+                    content=reply_text,
+                    inference_mode=mode,
+                    citations=[],
+                    agent_trace=[],
+                    cache_hit_tokens=0,
+                    latency_ms=1,
+                )
+                await self._sqlite.save_execution_trace(
+                    trace_id=trace_id,
+                    message_id=message_id,
+                    session_id=session_id,
+                    collection_id=collection.id,
+                    question=request.question,
+                    inference_mode=mode,
+                    attempts=[],
+                    rewritten_queries=[],
+                    reranker_candidates=[],
+                    grader_verdict=f"deterministic:{resolved_decision.action}",
+                    ttft_ms=1,
+                    total_latency_ms=1,
+                    prompt_tokens=0,
+                    completion_tokens=0,
+                    cache_hit_tokens=0,
+                    refusal_triggered=False,
+                    citation_count=0,
+                    intent_route=resolved_decision.intent_route,
+                    searched_collections=[],
+                    fallback_applied=False,
+                    visitor_id=visitor_id or "",
+                )
+
+            yield format_sse(
+                "done",
+                DoneEventPayload(
+                    message_id=message_id,
+                    session_id=session_id,
+                    mode=mode,
+                    rag_mode=request.rag_mode,
+                    retries_used=0,
+                    cache_hit_tokens=0,
+                    total_latency_ms=1,
+                    refusal_triggered=False,
+                    trace_id=trace_id if (persist_session and collection is not None) else "",
+                    ttft_ms=1,
+                    prompt_tokens=0,
+                    completion_tokens=0,
+                    routed_collection_id=collection.id if collection is not None else "",
+                    routed_collection_name=(
+                        friendly_collection_name(collection.id, collection.name)
+                        if collection is not None
+                        else ""
+                    ),
+                    intent_route=resolved_decision.intent_route,
+                    detected_language=resolved_decision.language,
+                    searched_collections=[],
+                    searched_collection_names=[],
+                    fallback_applied=False,
+                    citation_mode="none",
+                    attempts=[],
+                    conversation_action=resolved_decision.action,
+                    refusal_reason=None,
+                ),
+            )
+            return
+
+        if collection is None:
+            raise CollectionNotFoundError(request.collection_id)
+
         ephemeral_client = None
         if byok_override is not None:
             override_cfg = self._llm_registry.resolve_override_config(byok_override)
@@ -420,7 +708,6 @@ class ChatService:
             reranker_tau_low=self._tau_low,
         )
         agent_trace: list[dict[str, Any]] = []
-        was_auto_routed = request.collection_id in {"auto", "all"}
         if prior_ctx is None:
             persisted_records = await self._sqlite.list_session_messages(
                 session_id,
@@ -435,7 +722,14 @@ class ChatService:
             prior_ctx = await self._build_prior_turn_context(
                 persisted_records, collection.id
             )
-        effective_scope = "auto" if was_auto_routed else collection.id
+
+        effective_question = resolved_decision.factual_subquery or request.question
+        can_upload = capabilities.can_upload_documents if capabilities is not None else True
+        social_intro = (
+            build_mixed_social_intro(resolved_decision.language)
+            if resolved_decision.social_intro_needed
+            else ""
+        )
 
         try:
             if request.rag_mode == "agentic":
@@ -448,7 +742,7 @@ class ChatService:
                     max_steps=5,
                 )
                 event_stream = runner.astream_run(
-                    question=request.question,
+                    question=effective_question,
                     collection_id="auto" if was_auto_routed else collection.id,
                     requested_scope=effective_scope,
                     collection_name=friendly_collection_name(collection.id, collection.name),
@@ -457,10 +751,17 @@ class ChatService:
                     inference_mode=mode,
                     language_filter=request.language_filter,
                     doc_type_filter=request.doc_type_filter,
+                    can_upload_documents=can_upload,
+                    social_intro=social_intro,
+                    prior_grounded_parents=(
+                        prior_ctx.prior_grounded_parents
+                        if resolved_decision.action == "explain_previous"
+                        else None
+                    ),
                 )
             else:
                 event_stream = workflow.astream_run(
-                    question=request.question,
+                    question=effective_question,
                     collection_id="auto" if was_auto_routed else collection.id,
                     requested_scope=effective_scope,
                     collection_name=friendly_collection_name(collection.id, collection.name),
@@ -473,6 +774,8 @@ class ChatService:
                     inference_mode=mode,
                     language_filter=request.language_filter,
                     doc_type_filter=request.doc_type_filter,
+                    can_upload_documents=can_upload,
+                    social_intro=social_intro,
                 )
 
             async for event in event_stream:
@@ -641,6 +944,8 @@ class ChatService:
                             fallback_applied=event.fallback_applied,
                             citation_mode=event.citation_mode,
                             attempts=attempts_serialized,
+                            conversation_action=resolved_decision.action,
+                            refusal_reason=event.refusal_reason or None,
                         ),
                     )
         except AppError as exc:

@@ -78,6 +78,8 @@ class DoneEventPayload(BaseModel):
     fallback_applied: bool = False
     citation_mode: Literal["inline", "retrieved_reference", "none"] = "inline"
     attempts: list[dict[str, Any]] = Field(default_factory=list)
+    conversation_action: str | None = None
+    refusal_reason: str | None = None
 
 
 class ErrorEventPayload(BaseModel):

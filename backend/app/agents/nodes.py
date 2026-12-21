@@ -25,6 +25,8 @@ from typing import Any, Literal
 
 from langchain_core.runnables import RunnableConfig
 
+from app.agents.conversation_router import decide_conversation_action
+from app.agents.retrieval_query import expand_retrieval_query
 from app.agents.state import (
     AttemptTraceRecord,
     GraderOutput,
@@ -41,7 +43,7 @@ from app.agents.validators import (
     validate_and_normalize_citations,
 )
 from app.providers.base import ChatMessage, LLMProvider
-from app.providers.embeddings import EmbeddingProvider, RerankerProvider
+from app.providers.embeddings import EmbeddingProvider, RerankerProvider, ScoredParent
 from app.providers.prompts import (
     build_explain_previous_messages,
     build_grounded_messages,
@@ -578,17 +580,9 @@ def is_explain_previous_cue(question: str) -> bool:
 
 
 def is_greeting_only(question: str) -> bool:
-    """Return True if the message is a standalone greeting or thanks."""
-    cleaned = _normalize_for_intent(question)
-    if not cleaned:
-        return True
-    if cleaned in _GREETING_EXACT:
-        return True
-    words = cleaned.split()
-    if len(words) <= 6 and any(cleaned.startswith(prefix) for prefix in _GREETING_PREFIXES):
-        if not any(ind in cleaned for ind in _DOMAIN_INDICATORS):
-            return True
-    return False
+    """Return True if the message is a standalone social greeting, identity, or help turn."""
+    decision = decide_conversation_action(question)
+    return decision.action in {"social", "identity", "product_help", "workspace_metadata"}
 
 
 def classify_query_intent(
@@ -598,56 +592,14 @@ def classify_query_intent(
     has_prior_grounded_answer: bool | None = None,
     prior_turn_failed_or_refused: bool = False,
 ) -> tuple[IntentRoute, Literal["en", "ms", "mixed"]]:
-    """Deterministic `<1ms` history-aware router across 6 canonical intent routes."""
-    detected_lang = detect_query_language(question)
-    cleaned = _normalize_for_intent(question)
-    words = cleaned.split()
-    word_count = len(words)
-
-    if not cleaned:
-        return "direct", detected_lang
-
-    history = chat_history or []
-    has_prior_user = any(m.role == "user" and m.content.strip() for m in history)
-    if has_prior_grounded_answer is None:
-        has_prior_grounded_answer = any(
-            m.role == "assistant"
-            and m.content.strip()
-            and not _looks_like_refusal(m.content)
-            for m in history
-        )
-
-    if is_greeting_only(question):
-        return "direct", detected_lang
-
-    if (prior_turn_failed_or_refused or has_prior_user) and is_retry_cue(question):
-        return "retry_previous", detected_lang
-
-    if has_prior_grounded_answer and is_explain_previous_cue(question):
-        return "explain_previous", detected_lang
-
-    padded = f" {cleaned} "
-    if any(cue in padded for cue in _COMPARE_CUES):
-        return "multi_doc_compare", detected_lang
-
-    if has_prior_user or has_prior_grounded_answer:
-        if any(stem in padded for stem in _FOLLOWUP_STEMS):
-            return "followup_lookup", detected_lang
-        if any(tok in _FOLLOWUP_TRAIL_WORDS for tok in words) and word_count <= 12:
-            return "followup_lookup", detected_lang
-        if word_count <= 14 and _ANAPHORIC_PRONOUN_RE.search(cleaned):
-            # Guard against standalone domain questions that merely contain "that" as conjunction
-            if not any(
-                cleaned.startswith(prefix)
-                for prefix in ("what is the ", "what are the ", "which ", "list the ", "explain ")
-            ):
-                return "followup_lookup", detected_lang
-        if word_count <= 4 and (
-            question.strip().endswith("?") or any(ch.isdigit() for ch in cleaned)
-        ):
-            return "followup_lookup", detected_lang
-
-    return "single_collection", detected_lang
+    """Deterministic `<1ms` history-aware router delegating to shared ConversationDecision."""
+    decision = decide_conversation_action(
+        question,
+        chat_history=chat_history,
+        has_prior_grounded_answer=has_prior_grounded_answer,
+        prior_turn_failed_or_refused=prior_turn_failed_or_refused,
+    )
+    return decision.intent_route, decision.language
 
 
 def _cosine(a: list[float], b: list[float]) -> float:
@@ -1154,7 +1106,15 @@ class RAGAgentNodes:
             ),
         )
         effective_q = state.get("effective_question") or state["question"]
-        queries = state.get("rewritten_queries") or [effective_q]
+        raw_queries = state.get("rewritten_queries") or [effective_q]
+        expanded_queries: list[str] = []
+        for q_item in raw_queries:
+            if q_item not in expanded_queries:
+                expanded_queries.append(q_item)
+            exp = expand_retrieval_query(q_item)
+            if exp != q_item and exp not in expanded_queries:
+                expanded_queries.append(exp)
+        queries = expanded_queries
         target_collections = list(
             dict.fromkeys(
                 c for c in (state.get("active_search_collections") or [state["collection_id"]]) if c
@@ -1265,6 +1225,37 @@ class RAGAgentNodes:
         ranking_query = state.get("effective_question") or state["question"]
         reranked = await self._reranker.rerank(ranking_query, candidates, top_k=5)
         top_score = round(reranked[0].score, 4) if reranked else 0.0
+
+        # If the raw query scores below tau_high, score safe acronym expansion / rewritten query
+        # and take the best score per candidate (fixes unexpanded DR/RTO/travel false refusals
+        # without adding latency when the initial query already scores high).
+        if candidates and top_score < self._tau_high:
+            extra_queries: list[str] = []
+            expanded_rank = expand_retrieval_query(ranking_query)
+            if expanded_rank != ranking_query:
+                extra_queries.append(expanded_rank)
+            for rw_q in state.get("rewritten_queries") or []:
+                cleaned_rw = rw_q.strip()
+                if cleaned_rw and cleaned_rw != ranking_query and cleaned_rw not in extra_queries:
+                    extra_queries.append(cleaned_rw)
+                    break
+            if extra_queries:
+                best_by_parent: dict[str, ScoredParent] = {
+                    item.parent.parent_id: item for item in reranked
+                }
+                for sq in extra_queries:
+                    scored_batch = await self._reranker.rerank(
+                        sq, candidates, top_k=len(candidates)
+                    )
+                    for item in scored_batch:
+                        pid = item.parent.parent_id
+                        prev = best_by_parent.get(pid)
+                        if prev is None or item.score > prev.score:
+                            best_by_parent[pid] = item
+                reranked = sorted(
+                    best_by_parent.values(), key=lambda x: x.score, reverse=True
+                )[:5]
+                top_score = round(reranked[0].score, 4) if reranked else 0.0
         candidate_summary = [
             {
                 "parent_id": item.parent.parent_id,
@@ -1716,6 +1707,12 @@ class RAGAgentNodes:
         completion_tokens = 0
         ttft_ms = 0
 
+        social_intro = state.get("social_intro", "")
+        if social_intro:
+            ttft_ms = _elapsed_ms(start)
+            emitted_parts.append(social_intro)
+            await _emit(config, WorkflowEvent(event_type="token", delta=social_intro))
+
         async for chunk in self._llm.stream_answer(messages):
             if chunk.delta:
                 safe_delta = guard.feed(chunk.delta) if guard is not None else chunk.delta
@@ -1807,10 +1804,28 @@ class RAGAgentNodes:
         if not checked_names and state.get("routed_collection_name"):
             checked_names = [state["routed_collection_name"]]
         detected_lang = state.get("detected_language", "mixed")
+        can_upload = bool(state.get("can_upload_documents", True))
+        attempt_traces = list(state.get("attempt_traces", []))
+        had_candidates = any(tr.retrieved_count > 0 for tr in attempt_traces)
+        refusal_reason = "low_confidence" if had_candidates else "no_evidence"
+        if not had_candidates:
+            try:
+                searched_ids = list(state.get("searched_collections", [])) or [
+                    state.get("collection_id", "")
+                ]
+                all_cols = await self._sqlite.list_collections()
+                counts = {c.id: c.document_count for c in all_cols}
+                if searched_ids and all(counts.get(cid, 0) == 0 for cid in searched_ids if cid):
+                    refusal_reason = "empty_collection"
+            except Exception:
+                pass
+
         refusal_text = build_graceful_refusal(
             detected_lang,
             requested_scope=state.get("requested_scope", ""),
             searched_collection_names=checked_names,
+            can_upload_documents=can_upload,
+            refusal_reason=refusal_reason,
         )
         await _emit(config, WorkflowEvent(event_type="token", delta=refusal_text))
         await _emit(
@@ -1825,9 +1840,10 @@ class RAGAgentNodes:
                 status="completed",
                 attempt=attempt,
                 latency_ms=_elapsed_ms(start),
-                detail="Bounded retries exhausted; emitted sovereign refusal",
+                detail=f"Bounded retries exhausted; emitted sovereign refusal ({refusal_reason})",
                 metadata={
                     "detected_language": detected_lang,
+                    "refusal_reason": refusal_reason,
                     "searched_collections": list(state.get("searched_collections", [])),
                     "searched_collection_names": checked_names,
                 },
@@ -1838,6 +1854,7 @@ class RAGAgentNodes:
             "validated_citations": [],
             "citation_mode": "none",
             "refusal_triggered": True,
+            "refusal_reason": refusal_reason,
             "cache_hit_tokens": 0,
             "prompt_tokens": 0,
             "completion_tokens": 0,

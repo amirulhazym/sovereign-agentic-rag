@@ -133,6 +133,8 @@ class InMemoryIPRateLimiter:
                 hourly_remaining=0,
                 daily_remaining=0,
                 retry_after_seconds=retry_after,
+                code="ABUSE_RATE_LIMIT_EXCEEDED",
+                byok_bypassable=False,
             )
         abuse_bucket.append(now)
 
@@ -337,8 +339,9 @@ class InMemoryIPRateLimiter:
         has_byok_key: bool = False,
         is_local_mode: bool = False,
         reserve_cost_usd: float = 0.0,
+        skip_abuse_check: bool = False,
     ) -> RateLimitQuotaStatus:
-        _ = reserve_cost_usd
+        _ = (reserve_cost_usd, skip_abuse_check)
         return self.consume(
             client_ip,
             has_byok_key=has_byok_key,
@@ -398,6 +401,8 @@ class SQLiteRateLimiter(InMemoryIPRateLimiter):
                 hourly_remaining=0,
                 daily_remaining=0,
                 retry_after_seconds=retry_after,
+                code="ABUSE_RATE_LIMIT_EXCEEDED",
+                byok_bypassable=False,
             )
 
     async def arecord_hosted_spend(self, estimated_cost_usd: float) -> None:
@@ -455,6 +460,7 @@ class SQLiteRateLimiter(InMemoryIPRateLimiter):
         has_byok_key: bool = False,
         is_local_mode: bool = False,
         reserve_cost_usd: float = DEFAULT_FAST_RAG_RESERVE_USD,
+        skip_abuse_check: bool = False,
     ) -> RateLimitQuotaStatus:
         if not self._enabled:
             return await self.ainspect(client_ip, has_byok_key=has_byok_key)
@@ -474,6 +480,7 @@ class SQLiteRateLimiter(InMemoryIPRateLimiter):
                 is_local_mode=is_local_mode,
                 reserve_cost_usd=reserve_cost_usd,
                 request_ref=request_ref,
+                skip_abuse_check=skip_abuse_check,
             )
 
         if not result["allowed"]:
@@ -493,6 +500,8 @@ class SQLiteRateLimiter(InMemoryIPRateLimiter):
                     hourly_remaining=0,
                     daily_remaining=0,
                     retry_after_seconds=retry_after,
+                    code="ABUSE_RATE_LIMIT_EXCEEDED",
+                    byok_bypassable=False,
                 )
             if reason == "global_spend":
                 raise RateLimitExceededError(

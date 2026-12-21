@@ -1005,6 +1005,7 @@ class SQLiteRepository:
         is_local_mode: bool,
         reserve_cost_usd: float,
         request_ref: str,
+        skip_abuse_check: bool = False,
     ) -> dict[str, Any]:
         """Atomically prune, validate, record, and reserve spend in one SQLite transaction."""
         hour_cutoff = now_epoch - 3600.0
@@ -1018,25 +1019,26 @@ class SQLiteRepository:
                 )
 
                 # 1. General anti-abuse guard (applies to ALL requests including BYOK & local)
-                abuse_stmt = (
-                    select(RateLimitEventORM.created_at_epoch)
-                    .where(
-                        RateLimitEventORM.event_type == "abuse",
-                        RateLimitEventORM.client_ip == client_ip,
-                        RateLimitEventORM.created_at_epoch > hour_cutoff,
+                if not skip_abuse_check:
+                    abuse_stmt = (
+                        select(RateLimitEventORM.created_at_epoch)
+                        .where(
+                            RateLimitEventORM.event_type == "abuse",
+                            RateLimitEventORM.client_ip == client_ip,
+                            RateLimitEventORM.created_at_epoch > hour_cutoff,
+                        )
+                        .order_by(RateLimitEventORM.created_at_epoch.asc())
                     )
-                    .order_by(RateLimitEventORM.created_at_epoch.asc())
-                )
-                abuse_epochs = (await session.execute(abuse_stmt)).scalars().all()
-                if len(abuse_epochs) >= abuse_hourly_limit:
-                    retry_after = max(int((abuse_epochs[0] + 3600.0) - now_epoch) + 1, 1)
-                    return {
-                        "allowed": False,
-                        "reason": "abuse",
-                        "hourly_used": 0,
-                        "daily_used": 0,
-                        "retry_after_seconds": retry_after,
-                    }
+                    abuse_epochs = (await session.execute(abuse_stmt)).scalars().all()
+                    if len(abuse_epochs) >= abuse_hourly_limit:
+                        retry_after = max(int((abuse_epochs[0] + 3600.0) - now_epoch) + 1, 1)
+                        return {
+                            "allowed": False,
+                            "reason": "abuse",
+                            "hourly_used": 0,
+                            "daily_used": 0,
+                            "retry_after_seconds": retry_after,
+                        }
 
                 ip_stmt = (
                     select(RateLimitEventORM.created_at_epoch)
@@ -1052,16 +1054,17 @@ class SQLiteRepository:
                 daily_used = len(ip_epochs)
 
                 if has_byok_key or is_local_mode:
-                    session.add(
-                        RateLimitEventORM(
-                            event_type="abuse",
-                            client_ip=client_ip,
-                            created_at_epoch=now_epoch,
-                            cost_usd=0.0,
-                            request_ref="",
-                            settled=True,
+                    if not skip_abuse_check:
+                        session.add(
+                            RateLimitEventORM(
+                                event_type="abuse",
+                                client_ip=client_ip,
+                                created_at_epoch=now_epoch,
+                                cost_usd=0.0,
+                                request_ref="",
+                                settled=True,
+                            )
                         )
-                    )
                     return {
                         "allowed": True,
                         "reason": "exempt",
@@ -1141,13 +1144,14 @@ class SQLiteRepository:
                     }
 
                 # All checks passed: record abuse + hosted_ip + global_query + spend reservation
-                session.add(
-                    RateLimitEventORM(
-                        event_type="abuse",
-                        client_ip=client_ip,
-                        created_at_epoch=now_epoch,
+                if not skip_abuse_check:
+                    session.add(
+                        RateLimitEventORM(
+                            event_type="abuse",
+                            client_ip=client_ip,
+                            created_at_epoch=now_epoch,
+                        )
                     )
-                )
                 session.add(
                     RateLimitEventORM(
                         event_type="hosted_ip",
