@@ -137,7 +137,7 @@ jobs:
           test "$SEED_CODE" = "403"
 
           docker rm -f altare-smoke
-          rm -rf "$TMPDATA"
+          sudo rm -rf "$TMPDATA" || true
           echo "CONTAINER_SMOKE=PASS"
 
       - name: Log in to GitHub Container Registry
