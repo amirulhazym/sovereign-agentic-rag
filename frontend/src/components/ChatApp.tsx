@@ -52,6 +52,7 @@ import {
   fetchCollections,
   fetchProviderPresets,
   fetchProviderQuota,
+  fetchRuntimeCapabilities,
   fetchSessionMessages,
   renameSession,
   seedCollections,
@@ -84,6 +85,7 @@ import type {
   NodeStatusEventPayload,
   RagMode,
   RateLimitQuotaStatus,
+  RuntimeCapabilities,
   SessionBYOKConfig,
   StreamTurnStatus,
 } from "@/types/api";
@@ -104,6 +106,8 @@ interface ChatTurn {
   searchedCollectionNames?: string[];
   fallbackApplied?: boolean;
   intentRoute?: IntentRoute;
+  conversationAction?: string | null;
+  refusalReason?: string | null;
   detectedLanguage?: LanguageCode;
   attempts?: AttemptTraceRecord[];
   agentTrace?: NodeStatusEventPayload[];
@@ -304,16 +308,16 @@ function buildLocalizedRefusalWarning(turn: ChatTurn): string {
   if (lang === "ms") {
     const scopeMs =
       checkedNames.length > 0 ? joinNames(checkedNames, "dan") : "dokumen ruang kerja anda";
-    return `Telah menyemak ${scopeMs} — 0 padanan disahkan ditemui. Tiada andaian luar ditambah.`;
+    return `Telah menyemak ${scopeMs}: 0 padanan disahkan ditemui. Tiada andaian luar ditambah.`;
   }
   if (lang === "mixed") {
     const scopeMs =
       checkedNames.length > 0 ? joinNames(checkedNames, "dan") : "dokumen ruang kerja anda";
-    return `Telah menyemak ${scopeMs} — 0 padanan disahkan ditemui (0 verified matches; no external assumptions added).`;
+    return `Telah menyemak ${scopeMs}: 0 padanan disahkan ditemui (0 verified matches; no external assumptions added).`;
   }
   const scopeEn =
     checkedNames.length > 0 ? joinNames(checkedNames, "and") : "your workspace documents";
-  return `Checked ${scopeEn} — 0 verified matches found. No external assumptions were added.`;
+  return `Checked ${scopeEn}: 0 verified matches found. No external assumptions were added.`;
 }
 
 function computeTopRerankerScore(turn: ChatTurn): number | null {
@@ -438,6 +442,7 @@ export function ChatApp() {
   const [collections, setCollections] = useState<CollectionRead[]>([]);
   const [collectionsLoaded, setCollectionsLoaded] = useState<boolean>(false);
   const [activeScope, setActiveScope] = useState<string>("auto");
+  const [capabilities, setCapabilities] = useState<RuntimeCapabilities | null>(null);
   const [serverLocalConfigured, setServerLocalConfigured] = useState(true);
   const [inferenceMode, setInferenceMode] = useState<InferenceMode>(() =>
     resolveInitialInferenceMode({
@@ -661,6 +666,13 @@ export function ChatApp() {
       userSelectedModeRef.current = true;
       setInferenceMode(savedMode);
     }
+    void fetchRuntimeCapabilities().then((caps) => {
+      if (!caps) {
+        return;
+      }
+      setCapabilities(caps);
+      setServerLocalConfigured(caps.server_local_configured);
+    });
     void fetchProviderPresets()
       .then((presetsRes) => {
         if (typeof presetsRes.server_local_configured === "boolean") {
@@ -754,6 +766,19 @@ export function ChatApp() {
     }
     prevMobileMenuOpenRef.current = mobileMenuOpen;
   }, [mobileMenuOpen]);
+
+  // Keep latest message visible when a mobile virtual keyboard resizes the visual viewport
+  useEffect(() => {
+    if (typeof window === "undefined" || !window.visualViewport) return undefined;
+    const vv = window.visualViewport;
+    const onResize = () => {
+      if (messages.length > 0 && typeof chatEndRef.current?.scrollIntoView === "function") {
+        chatEndRef.current.scrollIntoView({ block: "end" });
+      }
+    };
+    vv.addEventListener("resize", onResize);
+    return () => vv.removeEventListener("resize", onResize);
+  }, [messages.length]);
 
   // Live cross-tab sync from `/studio` -> `/chat` (mode & KB updates)
   useEffect(() => {
@@ -1166,6 +1191,8 @@ export function ChatApp() {
                       persistedMessageId: event.payload.message_id,
                       traceId: event.payload.trace_id,
                       refusalTriggered: event.payload.refusal_triggered,
+                      refusalReason: event.payload.refusal_reason ?? null,
+                      conversationAction: event.payload.conversation_action ?? null,
                       routedCollectionName: event.payload.routed_collection_name,
                       searchedCollections: event.payload.searched_collections,
                       searchedCollectionNames: event.payload.searched_collection_names,
@@ -1246,16 +1273,39 @@ export function ChatApp() {
           typeof (err.detail as Record<string, unknown>).retry_after_seconds === "number"
             ? Number((err.detail as Record<string, unknown>).retry_after_seconds)
             : 0;
-        const waitHint =
-          retrySecs >= 3600
+        const isAbuseLimit =
+          errCode === "ABUSE_RATE_LIMIT_EXCEEDED" ||
+          (isApiErr &&
+            err.detail &&
+            typeof err.detail === "object" &&
+            (err.detail as Record<string, unknown>).byok_bypassable === false);
+        const byokBypassable =
+          isApiErr &&
+          err.detail &&
+          typeof err.detail === "object" &&
+          typeof (err.detail as Record<string, unknown>).byok_bypassable === "boolean"
+            ? Boolean((err.detail as Record<string, unknown>).byok_bypassable)
+            : !isAbuseLimit;
+        const waitHint = isAbuseLimit
+          ? retrySecs >= 60
+            ? ` Please wait ~${Math.ceil(retrySecs / 60)} min before retrying.`
+            : retrySecs > 0
+              ? ` Retry in ${retrySecs}s.`
+              : ""
+          : retrySecs >= 3600
             ? ` Free quota resets in ~${Math.ceil(retrySecs / 3600)}h.`
             : retrySecs >= 60
               ? ` Free quota resets in ~${Math.ceil(retrySecs / 60)} min.`
               : retrySecs > 0
                 ? ` Retry in ${retrySecs}s.`
                 : "";
+        const normalizedCode = isAbuseLimit
+          ? "ABUSE_RATE_LIMIT_EXCEEDED"
+          : isApiErr && err.status === 429
+            ? "RATE_LIMIT_EXCEEDED"
+            : errCode;
         const friendlyMessage =
-          errCode === "RATE_LIMIT_EXCEEDED" || (isApiErr && err.status === 429)
+          normalizedCode === "RATE_LIMIT_EXCEEDED" || normalizedCode === "ABUSE_RATE_LIMIT_EXCEEDED"
             ? `${rawMessage}${waitHint}`
             : rawMessage;
         setMessages((prev) =>
@@ -1265,9 +1315,10 @@ export function ChatApp() {
                   ...m,
                   streamStatus: "failed",
                   errorBanner: {
-                    code: isApiErr && err.status === 429 ? "RATE_LIMIT_EXCEEDED" : errCode,
+                    code: normalizedCode,
                     message: friendlyMessage,
                     recoverable: true,
+                    byokBypassable,
                   },
                 }
               : m,
@@ -1483,11 +1534,21 @@ export function ChatApp() {
         )}
         <Link href="/studio?tab=kb">
           <BookOpen />
-          Knowledge base
+          <span>Knowledge base</span>
+          {capabilities && !capabilities.can_upload_documents && (
+            <span className="ml-auto rounded bg-elevated px-1.5 py-0.5 text-[10px] text-textSecondary">
+              Read-only
+            </span>
+          )}
         </Link>
         <Link href="/studio">
           <Terminal />
-          Developer Studio
+          <span>Developer Studio</span>
+          {capabilities?.studio_requires_auth && !capabilities.studio_authorized && (
+            <span className="ml-auto rounded bg-elevated px-1.5 py-0.5 text-[10px] text-textSecondary">
+              Admin
+            </span>
+          )}
         </Link>
       </nav>
       <div className="recent">
@@ -1774,10 +1835,26 @@ export function ChatApp() {
                     );
                   }
 
+                  const isSimpleDeterministicTurn =
+                    turn.intentRoute === "direct" ||
+                    (turn.conversationAction != null &&
+                      [
+                        "social",
+                        "identity",
+                        "product_help",
+                        "workspace_metadata",
+                        "clarify",
+                        "out_of_scope",
+                      ].includes(turn.conversationAction));
+                  const hasRetrievalEvidence =
+                    turn.citations.length > 0 ||
+                    Boolean(turn.refusalTriggered) ||
+                    Boolean(turn.agentTrace && turn.agentTrace.length > 0);
                   const showTracePill =
                     !isActivelyStreamingTurn &&
                     turn.streamStatus === "completed" &&
                     !turn.errorBanner &&
+                    !(isSimpleDeterministicTurn && !hasRetrievalEvidence) &&
                     Boolean(
                       turn.routedCollectionName ||
                       turn.intentRoute ||
@@ -1841,17 +1918,21 @@ export function ChatApp() {
                                 <ChevronDown className="h-3 w-3" aria-hidden="true" />
                               )}
                             </button>
-                            <Link
-                              href={
-                                turn.traceId
-                                  ? `/studio?trace=${encodeURIComponent(turn.traceId)}`
-                                  : "/studio"
-                              }
-                              className="inline-flex items-center gap-0.5 rounded-full px-1.5 py-0.5 text-[10px] font-medium text-sovereign transition hover:bg-sovereign/10 hover:text-emerald-300"
-                            >
-                              <span>Inspect in Studio</span>
-                              <ArrowUpRight className="h-3 w-3" aria-hidden="true" />
-                            </Link>
+                            {!(
+                              capabilities?.studio_requires_auth && !capabilities.studio_authorized
+                            ) && (
+                              <Link
+                                href={
+                                  turn.traceId
+                                    ? `/studio?trace=${encodeURIComponent(turn.traceId)}`
+                                    : "/studio"
+                                }
+                                className="inline-flex items-center gap-0.5 rounded-full px-1.5 py-0.5 text-[10px] font-medium text-sovereign transition hover:bg-sovereign/10 hover:text-emerald-300"
+                              >
+                                <span>Inspect in Studio</span>
+                                <ArrowUpRight className="h-3 w-3" aria-hidden="true" />
+                              </Link>
+                            )}
                           </div>
 
                           {isTraceExpanded && (
@@ -2037,16 +2118,17 @@ export function ChatApp() {
                               >
                                 Retry
                               </button>
-                              {turn.errorBanner.code === "RATE_LIMIT_EXCEEDED" && (
-                                <button
-                                  type="button"
-                                  onClick={() => setShowProviderDrawer(true)}
-                                  className="inline-flex items-center gap-1 rounded-md border border-sovereign/50 bg-sovereign/15 px-2.5 py-1 text-[11px] font-medium text-textPrimary transition hover:bg-sovereign/25"
-                                >
-                                  <Settings2 className="h-3 w-3" aria-hidden="true" />
-                                  <span>Use your own API key (BYOK)</span>
-                                </button>
-                              )}
+                              {turn.errorBanner.code === "RATE_LIMIT_EXCEEDED" &&
+                                turn.errorBanner.byokBypassable !== false && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setShowProviderDrawer(true)}
+                                    className="inline-flex items-center gap-1 rounded-md border border-sovereign/50 bg-sovereign/15 px-2.5 py-1 text-[11px] font-medium text-textPrimary transition hover:bg-sovereign/25"
+                                  >
+                                    <Settings2 className="h-3 w-3" aria-hidden="true" />
+                                    <span>Use your own API key (BYOK)</span>
+                                  </button>
+                                )}
                               {inferenceMode === "LOCAL_ONPREM" && (
                                 <button
                                   type="button"
@@ -2240,18 +2322,21 @@ export function ChatApp() {
                 aria-label="Ask a question"
               />
               <div className="tools">
-                <button
-                  ref={uploadTriggerRef}
-                  type="button"
-                  aria-label="Upload documents"
-                  title="Upload documents"
-                  onClick={() => {
-                    if (activeScope !== "auto") setUploadTargetCollection(activeScope);
-                    setShowUploadModal(true);
-                  }}
-                >
-                  <Paperclip />
-                </button>
+                {(capabilities === null || capabilities.can_upload_documents) && (
+                  <button
+                    ref={uploadTriggerRef}
+                    type="button"
+                    className="uploadBtn"
+                    aria-label="Upload documents"
+                    title="Upload documents"
+                    onClick={() => {
+                      if (activeScope !== "auto") setUploadTargetCollection(activeScope);
+                      setShowUploadModal(true);
+                    }}
+                  >
+                    <Paperclip />
+                  </button>
+                )}
                 <label className="scope">
                   <Layers />
                   <span>{activeScope === "auto" ? "All collections" : activeScopeLabel}</span>
@@ -2323,25 +2408,28 @@ export function ChatApp() {
                   className="mt-5 flex flex-col items-center gap-2.5 text-center"
                 >
                   <p className="text-xs text-textSecondary">
-                    No document collections yet. Load sample policies or add your own files to start
-                    asking grounded questions.
+                    {capabilities && !capabilities.can_upload_documents
+                      ? "No document collections are loaded in this read-only demo workspace yet."
+                      : "No document collections yet. Load sample policies or add your own files to start asking grounded questions."}
                   </p>
-                  <div className="flex flex-wrap items-center justify-center gap-2">
-                    <button
-                      type="button"
-                      disabled={isSeeding}
-                      onClick={() => void handleSeedDemos()}
-                      className="rounded-full border border-borderSubtle bg-surface px-3.5 py-2 text-xs font-medium text-textPrimary transition hover:border-sovereign/50 hover:bg-elevated disabled:opacity-50"
-                    >
-                      {isSeeding ? "Loading sample docs..." : "Load sample HR & IT collections"}
-                    </button>
-                    <Link
-                      href="/studio?tab=kb"
-                      className="rounded-full border border-borderSubtle bg-surface px-3.5 py-2 text-xs font-medium text-textSecondary transition hover:border-sovereign/50 hover:text-textPrimary"
-                    >
-                      Create collection in Knowledge base
-                    </Link>
-                  </div>
+                  {(capabilities === null || capabilities.can_upload_documents) && (
+                    <div className="flex flex-wrap items-center justify-center gap-2">
+                      <button
+                        type="button"
+                        disabled={isSeeding}
+                        onClick={() => void handleSeedDemos()}
+                        className="rounded-full border border-borderSubtle bg-surface px-3.5 py-2 text-xs font-medium text-textPrimary transition hover:border-sovereign/50 hover:bg-elevated disabled:opacity-50"
+                      >
+                        {isSeeding ? "Loading sample docs..." : "Load sample HR & IT collections"}
+                      </button>
+                      <Link
+                        href="/studio?tab=kb"
+                        className="rounded-full border border-borderSubtle bg-surface px-3.5 py-2 text-xs font-medium text-textSecondary transition hover:border-sovereign/50 hover:text-textPrimary"
+                      >
+                        Create collection in Knowledge base
+                      </Link>
+                    </div>
+                  )}
                 </div>
               ) : (
                 <Suggestions
