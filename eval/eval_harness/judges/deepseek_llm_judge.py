@@ -411,6 +411,14 @@ class DeepSeekLLMJudge(BaseJudgeEvaluator):
         else:
             refusal_acc = 1.0
 
+        est_cost = self._compute_cost_usd(in_tok, out_tok, hit_tok)
+        if self._backend == "ollama":
+            cost_source = "zero_local"
+        elif est_cost > 0.0 and (in_tok > 0 or out_tok > 0):
+            cost_source = "estimated_pricing"
+        else:
+            cost_source = "unknown"
+
         return build_verdict(
             sample_id=sample.id,
             judge_name=self.name,
@@ -424,6 +432,8 @@ class DeepSeekLLMJudge(BaseJudgeEvaluator):
             latency_ms=latency_ms,
             input_tokens=in_tok,
             output_tokens=out_tok,
-            estimated_cost_usd=self._compute_cost_usd(in_tok, out_tok, hit_tok),
+            estimated_cost_usd=est_cost,
+            cost_source=cost_source,  # type: ignore[arg-type]
+            model_id_returned=self._model,
             rationale=rationale,
         )

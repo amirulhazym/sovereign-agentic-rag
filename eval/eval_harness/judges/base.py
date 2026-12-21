@@ -82,6 +82,9 @@ def build_verdict(
     model_decision: Literal["PASS", "FAIL"] | None = None,
     overall_pass_prob: float | None = None,
     policy_override_applied: bool = False,
+    policy_reason: str | None = None,
+    gate_mode: str | None = None,
+    gate_score: float | None = None,
     escalated: bool = False,
     stage1_judge: str | None = None,
     stage2_judge: str | None = None,
@@ -118,6 +121,7 @@ def build_verdict(
     resolved_model_conf = clamp_unit(model_confidence) if model_confidence is not None else None
     resolved_pass_prob = clamp_unit(overall_pass_prob) if overall_pass_prob is not None else None
     resolved_s1_conf = clamp_unit(stage1_confidence) if stage1_confidence is not None else None
+    resolved_gate_score = clamp_unit(gate_score) if gate_score is not None else None
     return JudgeVerdict(
         sample_id=sample_id,
         judge_name=judge_name,
@@ -135,6 +139,9 @@ def build_verdict(
         confidence=resolved_conf,
         model_confidence=resolved_model_conf,
         policy_override_applied=policy_override_applied,
+        policy_reason=policy_reason,
+        gate_mode=gate_mode,
+        gate_score=resolved_gate_score,
         escalated=escalated,
         stage1_judge=stage1_judge,
         stage2_judge=stage2_judge,

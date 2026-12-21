@@ -8,7 +8,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from eval_harness.schemas import JudgeVerdict
+from eval_harness.judges.base import is_refusal_response
+from eval_harness.schemas import EvalSample, JudgeVerdict, RAGOutput
 
 
 def percentile(values: list[float], q: float) -> float:
@@ -58,7 +59,7 @@ def compute_cohens_kappa(
 
 
 class JudgeSummary(BaseModel):
-    """Aggregated performance, cost, escalation, and variance statistics for one judge."""
+    """Aggregated performance, cost, refusal-denominator, escalation, and variance statistics."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -69,7 +70,7 @@ class JudgeSummary(BaseModel):
     mean_answer_relevancy: float
     mean_context_recall: float
     mean_context_precision: float | None = None
-    mean_refusal_accuracy: float | None = None
+    mean_refusal_accuracy: float | None = None  # Legacy field preserved for old readers
     mean_answer_correctness: float | None = None
     mean_citation_entailment: float | None = None
     mean_composite_score: float
@@ -83,18 +84,31 @@ class JudgeSummary(BaseModel):
     total_input_tokens: int
     total_output_tokens: int
     mean_score_stddev: float
+    # L2: Unified refusal denominators (nullable when denominator is 0 or metadata absent)
+    unanswerable_total: int = 0
+    unanswerable_scorable: int = 0
+    correct_refusals: int = 0
+    trap_refusal_accuracy: float | None = None
+    answerable_total: int = 0
+    answerable_scorable: int = 0
+    false_refusals: int = 0
+    false_refusal_rate: float | None = None
+    missing_refusal_label_count: int = 0
 
 
 class CascadeStats(BaseModel):
-    """Cost savings, latency speedup, escalation rate, and System-2 agreement for Cascade."""
+    """Signed cost savings, latency speedup, escalation rate, and System-2 agreement."""
 
     model_config = ConfigDict(frozen=True)
 
     cascade_judge_name: str
     baseline_system2_judge_name: str | None = None
     escalation_rate: float
-    cost_savings_pct: float
-    latency_speedup_x: float
+    cost_savings_pct: float | None = None
+    savings_unavailable_reason: str | None = None
+    aligned_pair_count: int = 0
+    missing_pair_count: int = 0
+    latency_speedup_x: float | None = None
     kappa_vs_system2: float | None = None
 
 
@@ -103,6 +117,8 @@ class BenchmarkReport(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
+    report_version: str = "v3.2.2"
+    gate_mode: str | None = None
     generated_at: str
     dataset_path: str
     sample_count: int
@@ -113,15 +129,88 @@ class BenchmarkReport(BaseModel):
     cohens_kappa: float | None = None
     pairwise_kappa: dict[str, dict[str, float]] = Field(default_factory=dict)
     cascade_stats: CascadeStats | None = None
+    cascade_stats_list: list[CascadeStats] = Field(default_factory=list)
     disagreements: list[dict[str, Any]]
     verdicts_by_judge: dict[str, list[list[JudgeVerdict]]]
+
+
+def _validate_no_duplicate_ids(judge_name: str, runs: list[list[JudgeVerdict]]) -> None:
+    """Reject duplicate sample_id entries within any single repetition for a judge."""
+    for run_idx, run_verdicts in enumerate(runs, start=1):
+        seen: set[str] = set()
+        for verdict in run_verdicts:
+            if verdict.sample_id in seen:
+                raise ValueError(
+                    f"Duplicate sample_id '{verdict.sample_id}' in judge '{judge_name}' "
+                    f"run {run_idx}."
+                )
+            seen.add(verdict.sample_id)
+
+
+def _compute_refusal_denominators(
+    flat: list[JudgeVerdict],
+    samples_by_id: dict[str, EvalSample] | None,
+    outputs_by_id: dict[str, RAGOutput] | None,
+) -> dict[str, int | float | None]:
+    if not samples_by_id or not outputs_by_id:
+        return {
+            "unanswerable_total": 0,
+            "unanswerable_scorable": 0,
+            "correct_refusals": 0,
+            "trap_refusal_accuracy": None,
+            "answerable_total": 0,
+            "answerable_scorable": 0,
+            "false_refusals": 0,
+            "false_refusal_rate": None,
+            "missing_refusal_label_count": len(flat),
+        }
+
+    unans_total = unans_scorable = correct_ref = 0
+    ans_total = ans_scorable = false_ref = 0
+    missing = 0
+
+    for verdict in flat:
+        sample = samples_by_id.get(verdict.sample_id)
+        out = outputs_by_id.get(verdict.sample_id)
+        if sample is None or out is None:
+            missing += 1
+            continue
+        refused = is_refusal_response(out)
+        if sample.query_type == "unanswerable_refusal":
+            unans_total += 1
+            unans_scorable += 1
+            if refused:
+                correct_ref += 1
+        else:
+            ans_total += 1
+            ans_scorable += 1
+            if refused:
+                false_ref += 1
+
+    return {
+        "unanswerable_total": unans_total,
+        "unanswerable_scorable": unans_scorable,
+        "correct_refusals": correct_ref,
+        "trap_refusal_accuracy": (
+            round(correct_ref / unans_scorable, 4) if unans_scorable > 0 else None
+        ),
+        "answerable_total": ans_total,
+        "answerable_scorable": ans_scorable,
+        "false_refusals": false_ref,
+        "false_refusal_rate": round(false_ref / ans_scorable, 4) if ans_scorable > 0 else None,
+        "missing_refusal_label_count": missing,
+    }
 
 
 def _summarize_judge(
     judge_name: str,
     runs: list[list[JudgeVerdict]],
     sample_count: int,
+    *,
+    samples_by_id: dict[str, EvalSample] | None = None,
+    outputs_by_id: dict[str, RAGOutput] | None = None,
 ) -> JudgeSummary:
+    _validate_no_duplicate_ids(judge_name, runs)
     flat = [verdict for run in runs for verdict in run]
     if not flat:
         return JudgeSummary(
@@ -166,6 +255,7 @@ def _summarize_judge(
     escalation_rate = (
         round(sum(1 for v in flat if v.escalated) / len(flat), 4) if is_cascade else None
     )
+    ref_stats = _compute_refusal_denominators(flat, samples_by_id, outputs_by_id)
 
     return JudgeSummary(
         judge_name=judge_name,
@@ -189,6 +279,7 @@ def _summarize_judge(
         total_input_tokens=sum(v.input_tokens for v in flat),
         total_output_tokens=sum(v.output_tokens for v in flat),
         mean_score_stddev=round(statistics.mean(sample_stddevs), 6) if sample_stddevs else 0.0,
+        **ref_stats,  # type: ignore[arg-type]
     )
 
 
@@ -201,18 +292,23 @@ def _align_pair_decisions(
     list[Literal["PASS", "FAIL"]],
     list[Literal["PASS", "FAIL"]],
     list[dict[str, Any]],
+    int,
 ]:
     decisions_a: list[Literal["PASS", "FAIL"]] = []
     decisions_b: list[Literal["PASS", "FAIL"]] = []
     disagreements: list[dict[str, Any]] = []
+    missing_pairs = 0
 
     for run_idx, (verdicts_run_a, verdicts_run_b) in enumerate(
         zip(runs_a, runs_b, strict=True), start=1
     ):
         map_b = {v.sample_id: v for v in verdicts_run_b}
+        seen_in_a: set[str] = set()
         for va in verdicts_run_a:
+            seen_in_a.add(va.sample_id)
             vb = map_b.get(va.sample_id)
             if vb is None:
+                missing_pairs += 1
                 continue
             decisions_a.append(va.decision)
             decisions_b.append(vb.decision)
@@ -231,22 +327,37 @@ def _align_pair_decisions(
                         },
                     }
                 )
-    return decisions_a, decisions_b, disagreements
+        for sid in map_b:
+            if sid not in seen_in_a:
+                missing_pairs += 1
+    return decisions_a, decisions_b, disagreements, missing_pairs
 
 
-def _compute_cascade_stats(
-    summaries: list[JudgeSummary],
+def _resolve_baseline_for_cascade(
+    cascade_summary: JudgeSummary,
+    all_summaries: list[JudgeSummary],
     verdicts_by_judge: dict[str, list[list[JudgeVerdict]]],
-) -> CascadeStats | None:
-    cascade_summary = next((s for s in summaries if s.escalation_rate is not None), None)
-    if cascade_summary is None:
+) -> JudgeSummary | None:
+    """Bind a cascade strictly to its actual Stage-2 judge, independent of list order."""
+    flat = [v for run in verdicts_by_judge[cascade_summary.judge_name] for v in run]
+    stage2_names = {v.stage2_judge for v in flat if v.stage2_judge}
+    candidates = [s for s in all_summaries if s.judge_name != cascade_summary.judge_name]
+
+    # Exact match on recorded stage2_judge
+    if stage2_names:
+        for name in sorted(stage2_names):
+            exact = next((s for s in candidates if s.judge_name == name), None)
+            if exact is not None:
+                return exact
+        # Recorded stage2_judge is NOT present in summaries -> do NOT guess another baseline!
         return None
 
-    sys2_summary = next(
+    # Fallback when zero escalations recorded: match System-2 judge label
+    return next(
         (
             s
-            for s in summaries
-            if s.judge_name != cascade_summary.judge_name
+            for s in candidates
+            if s.escalation_rate is None
             and (
                 "deepseek" in s.judge_name.lower()
                 or "llmjudge" in s.judge_name.lower()
@@ -256,39 +367,72 @@ def _compute_cascade_stats(
         None,
     )
 
-    esc_rate = cascade_summary.escalation_rate or 0.0
-    cost_savings_pct = round((1.0 - esc_rate) * 100.0, 2)
-    latency_speedup_x = 1.0
-    kappa_vs_sys2: float | None = None
 
-    if sys2_summary is not None:
-        if sys2_summary.total_cost_usd > 0.0:
-            saved = (
-                (sys2_summary.total_cost_usd - cascade_summary.total_cost_usd)
-                / sys2_summary.total_cost_usd
+def _compute_all_cascade_stats(
+    summaries: list[JudgeSummary],
+    verdicts_by_judge: dict[str, list[list[JudgeVerdict]]],
+) -> list[CascadeStats]:
+    results: list[CascadeStats] = []
+    for cascade_summary in summaries:
+        if cascade_summary.escalation_rate is None:
+            continue
+        esc_rate = cascade_summary.escalation_rate
+        sys2_summary = _resolve_baseline_for_cascade(cascade_summary, summaries, verdicts_by_judge)
+
+        cost_savings_pct: float | None = None
+        unavailable_reason: str | None = None
+        latency_speedup_x: float | None = None
+        kappa_vs_sys2: float | None = None
+        aligned_count = 0
+        missing_count = 0
+
+        if sys2_summary is None:
+            unavailable_reason = "missing_stage2_baseline"
+        else:
+            c_runs = verdicts_by_judge[cascade_summary.judge_name]
+            b_runs = verdicts_by_judge[sys2_summary.judge_name]
+            if len(c_runs) != len(b_runs):
+                unavailable_reason = "unequal_run_counts"
+            else:
+                dec_c, dec_s2, _, missing_count = _align_pair_decisions(
+                    c_runs, b_runs, cascade_summary.judge_name, sys2_summary.judge_name
+                )
+                aligned_count = len(dec_c)
+                if aligned_count == 0:
+                    unavailable_reason = "no_aligned_pairs"
+                elif missing_count > 0:
+                    unavailable_reason = f"incomplete_alignment ({missing_count} missing)"
+                elif sys2_summary.total_cost_usd <= 0.0:
+                    unavailable_reason = "zero_baseline_cost"
+                else:
+                    # Signed savings: negative means cascade cost MORE than always-System-2!
+                    saved = (
+                        (sys2_summary.total_cost_usd - cascade_summary.total_cost_usd)
+                        / sys2_summary.total_cost_usd
+                    )
+                    cost_savings_pct = round(saved * 100.0, 2)
+
+                if cascade_summary.mean_latency_ms > 0.0 and sys2_summary.mean_latency_ms > 0.0:
+                    latency_speedup_x = round(
+                        sys2_summary.mean_latency_ms / cascade_summary.mean_latency_ms, 2
+                    )
+                if dec_c:
+                    kappa_vs_sys2 = compute_cohens_kappa(dec_c, dec_s2)
+
+        results.append(
+            CascadeStats(
+                cascade_judge_name=cascade_summary.judge_name,
+                baseline_system2_judge_name=sys2_summary.judge_name if sys2_summary else None,
+                escalation_rate=esc_rate,
+                cost_savings_pct=cost_savings_pct,
+                savings_unavailable_reason=unavailable_reason,
+                aligned_pair_count=aligned_count,
+                missing_pair_count=missing_count,
+                latency_speedup_x=latency_speedup_x,
+                kappa_vs_system2=kappa_vs_sys2,
             )
-            cost_savings_pct = round(max(0.0, saved * 100.0), 2)
-        if cascade_summary.mean_latency_ms > 0.0 and sys2_summary.mean_latency_ms > 0.0:
-            latency_speedup_x = round(
-                sys2_summary.mean_latency_ms / cascade_summary.mean_latency_ms, 2
-            )
-        dec_c, dec_s2, _ = _align_pair_decisions(
-            verdicts_by_judge[cascade_summary.judge_name],
-            verdicts_by_judge[sys2_summary.judge_name],
-            cascade_summary.judge_name,
-            sys2_summary.judge_name,
         )
-        if dec_c:
-            kappa_vs_sys2 = compute_cohens_kappa(dec_c, dec_s2)
-
-    return CascadeStats(
-        cascade_judge_name=cascade_summary.judge_name,
-        baseline_system2_judge_name=sys2_summary.judge_name if sys2_summary else None,
-        escalation_rate=esc_rate,
-        cost_savings_pct=cost_savings_pct,
-        latency_speedup_x=latency_speedup_x,
-        kappa_vs_system2=kappa_vs_sys2,
-    )
+    return results
 
 
 def compute_benchmark_summary(
@@ -298,10 +442,21 @@ def compute_benchmark_summary(
     runs_per_sample: int,
     pass_threshold: float,
     verdicts_by_judge: dict[str, list[list[JudgeVerdict]]],
+    samples_by_id: dict[str, EvalSample] | None = None,
+    outputs_by_id: dict[str, RAGOutput] | None = None,
+    report_version: str = "v3.2.2",
+    gate_mode: str | None = None,
 ) -> BenchmarkReport:
     """Aggregate multi-run verdicts into per-judge summaries, pairwise Kappa, & cascade stats."""
     summaries = [
-        _summarize_judge(name, runs, sample_count) for name, runs in verdicts_by_judge.items()
+        _summarize_judge(
+            name,
+            runs,
+            sample_count,
+            samples_by_id=samples_by_id,
+            outputs_by_id=outputs_by_id,
+        )
+        for name, runs in verdicts_by_judge.items()
     ]
 
     raw_agreement: float | None = None
@@ -311,7 +466,7 @@ def compute_benchmark_summary(
 
     judge_names = list(verdicts_by_judge.keys())
     for idx, (name_a, name_b) in enumerate(combinations(judge_names, 2)):
-        dec_a, dec_b, pair_dis = _align_pair_decisions(
+        dec_a, dec_b, pair_dis, _ = _align_pair_decisions(
             verdicts_by_judge[name_a],
             verdicts_by_judge[name_b],
             name_a,
@@ -331,9 +486,12 @@ def compute_benchmark_summary(
             kappa = pair_k
             disagreements = pair_dis
 
-    cascade_stats = _compute_cascade_stats(summaries, verdicts_by_judge)
+    cascade_stats_list = _compute_all_cascade_stats(summaries, verdicts_by_judge)
+    primary_cascade = cascade_stats_list[0] if cascade_stats_list else None
 
     return BenchmarkReport(
+        report_version=report_version,
+        gate_mode=gate_mode,
         generated_at=datetime.now(UTC).isoformat(),
         dataset_path=dataset_path,
         sample_count=sample_count,
@@ -343,63 +501,100 @@ def compute_benchmark_summary(
         raw_agreement_rate=raw_agreement,
         cohens_kappa=kappa,
         pairwise_kappa=pairwise_kappa,
-        cascade_stats=cascade_stats,
+        cascade_stats=primary_cascade,
+        cascade_stats_list=cascade_stats_list,
         disagreements=disagreements,
         verdicts_by_judge=verdicts_by_judge,
     )
 
 
 def render_markdown_report(report: BenchmarkReport) -> str:
-    """Format a publication-ready v3.1 Markdown benchmark report across all judges & Cascade."""
+    """Format a publication-ready Markdown benchmark report derived from report aggregates."""
+    gate_line = f"- **Cascade Gate Mode:** `{report.gate_mode}`" if report.gate_mode else None
     lines = [
-        "# Evaluation Benchmark Report (`v3.1`): Hybrid 3-Judge & Confidence Cascade",
+        f"# Evaluation Benchmark Report (`{report.report_version}`): "
+        "Hybrid Judges & Confidence Cascade",
         "",
         f"- **Generated At (UTC):** `{report.generated_at}`",
         f"- **Dataset:** `{report.dataset_path}` (`{report.sample_count}` samples)",
         f"- **Iterations per Sample (`--runs`):** `{report.runs_per_sample}`",
         f"- **Pass Threshold:** `{report.pass_threshold:.2f}`",
-        "",
-        "## 1. Side-by-Side Judge Performance & Reliability",
-        "",
-        "| Judge | Composite | Faithfulness | Relevancy | Context Prec / Recall | Refusal Acc | "
-        "Pass Rate | Escalation % | P50 / P95 (ms) | Total Cost ($) | Score StdDev (sigma) |",
-        "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
     ]
+    if gate_line:
+        lines.append(gate_line)
+    lines.extend(
+        [
+            "",
+            "## 1. Side-by-Side Judge Performance & Reliability",
+            "",
+            "| Judge | Composite | Faithfulness | Relevancy | Context Prec / Recall | "
+            "Trap Ref / False Ref | Pass Rate | Escalation % | P50 / P95 (ms) | Total Cost ($) | "
+            "Cost Sources | Score StdDev (sigma) |",
+            "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | "
+            ":--- | :---: |",
+        ]
+    )
     for s in report.judge_summaries:
         ctx_prec = (
             f"{s.mean_context_precision:.3f}" if s.mean_context_precision is not None else "-"
         )
-        ref_acc = (
-            f"{s.mean_refusal_accuracy:.3f}" if s.mean_refusal_accuracy is not None else "-"
+        trap_str = (
+            f"{s.correct_refusals}/{s.unanswerable_scorable} ({s.trap_refusal_accuracy:.2f})"
+            if s.trap_refusal_accuracy is not None
+            else (
+                f"{s.mean_refusal_accuracy:.3f} (legacy)"
+                if s.mean_refusal_accuracy is not None
+                else "-"
+            )
+        )
+        false_str = (
+            f"{s.false_refusals}/{s.answerable_scorable} ({s.false_refusal_rate:.2f})"
+            if s.false_refusal_rate is not None
+            else "-"
         )
         esc_str = (
             f"{s.escalation_rate * 100:.1f}%" if s.escalation_rate is not None else "-"
         )
+        src_str = (
+            ", ".join(f"{k}:{v}" for k, v in sorted(s.cost_sources.items()))
+            if s.cost_sources
+            else "-"
+        )
         lines.append(
             f"| `{s.judge_name}` | {s.mean_composite_score:.4f} | {s.mean_faithfulness:.4f} | "
             f"{s.mean_answer_relevancy:.4f} | {ctx_prec} / {s.mean_context_recall:.3f} | "
-            f"{ref_acc} | {s.pass_rate * 100:.1f}% | {esc_str} | "
+            f"{trap_str} / {false_str} | {s.pass_rate * 100:.1f}% | {esc_str} | "
             f"{s.p50_latency_ms:.1f} / {s.p95_latency_ms:.1f} | "
-            f"${s.total_cost_usd:.6f} | `{s.mean_score_stddev:.6f}` |"
+            f"${s.total_cost_usd:.6f} | {src_str} | `{s.mean_score_stddev:.6f}` |"
         )
 
-    if report.cascade_stats is not None:
-        cs = report.cascade_stats
-        lines.extend(
-            [
-                "",
-                "## 2. Confidence Cascade Efficiency (`arXiv:2609.26550`)",
-                "",
-                f"- **Cascade Judge:** `{cs.cascade_judge_name}`",
-                f"- **Escalation Rate:** `{cs.escalation_rate * 100:.1f}%`",
-                f"- **Cost Savings vs. Always-System-2:** `{cs.cost_savings_pct:.1f}%`",
-                f"- **Latency Speedup vs. Always-System-2:** `{cs.latency_speedup_x:.2f}x`",
-            ]
-        )
-        if cs.kappa_vs_system2 is not None:
-            lines.append(
-                f"- **Cohen's Kappa vs. System-2 ($\\kappa$):** `{cs.kappa_vs_system2:.4f}`"
+    cascades = report.cascade_stats_list or (
+        [report.cascade_stats] if report.cascade_stats is not None else []
+    )
+    if cascades:
+        lines.extend(["", "## 2. Confidence Cascade Efficiency (`arXiv:2609.26550`)", ""])
+        for cs in cascades:
+            sav_str = (
+                f"{cs.cost_savings_pct:.1f}%"
+                if cs.cost_savings_pct is not None
+                else f"N/A ({cs.savings_unavailable_reason or 'unavailable'})"
             )
+            spd_str = f"{cs.latency_speedup_x:.2f}x" if cs.latency_speedup_x is not None else "N/A"
+            lines.extend(
+                [
+                    f"- **Cascade Judge:** `{cs.cascade_judge_name}` "
+                    f"(baseline: `{cs.baseline_system2_judge_name or 'none'}`)",
+                    f"  - Escalation Rate: `{cs.escalation_rate * 100:.1f}%` "
+                    f"| Aligned Pairs: `{cs.aligned_pair_count}` "
+                    f"| Missing Pairs: `{cs.missing_pair_count}`",
+                    f"  - Signed Cost Savings vs. Baseline: `{sav_str}` "
+                    f"| Latency Speedup: `{spd_str}`",
+                ]
+            )
+            if cs.kappa_vs_system2 is not None:
+                lines.append(
+                    f"  - Cohen's Kappa vs. Baseline ($\\kappa$): `{cs.kappa_vs_system2:.4f}`"
+                )
 
     lines.extend(["", "## 3. Inter-Judge Agreement (Cohen's Kappa)", ""])
     if report.raw_agreement_rate is not None and report.cohens_kappa is not None:

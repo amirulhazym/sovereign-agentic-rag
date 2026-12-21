@@ -128,6 +128,13 @@ async def run_benchmark(
         runs_per_sample=runs,
         pass_threshold=pass_threshold,
         verdicts_by_judge=verdicts_by_judge,
+        samples_by_id={s.id: s for s in samples},
+        outputs_by_id={o.sample_id: o for o in outputs},
+        report_version="v3.2.2",
+        gate_mode=next(
+            (getattr(j, "gate_mode", None) for j in judges if getattr(j, "gate_mode", None)),
+            None,
+        ),
     )
 
 
@@ -210,6 +217,12 @@ def build_cli_parser() -> argparse.ArgumentParser:
         type=float,
         default=float(os.getenv("CASCADE_THRESHOLD", "0.85")),
         help="Confidence threshold for ConfidenceCascadeEvaluator (default: 0.85).",
+    )
+    parser.add_argument(
+        "--cascade-gate",
+        choices=["legacy_min", "symmetric_noul", "choice_margin_policy"],
+        default="legacy_min",
+        help="Cascade acceptance gate mode (default: legacy_min for compatibility).",
     )
     parser.add_argument(
         "--llm-backend",
@@ -417,6 +430,7 @@ def _build_judges_from_args(args: argparse.Namespace) -> list[BaseJudgeEvaluator
                     stage1_judge=stage1_gem,
                     stage2_judge=sys2_cached,
                     cascade_threshold=args.cascade_threshold,
+                    gate_mode=args.cascade_gate,
                 )
             )
         elif tok == "cascade_jev_deepseek":
@@ -430,6 +444,7 @@ def _build_judges_from_args(args: argparse.Namespace) -> list[BaseJudgeEvaluator
                     stage1_judge=stage1_jev,
                     stage2_judge=sys2_cached,
                     cascade_threshold=args.cascade_threshold,
+                    gate_mode=args.cascade_gate,
                 )
             )
         elif tok == "cascade_nli_deepseek":
@@ -440,6 +455,7 @@ def _build_judges_from_args(args: argparse.Namespace) -> list[BaseJudgeEvaluator
                     stage1_judge=nli_cached,
                     stage2_judge=sys2_cached,
                     cascade_threshold=args.cascade_threshold,
+                    gate_mode=args.cascade_gate,
                 )
             )
         elif tok == "cascade":
@@ -464,6 +480,7 @@ def _build_judges_from_args(args: argparse.Namespace) -> list[BaseJudgeEvaluator
                     stage1_judge=stage1,
                     stage2_judge=sys2_cached,
                     cascade_threshold=args.cascade_threshold,
+                    gate_mode=args.cascade_gate,
                 )
             )
         else:

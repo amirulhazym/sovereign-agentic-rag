@@ -87,6 +87,9 @@ class JudgeVerdict(BaseModel):
     confidence: float = Field(default=1.0, ge=0.0, le=1.0)
     model_confidence: float | None = Field(default=None, ge=0.0, le=1.0)
     policy_override_applied: bool = False
+    policy_reason: str | None = None
+    gate_mode: str | None = None
+    gate_score: float | None = Field(default=None, ge=0.0, le=1.0)
     escalated: bool = False
     stage1_judge: str | None = None
     stage2_judge: str | None = None

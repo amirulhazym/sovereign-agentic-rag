@@ -438,16 +438,21 @@ class DecisionModelAsJudge(BaseJudgeEvaluator):
 
         # Separate deterministic policy outcomes from model_confidence (never overwrite!)
         policy_override = False
+        policy_reason: str | None = None
         refusal_acc: float | None = None
         refused = is_refusal_response(output)
         if sample.query_type == "unanswerable_refusal":
             policy_override = True
             score = 1.0 if refused else 0.0
+            policy_reason = (
+                "unanswerable_trap_refused" if refused else "unanswerable_trap_hallucinated"
+            )
             faithfulness = relevancy = recall = precision = answer_correctness = score
             citation_entailment = score
             refusal_acc = score
         elif output.refusal_triggered:
             policy_override = True
+            policy_reason = "answerable_false_refusal"
             faithfulness, relevancy, recall, precision = 1.0, 0.0, 0.0, 0.0
             answer_correctness, citation_entailment, refusal_acc = 0.0, 0.0, 0.0
 
@@ -481,6 +486,7 @@ class DecisionModelAsJudge(BaseJudgeEvaluator):
             confidence=verdict_conf,
             model_confidence=raw_model_conf,
             policy_override_applied=policy_override,
+            policy_reason=policy_reason,
             pass_threshold=pass_threshold,
             latency_ms=latency_ms,
             input_tokens=in_tokens,

@@ -234,6 +234,12 @@ class LLMAsAJudge(BaseJudgeEvaluator):
         cost_usd = (in_tok / 1_000_000.0) * self._in_cost + (
             out_tok / 1_000_000.0
         ) * self._out_cost
+        if self._provider_type == "ollama":
+            cost_source = "zero_local"
+        elif cost_usd > 0.0 and (in_tok > 0 or out_tok > 0):
+            cost_source = "estimated_pricing"
+        else:
+            cost_source = "unknown"
 
         return build_verdict(
             sample_id=sample.id,
@@ -248,7 +254,7 @@ class LLMAsAJudge(BaseJudgeEvaluator):
             input_tokens=in_tok,
             output_tokens=out_tok,
             estimated_cost_usd=cost_usd,
-            cost_source="zero_local" if self._provider_type == "ollama" else "estimated_pricing",
+            cost_source=cost_source,  # type: ignore[arg-type]
             model_id_returned=self._model,
             rationale=rationale,
         )
