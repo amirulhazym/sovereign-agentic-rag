@@ -194,7 +194,7 @@ class ProviderError(ProviderUnavailableError):
 
 
 class RateLimitExceededError(AppError):
-    """Raised when a client IP exhausts global hosted hourly/daily query quotas."""
+    """Raised when a client IP exhausts hosted query quotas or platform anti-abuse limits."""
 
     def __init__(
         self,
@@ -205,10 +205,13 @@ class RateLimitExceededError(AppError):
         hourly_remaining: int,
         daily_remaining: int,
         retry_after_seconds: int,
+        code: str = "RATE_LIMIT_EXCEEDED",
+        byok_bypassable: bool = True,
     ) -> None:
         self.retry_after_seconds = max(int(retry_after_seconds), 1)
+        self.byok_bypassable = byok_bypassable
         super().__init__(
-            code="RATE_LIMIT_EXCEEDED",
+            code=code,
             message=message,
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail={
@@ -217,6 +220,7 @@ class RateLimitExceededError(AppError):
                 "hourly_remaining": hourly_remaining,
                 "daily_remaining": daily_remaining,
                 "retry_after_seconds": self.retry_after_seconds,
+                "byok_bypassable": byok_bypassable,
             },
         )
 

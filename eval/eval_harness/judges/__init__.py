@@ -4,8 +4,12 @@ from eval_harness.judges.base import BaseJudgeEvaluator
 from eval_harness.judges.cascade_judge import ConfidenceCascadeEvaluator
 from eval_harness.judges.decision_model_judge import (
     DEFAULT_GEMINI_DECISION_MODEL,
+    DEFAULT_GEMINI_DECISION_MODEL_OPENROUTER,
     DEFAULT_OPENROUTER_DECISION_MODEL,
+    DecisionAPIError,
     DecisionModelAsJudge,
+    DecisionRefusalError,
+    DecisionResponseValidationError,
 )
 from eval_harness.judges.deepseek_llm_judge import DeepSeekLLMJudge
 from eval_harness.judges.jev_judge import JEVJudgeEvaluator
@@ -23,8 +27,12 @@ __all__ = [
     "BaseJudgeEvaluator",
     "ConfidenceCascadeEvaluator",
     "DEFAULT_GEMINI_DECISION_MODEL",
+    "DEFAULT_GEMINI_DECISION_MODEL_OPENROUTER",
     "DEFAULT_OPENROUTER_DECISION_MODEL",
+    "DecisionAPIError",
     "DecisionModelAsJudge",
+    "DecisionRefusalError",
+    "DecisionResponseValidationError",
     "DeepSeekLLMJudge",
     "JEVJudgeEvaluator",
     "LLMAsAJudge",

@@ -9,6 +9,8 @@ from typing import Literal
 from eval_harness.judges.base import BaseJudgeEvaluator
 from eval_harness.judges.cascade_judge import ConfidenceCascadeEvaluator
 from eval_harness.judges.decision_model_judge import (
+    DEFAULT_GEMINI_DECISION_MODEL,
+    DEFAULT_GEMINI_DECISION_MODEL_OPENROUTER,
     DEFAULT_OPENROUTER_DECISION_MODEL,
     DecisionModelAsJudge,
 )
@@ -126,6 +128,13 @@ async def run_benchmark(
         runs_per_sample=runs,
         pass_threshold=pass_threshold,
         verdicts_by_judge=verdicts_by_judge,
+        samples_by_id={s.id: s for s in samples},
+        outputs_by_id={o.sample_id: o for o in outputs},
+        report_version="v3.2.2",
+        gate_mode=next(
+            (getattr(j, "gate_mode", None) for j in judges if getattr(j, "gate_mode", None)),
+            None,
+        ),
     )
 
 
@@ -199,7 +208,8 @@ def build_cli_parser() -> argparse.ArgumentParser:
         default="legacy",
         help=(
             "Comma-separated judges or preset: legacy | local_nli | deepseek | typesafe_jev | "
-            "cascade | all_local | all_cloud"
+            "jev_1_16 | gemini_decision_2 | decision_model | cascade | cascade_gemini_deepseek | "
+            "cascade_jev_deepseek | cascade_nli_deepseek | all_local | all_cloud"
         ),
     )
     parser.add_argument(
@@ -209,6 +219,12 @@ def build_cli_parser() -> argparse.ArgumentParser:
         help="Confidence threshold for ConfidenceCascadeEvaluator (default: 0.85).",
     )
     parser.add_argument(
+        "--cascade-gate",
+        choices=["legacy_min", "symmetric_noul", "choice_margin_policy"],
+        default="legacy_min",
+        help="Cascade acceptance gate mode (default: legacy_min for compatibility).",
+    )
+    parser.add_argument(
         "--llm-backend",
         choices=["ollama", "deepseek", "openai_compatible", "anthropic", "gemini"],
         default="ollama",
@@ -216,14 +232,22 @@ def build_cli_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--decision-backend",
-        choices=["openrouter_decisions", "gemini_decisions", "local_nli"],
+        choices=[
+            "openrouter_decisions",
+            "gemini_decisions",
+            "local_nli",
+            "google_gemini_direct",
+        ],
         default="openrouter_decisions",
         help="System-1 DecisionModelAsJudge backend (default: openrouter_decisions).",
     )
     parser.add_argument(
         "--decision-model",
-        default=os.getenv("JEV_MODEL_ID", DEFAULT_OPENROUTER_DECISION_MODEL),
-        help="Decision model ID (e.g. typesafe/jev-1.16 or gemini-decision-2).",
+        default="",
+        help=(
+            "Optional override decision model ID "
+            "(defaults per backend: typesafe/jev-1.16 or google/gemini-decision-2)."
+        ),
     )
     parser.add_argument(
         "--llm-model",
@@ -363,34 +387,100 @@ def _build_judges_from_args(args: argparse.Namespace) -> list[BaseJudgeEvaluator
         elif tok == "typesafe_jev":
             jev_cached = jev_cached or TypeSafeJEVEvaluator(model_id=args.jev_model_id)
             judges.append(jev_cached)
-        elif tok in {"decision_model", "openrouter_decisions", "gemini_decisions"}:
-            dec_backend = (
-                args.decision_backend if tok == "decision_model" else tok
+        elif tok in {"jev_1_16", "typesafe_jev_1_16"}:
+            judges.append(
+                DecisionModelAsJudge(
+                    backend="openrouter_decisions",
+                    model=args.decision_model or DEFAULT_OPENROUTER_DECISION_MODEL,
+                )
+            )
+        elif tok in {"gemini_decision_2", "gemini_decisions"}:
+            judges.append(
+                DecisionModelAsJudge(
+                    backend="gemini_decisions",
+                    model=args.decision_model or DEFAULT_GEMINI_DECISION_MODEL_OPENROUTER,
+                )
+            )
+        elif tok in {"decision_model", "openrouter_decisions", "google_gemini_direct"}:
+            dec_backend = args.decision_backend if tok == "decision_model" else tok
+            default_dec_model = (
+                DEFAULT_GEMINI_DECISION_MODEL
+                if dec_backend in {"gemini_decisions", "google_gemini_direct"}
+                else DEFAULT_OPENROUTER_DECISION_MODEL
+                if dec_backend == "openrouter_decisions"
+                else None
             )
             judges.append(
                 DecisionModelAsJudge(
                     backend=dec_backend,  # type: ignore[arg-type]
-                    model=args.decision_model or None,
+                    model=args.decision_model or default_dec_model,
                 )
             )
         elif tok in {"deepseek", "llm", "llm_as_judge"}:
             sys2_cached = sys2_cached or _build_system2(args)
             judges.append(sys2_cached)
+        elif tok == "cascade_gemini_deepseek":
+            stage1_gem = DecisionModelAsJudge(
+                backend="gemini_decisions",
+                model=args.decision_model or DEFAULT_GEMINI_DECISION_MODEL_OPENROUTER,
+            )
+            sys2_cached = sys2_cached or _build_system2(args)
+            judges.append(
+                ConfidenceCascadeEvaluator(
+                    stage1_judge=stage1_gem,
+                    stage2_judge=sys2_cached,
+                    cascade_threshold=args.cascade_threshold,
+                    gate_mode=args.cascade_gate,
+                )
+            )
+        elif tok == "cascade_jev_deepseek":
+            stage1_jev = DecisionModelAsJudge(
+                backend="openrouter_decisions",
+                model=args.decision_model or DEFAULT_OPENROUTER_DECISION_MODEL,
+            )
+            sys2_cached = sys2_cached or _build_system2(args)
+            judges.append(
+                ConfidenceCascadeEvaluator(
+                    stage1_judge=stage1_jev,
+                    stage2_judge=sys2_cached,
+                    cascade_threshold=args.cascade_threshold,
+                    gate_mode=args.cascade_gate,
+                )
+            )
+        elif tok == "cascade_nli_deepseek":
+            nli_cached = nli_cached or _build_local_nli(args)
+            sys2_cached = sys2_cached or _build_system2(args)
+            judges.append(
+                ConfidenceCascadeEvaluator(
+                    stage1_judge=nli_cached,
+                    stage2_judge=sys2_cached,
+                    cascade_threshold=args.cascade_threshold,
+                    gate_mode=args.cascade_gate,
+                )
+            )
         elif tok == "cascade":
-            use_jev = bool(os.getenv("OPENROUTER_API_KEY", "").strip())
-            stage1: BaseJudgeEvaluator
-            if use_jev:
-                jev_cached = jev_cached or TypeSafeJEVEvaluator(model_id=args.jev_model_id)
-                stage1 = jev_cached
-            else:
+            # Strictly honor explicit --decision-backend; NEVER hijack by env key presence!
+            dec_backend = str(args.decision_backend)
+            if dec_backend == "local_nli":
                 nli_cached = nli_cached or _build_local_nli(args)
-                stage1 = nli_cached
+                stage1: BaseJudgeEvaluator = nli_cached
+            else:
+                stage1 = DecisionModelAsJudge(
+                    backend=dec_backend,  # type: ignore[arg-type]
+                    model=args.decision_model
+                    or (
+                        DEFAULT_GEMINI_DECISION_MODEL_OPENROUTER
+                        if dec_backend == "gemini_decisions"
+                        else DEFAULT_OPENROUTER_DECISION_MODEL
+                    ),
+                )
             sys2_cached = sys2_cached or _build_system2(args)
             judges.append(
                 ConfidenceCascadeEvaluator(
                     stage1_judge=stage1,
                     stage2_judge=sys2_cached,
                     cascade_threshold=args.cascade_threshold,
+                    gate_mode=args.cascade_gate,
                 )
             )
         else:

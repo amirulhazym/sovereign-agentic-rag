@@ -110,6 +110,11 @@ def test_chat_stream_emits_typed_sse_headers_events_and_persists_turns(tmp_path:
                 approved_parent_ids=["hr_employment_and_overtime_policy_my_p2_s0"],
                 reason="Matched Clause 4.2",
             ),
+            GraderOutput(
+                is_sufficient=True,
+                approved_parent_ids=["hr_employment_and_overtime_policy_my_p2_s0"],
+                reason="Matched Clause 4.2 follow-up",
+            ),
         ],
         stream_tokens=[
             "Bayaran ialah 2.0x ",
@@ -175,7 +180,7 @@ def test_chat_stream_emits_typed_sse_headers_events_and_persists_turns(tmp_path:
             json={
                 "collection_id": "malaysian_enterprise_policy",
                 "session_id": session_id,
-                "question": "Terima kasih!",
+                "question": "Berapa kadar OT hari biasa?",
                 "inference_mode": "CLOUD_API",
             },
         )
@@ -241,7 +246,7 @@ async def test_chat_service_aborts_stream_when_client_disconnects(tmp_path: Path
 
         req = ChatStreamRequest(
             collection_id="col_a",
-            question="Hello",
+            question="Check NVMe thermal shutdown policy",
             inference_mode="LOCAL_ONPREM",
         )
         col, sess_id, hist, mode = await chat_service.prepare_stream(req)

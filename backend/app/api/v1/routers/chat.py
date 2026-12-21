@@ -5,6 +5,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import StreamingResponse
 
+from app.api.v1.routers.capabilities import build_runtime_capabilities
 from app.core.config import Settings
 from app.core.dependencies import (
     get_chat_service,
@@ -47,8 +48,9 @@ async def stream_chat(
     rate_limiter: Annotated[InMemoryIPRateLimiter, Depends(get_rate_limiter)],
     security: Annotated[SecurityManager, Depends(get_security_manager)],
     settings: Annotated[Settings, Depends(get_settings)],
+    sqlite_repo: Annotated[SQLiteRepository, Depends(get_sqlite_repo)],
 ) -> StreamingResponse:
-    """Enforce global hosted rate limit (or BYOK bypass), visitor isolation, and stream SSE."""
+    """Enforce abuse limits, visitor isolation, shared intent routing, and SSE streaming."""
     byok_key = request.headers.get("X-LLM-API-Key", "").strip()
     byok_provider = request.headers.get("X-LLM-Provider", "").strip()
     byok_base_url = request.headers.get("X-LLM-Base-URL", "").strip()
@@ -70,37 +72,62 @@ async def stream_chat(
         trust_proxy_headers=settings.trust_proxy_headers,
         trusted_proxy_hops=settings.trusted_proxy_hops,
     )
-    effective_mode = payload.inference_mode or settings.default_inference_mode
+    # 1. Always meter platform anti-abuse on EVERY request (including social, BYOK, and local)
+    await rate_limiter.aconsume_abuse_guard(client_ip)
+
+    visitor_id, minted_visitor_token = security.resolve_visitor(request, mint_if_missing=True)
+    capabilities = await build_runtime_capabilities(
+        request=request,
+        settings=settings,
+        security=security,
+        sqlite_repo=sqlite_repo,
+    )
+
+    # 2. Verify visitor/session ownership and classify conversation intent BEFORE paid quota
+    prepared = await chat_service.prepare_turn(
+        payload,
+        byok_override=byok_override,
+        visitor_id=visitor_id,
+        capabilities=capabilities,
+        persist_user_message=False,
+    )
+
+    effective_mode = prepared.mode
     is_local_exempt = (
         effective_mode == "LOCAL_ONPREM"
         and settings.rate_limit_exempt_local_mode
         and not settings.public_demo_mode
     )
-    reserve_cost = (
-        DEFAULT_AGENTIC_RESERVE_USD
-        if payload.rag_mode == "agentic"
-        else DEFAULT_FAST_RAG_RESERVE_USD
+    is_deterministic_exempt = (
+        not prepared.decision.needs_evidence
+        and settings.rate_limit_exempt_deterministic_replies
     )
-    quota = await rate_limiter.aconsume(
-        client_ip,
-        has_byok_key=bool(byok_key),
-        is_local_mode=is_local_exempt,
-        reserve_cost_usd=(
-            0.0
-            if (effective_mode != "CLOUD_API" or bool(byok_key))
-            else reserve_cost
-        ),
-    )
-
-    visitor_id, minted_visitor_token = security.resolve_visitor(request, mint_if_missing=True)
-
-    collection, session_id, chat_history, mode, prior_ctx = (
-        await chat_service.prepare_stream_with_context(
-            payload,
-            byok_override=byok_override,
-            visitor_id=visitor_id,
+    if is_deterministic_exempt:
+        quota = await rate_limiter.ainspect(client_ip, has_byok_key=bool(byok_key))
+    else:
+        reserve_cost = (
+            DEFAULT_AGENTIC_RESERVE_USD
+            if payload.rag_mode == "agentic"
+            else DEFAULT_FAST_RAG_RESERVE_USD
         )
+        quota = await rate_limiter.aconsume(
+            client_ip,
+            has_byok_key=bool(byok_key),
+            is_local_mode=is_local_exempt,
+            reserve_cost_usd=(
+                0.0
+                if (effective_mode != "CLOUD_API" or bool(byok_key))
+                else reserve_cost
+            ),
+            skip_abuse_check=True,
+        )
+
+    await chat_service.commit_user_turn(
+        prepared,
+        question=payload.question,
+        visitor_id=visitor_id,
     )
+
     response_headers = {
         "Cache-Control": "no-cache, no-transform",
         "X-Accel-Buffering": "no",
@@ -117,15 +144,18 @@ async def stream_chat(
     stream_response = StreamingResponse(
         chat_service.stream_events(
             request=payload,
-            collection=collection,
-            session_id=session_id,
-            chat_history=chat_history,
-            mode=mode,
-            prior_ctx=prior_ctx,
+            collection=prepared.collection,
+            session_id=prepared.session_id,
+            chat_history=prepared.chat_history,
+            mode=prepared.mode,
+            prior_ctx=prepared.prior_ctx,
             byok_override=byok_override,
             visitor_id=visitor_id,
             is_disconnected=request.is_disconnected,
             spend_reservation_id=quota.reservation_id,
+            decision=prepared.decision,
+            capabilities=capabilities,
+            persist_session=prepared.persist_session,
         ),
         media_type="text/event-stream",
         headers=response_headers,

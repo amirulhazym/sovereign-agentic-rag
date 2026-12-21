@@ -52,6 +52,12 @@ class _NamedStubLLM:
         schema: type[BaseModel],
     ) -> Any:
         self.calls.append(f"structured:{schema.__name__}")
+        if schema.__name__ == "RewriterOutput":
+            return schema.model_validate({"queries": ["enterprise policy"], "reasoning": "stub"})
+        if schema.__name__ == "GraderOutput":
+            return schema.model_validate(
+                {"is_sufficient": True, "approved_parent_ids": [], "reason": "stub"}
+            )
         return schema.model_validate({"route": "direct", "reason": "greeting"})
 
     async def stream_answer(
@@ -198,7 +204,11 @@ async def test_r1_byok_mode_consistency_and_adapter_selection(tmp_path: Path) ->
             # 1. Server LOCAL_ONPREM selects server_local adapter
             r1 = await client.post(
                 "/api/v1/chat/stream",
-                json={"collection_id": "col_a", "question": "Hi", "inference_mode": "LOCAL_ONPREM"},
+                json={
+                    "collection_id": "col_a",
+                    "question": "What is the policy?",
+                    "inference_mode": "LOCAL_ONPREM",
+                },
             )
             assert r1.status_code == 200
             assert len(local_llm.calls) > 0
@@ -208,7 +218,11 @@ async def test_r1_byok_mode_consistency_and_adapter_selection(tmp_path: Path) ->
             # 2. Server CLOUD_API selects server_cloud adapter
             r2 = await client.post(
                 "/api/v1/chat/stream",
-                json={"collection_id": "col_a", "question": "Hi", "inference_mode": "CLOUD_API"},
+                json={
+                    "collection_id": "col_a",
+                    "question": "What is the policy?",
+                    "inference_mode": "CLOUD_API",
+                },
             )
             assert r2.status_code == 200
             assert len(cloud_llm.calls) > 0
@@ -222,7 +236,11 @@ async def test_r1_byok_mode_consistency_and_adapter_selection(tmp_path: Path) ->
                     "X-LLM-Model": "gpt-4o-mini",
                     "X-LLM-API-Key": "sk-test-secret",
                 },
-                json={"collection_id": "col_a", "question": "Hi", "inference_mode": "LOCAL_ONPREM"},
+                json={
+                    "collection_id": "col_a",
+                    "question": "What is the policy?",
+                    "inference_mode": "LOCAL_ONPREM",
+                },
             )
             assert r3.status_code == 409
             assert r3.json()["error"]["code"] == "PROVIDER_MODE_CONFLICT"
@@ -237,7 +255,11 @@ async def test_r1_byok_mode_consistency_and_adapter_selection(tmp_path: Path) ->
                     "X-LLM-Model": "claude-3-5-haiku-latest",
                     "X-LLM-API-Key": "sk-ant-test",
                 },
-                json={"collection_id": "col_a", "question": "Hi", "inference_mode": "LOCAL_ONPREM"},
+                json={
+                    "collection_id": "col_a",
+                    "question": "What is the policy?",
+                    "inference_mode": "LOCAL_ONPREM",
+                },
             )
             assert r4.status_code == 409
             assert r4.json()["error"]["code"] == "PROVIDER_MODE_CONFLICT"
@@ -250,7 +272,11 @@ async def test_r1_byok_mode_consistency_and_adapter_selection(tmp_path: Path) ->
                     "X-LLM-Base-URL": "http://localhost:11434/v1",
                     "X-LLM-Model": "qwen3.8:4b",
                 },
-                json={"collection_id": "col_a", "question": "Hi", "inference_mode": "CLOUD_API"},
+                json={
+                    "collection_id": "col_a",
+                    "question": "What is the policy?",
+                    "inference_mode": "CLOUD_API",
+                },
             )
             assert r5.status_code == 409
             assert r5.json()["error"]["code"] == "PROVIDER_MODE_CONFLICT"
@@ -264,7 +290,11 @@ async def test_r1_byok_mode_consistency_and_adapter_selection(tmp_path: Path) ->
                     "X-LLM-Model": "gpt-4o-mini",
                     "X-LLM-API-Key": "sk-test-secret",
                 },
-                json={"collection_id": "col_a", "question": "Hi", "inference_mode": "CLOUD_API"},
+                json={
+                    "collection_id": "col_a",
+                    "question": "What is the policy?",
+                    "inference_mode": "CLOUD_API",
+                },
             )
             assert r6.status_code == 200
             assert len(spy_registry.built_configs) == 1
@@ -278,7 +308,11 @@ async def test_r1_byok_mode_consistency_and_adapter_selection(tmp_path: Path) ->
                     "X-LLM-Base-URL": "http://localhost:11434/v1",
                     "X-LLM-Model": "qwen3.8:4b",
                 },
-                json={"collection_id": "col_a", "question": "Hi", "inference_mode": "LOCAL_ONPREM"},
+                json={
+                    "collection_id": "col_a",
+                    "question": "What is the policy?",
+                    "inference_mode": "LOCAL_ONPREM",
+                },
             )
             assert r7.status_code == 200
             assert len(spy_registry.built_configs) == 2

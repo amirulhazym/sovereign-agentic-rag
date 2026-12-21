@@ -278,76 +278,136 @@ def build_graceful_refusal(
     *,
     requested_scope: str = "",
     searched_collection_names: list[str] | None = None,
+    can_upload_documents: bool = True,
+    refusal_reason: str = "no_evidence",
 ) -> str:
-    """Return a deterministic sovereign refusal with honest scope & language parity."""
+    """Return a deterministic sovereign refusal with honest scope, permissions & language parity."""
     names = [n.strip() for n in (searched_collection_names or []) if n.strip()]
     is_multi_or_auto = len(names) >= 2 or requested_scope in {"auto", "all"}
+
+    if refusal_reason == "empty_collection":
+        if language == "ms":
+            if can_upload_documents:
+                return (
+                    "Koleksi ruang kerja yang dipilih belum mempunyai dokumen yang diindeks. "
+                    "Muat naik dokumen berkaitan atau pilih koleksi lain untuk mula bertanya."
+                )
+            return (
+                "Koleksi ruang kerja yang dipilih belum mempunyai dokumen yang diindeks. "
+                "Cuba pilih koleksi lain yang tersedia."
+            )
+        if can_upload_documents:
+            return (
+                "The selected collection does not have any indexed documents yet. "
+                "Upload relevant documentation or choose another collection to get started."
+            )
+        return (
+            "The selected collection does not have any indexed documents yet. "
+            "Try selecting another available collection."
+        )
 
     if len(names) >= 2:
         scope_en = _join_names(names, "and")
         scope_ms = _join_names(names, "dan")
+        next_en = (
+            "Please upload the relevant documentation or refine your query."
+            if can_upload_documents
+            else "Try refining your query or checking the available workspace documents."
+        )
+        next_ms = (
+            "Sila muat naik dokumen berkaitan atau perincikan semula soalan anda."
+            if can_upload_documents
+            else "Cuba perincikan semula soalan anda atau semak dokumen tersedia."
+        )
         if language == "en":
             return (
                 f"I'm sorry, I checked {scope_en} and found 0 verified matches to answer "
-                "this question accurately. Please upload the relevant documentation or "
-                "refine your query."
+                f"this question accurately. {next_en}"
             )
         if language == "ms":
             return (
                 f"Maaf, saya telah menyemak {scope_ms} dan menemui 0 padanan disahkan "
-                "untuk menjawab soalan anda dengan tepat. Sila muat naik dokumen berkaitan "
-                "atau perincikan semula soalan anda."
+                f"untuk menjawab soalan anda dengan tepat. {next_ms}"
             )
         return (
             f"Maaf, saya telah menyemak {scope_ms} dan menemui 0 padanan disahkan "
-            f"(checked {scope_en} — 0 verified matches found). Sila muat naik dokumen "
-            "berkaitan atau perincikan semula soalan anda."
+            f"(checked {scope_en}: 0 verified matches found). {next_ms}"
         )
 
     if len(names) == 1:
         col_name = names[0]
         if language == "en":
-            hint = (
-                "Try uploading relevant documentation or refining your query."
-                if is_multi_or_auto
-                else "Try searching All Collections, uploading relevant documentation, "
-                "or refining your query."
-            )
+            if is_multi_or_auto:
+                hint = (
+                    "Try uploading relevant documentation or refining your query."
+                    if can_upload_documents
+                    else "Try refining your query or checking the available workspace documents."
+                )
+            else:
+                hint = (
+                    "Try searching All Collections, uploading relevant documentation, "
+                    "or refining your query."
+                    if can_upload_documents
+                    else "Try searching All Collections or refining your query."
+                )
             return (
                 f"I'm sorry, the documents in {col_name} do not contain sufficient verified "
                 f"evidence to answer this question accurately. {hint}"
             )
         if language == "ms":
-            hint = (
-                "Sila muat naik dokumen berkaitan atau perincikan semula soalan anda."
-                if is_multi_or_auto
-                else "Cuba cari dalam Semua Koleksi, muat naik dokumen berkaitan, "
-                "atau perincikan semula soalan anda."
-            )
+            if is_multi_or_auto:
+                hint = (
+                    "Sila muat naik dokumen berkaitan atau perincikan semula soalan anda."
+                    if can_upload_documents
+                    else "Cuba perincikan semula soalan anda atau semak dokumen tersedia."
+                )
+            else:
+                hint = (
+                    "Cuba cari dalam Semua Koleksi, muat naik dokumen berkaitan, "
+                    "atau perincikan semula soalan anda."
+                    if can_upload_documents
+                    else "Cuba cari dalam Semua Koleksi atau perincikan semula soalan anda."
+                )
             return (
                 f"Maaf, dokumen dalam koleksi {col_name} tidak mengandungi bukti disahkan "
                 f"yang mencukupi untuk menjawab soalan anda dengan tepat. {hint}"
             )
+        hint_mixed = (
+            "Cuba cari dalam Semua Koleksi atau perincikan semula soalan anda."
+            if not is_multi_or_auto
+            else "Cuba perincikan semula soalan anda atau semak dokumen tersedia."
+        )
         return (
             f"Maaf, dokumen dalam koleksi {col_name} tidak mengandungi bukti disahkan "
-            f"yang mencukupi (0 verified matches in {col_name}). Cuba cari dalam Semua "
-            "Koleksi atau perincikan semula soalan anda."
+            f"yang mencukupi (0 verified matches in {col_name}). {hint_mixed}"
         )
 
     if language == "en":
+        tail_en = (
+            "Please upload the relevant documentation or refine your query."
+            if can_upload_documents
+            else "Try refining your query or checking the available workspace documents."
+        )
         return (
             "I'm sorry, the active collection documents do not contain sufficient verified "
-            "evidence to answer this question accurately. Please upload the relevant "
-            "documentation or refine your query."
+            f"evidence to answer this question accurately. {tail_en}"
         )
     if language == "ms":
+        tail_ms = (
+            "Sila muat naik dokumen berkaitan atau perincikan semula soalan anda."
+            if can_upload_documents
+            else "Cuba perincikan semula soalan anda atau semak dokumen tersedia."
+        )
         return (
             "Maaf, dokumen dalam koleksi aktif ini tidak mengandungi bukti yang mencukupi "
-            "untuk menjawab soalan anda dengan tepat. Sila muat naik dokumen berkaitan atau "
-            "perincikan semula soalan anda."
+            f"untuk menjawab soalan anda dengan tepat. {tail_ms}"
         )
+    tail_mix = (
+        "Sila muat naik dokumen berkaitan atau perincikan semula soalan anda."
+        if can_upload_documents
+        else "Cuba perincikan semula soalan anda atau semak dokumen tersedia."
+    )
     return (
         "Maaf, dokumen dalam koleksi aktif ini tidak mengandungi bukti yang mencukupi "
-        "(0 verified matches found). Sila muat naik dokumen berkaitan atau perincikan "
-        "semula soalan anda."
+        f"(0 verified matches found). {tail_mix}"
     )

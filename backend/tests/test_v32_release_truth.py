@@ -13,9 +13,9 @@ from app.providers.embeddings import FakeEmbeddingProvider, FakeRerankerProvider
 
 
 def test_settings_advertise_v32_release_and_current_decision_model() -> None:
-    """The API version reported by /health and the studio default must match the v3.2 release."""
+    """The API version reported by /health and the studio default must match the v3.2.2 release."""
     settings = Settings(_env_file=None)
-    assert settings.app_version == "3.2.0"
+    assert settings.app_version == "3.2.2"
     assert settings.jev_model_id == "typesafe/jev-1.16"
 
 

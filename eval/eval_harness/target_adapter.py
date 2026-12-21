@@ -26,6 +26,17 @@ class _SSEAccumulator:
     tokens: list[str] = field(default_factory=list)
     citations: list[str] = field(default_factory=list)
     retrieved_contexts: list[str] = field(default_factory=list)
+    citation_records: list[dict[str, Any]] = field(default_factory=list)
+    retrieval_candidates: list[dict[str, Any]] = field(default_factory=list)
+    reranked_candidates: list[dict[str, Any]] = field(default_factory=list)
+    evidence_source: Literal[
+        "cited_sources",
+        "retrieval_candidates",
+        "reranked_candidates",
+        "ground_truth_fixture",
+        "mixed",
+        "unknown",
+    ] = "unknown"
     refusal_triggered: bool = False
     cache_hit_tokens: int = 0
     reported_latency_ms: float | None = None
@@ -40,7 +51,12 @@ class _SSEAccumulator:
             if delta:
                 self.tokens.append(delta)
         elif event_name == "citations":
-            for source in payload.get("sources", []):
+            sources = payload.get("sources", [])
+            if sources:
+                self.evidence_source = "cited_sources"
+            for source in sources:
+                if isinstance(source, dict):
+                    self.citation_records.append(dict(source))
                 key = str(source.get("citation_key", "")).strip()
                 if key:
                     self.citations.append(key)
@@ -158,6 +174,10 @@ class HTTPTargetAdapter(RAGTargetAdapter):
                 else round(wall_ms, 2)
             ),
             cache_hit_tokens=acc.cache_hit_tokens,
+            evidence_source=acc.evidence_source,
+            retrieval_candidates=acc.retrieval_candidates,
+            reranked_candidates=acc.reranked_candidates,
+            citation_records=acc.citation_records,
         )
 
 

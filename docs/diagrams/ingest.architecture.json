@@ -1,0 +1,179 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "From document to evidence",
+    "output": "ingest.html",
+    "visual_preset": "signal-flow"
+  },
+  "components": [
+    {
+      "id": "Studio",
+      "type": "frontend",
+      "label": "Admin upload",
+      "sublabel": "File or seeded example",
+      "pos": [
+        38,
+        85
+      ],
+      "size": [
+        300,
+        98
+      ]
+    },
+    {
+      "id": "Access",
+      "type": "security",
+      "label": "Write permission",
+      "sublabel": "PIN session · size limit",
+      "pos": [
+        388,
+        85
+      ],
+      "size": [
+        300,
+        98
+      ]
+    },
+    {
+      "id": "Hash",
+      "type": "backend",
+      "label": "Deduplication",
+      "sublabel": "SHA-256 · HTTP 202",
+      "pos": [
+        738,
+        85
+      ],
+      "size": [
+        300,
+        98
+      ]
+    },
+    {
+      "id": "Parse",
+      "type": "backend",
+      "label": "Parse by format",
+      "sublabel": "Docling · RapidOCR",
+      "pos": [
+        738,
+        232
+      ],
+      "size": [
+        300,
+        98
+      ]
+    },
+    {
+      "id": "Structure",
+      "type": "backend",
+      "label": "Preserve structure",
+      "sublabel": "Pages · rows · headings",
+      "pos": [
+        388,
+        232
+      ],
+      "size": [
+        300,
+        98
+      ]
+    },
+    {
+      "id": "Parents",
+      "type": "database",
+      "label": "SQLite WAL",
+      "sublabel": "Parents · metadata · rows",
+      "pos": [
+        38,
+        232
+      ],
+      "size": [
+        300,
+        98
+      ]
+    },
+    {
+      "id": "Children",
+      "type": "backend",
+      "label": "Child chunks",
+      "sublabel": "Text + parent reference",
+      "pos": [
+        38,
+        379
+      ],
+      "size": [
+        300,
+        98
+      ]
+    },
+    {
+      "id": "Embed",
+      "type": "backend",
+      "label": "Dual encoding",
+      "sublabel": "BGE-M3 · BM25",
+      "pos": [
+        388,
+        379
+      ],
+      "size": [
+        300,
+        98
+      ]
+    },
+    {
+      "id": "Vectors",
+      "type": "database",
+      "label": "Qdrant index",
+      "sublabel": "Dense + sparse vectors",
+      "pos": [
+        738,
+        379
+      ],
+      "size": [
+        300,
+        98
+      ]
+    }
+  ],
+  "connections": [
+    {
+      "id": "step1",
+      "from": "Studio",
+      "to": "Access"
+    },
+    {
+      "id": "step2",
+      "from": "Access",
+      "to": "Hash"
+    },
+    {
+      "id": "step3",
+      "from": "Hash",
+      "to": "Parse"
+    },
+    {
+      "id": "step4",
+      "from": "Parse",
+      "to": "Structure"
+    },
+    {
+      "id": "step5",
+      "from": "Structure",
+      "to": "Parents"
+    },
+    {
+      "id": "step6",
+      "from": "Parents",
+      "to": "Children"
+    },
+    {
+      "id": "step7",
+      "from": "Children",
+      "to": "Embed"
+    },
+    {
+      "id": "step8",
+      "from": "Embed",
+      "to": "Vectors"
+    }
+  ]
+}

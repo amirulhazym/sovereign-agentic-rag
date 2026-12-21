@@ -1,5 +1,18 @@
 # Domain & Architecture Glossary (`sovereign-agentic-rag`)
 
+## Reading the results
+
+| Term | Meaning |
+| --- | --- |
+| Rara | The assistant persona in the chat interface. The selected provider supplies model inference. |
+| Model choice | The provider’s structured verdict before framework rules. |
+| Pipeline verdict | The decision after metric aggregation and any policy override. |
+| Citation hit | An expected source appears among the returned citations. |
+| Entailment | The cited passage supports the actual claim, including its numbers and qualifiers. |
+| Replay | A judge scores a saved answer without generating a new answer. |
+
+See [benchmark notes](docs/Benchmark-Notes.md) for examples.
+
 Canonical vocabulary used across `docs/`, `AGENTS.md`, `backend/`, `frontend/`, and `eval/`. Every module and specification uses these terms consistently without inventing synonyms.
 
 ---
@@ -41,14 +54,20 @@ The per-request retrieval strategy selectable in `/chat` and `/studio`:
 - `fast` (UI label: **`Fast RAG`**): Level 2 bounded LangGraph state machine (`max_retries=2`) with deterministic routing and ONNX cross-encoder 3-band confidence gating.
 - `agentic` (UI label: **`Agentic Tools`**): Level 3 bounded native tool-calling loop (`max_steps=5`) executing up to 4 strictly read-only, collection-scoped tools.
 
+### `ConversationDecision` (`v3.2.2`)
+Typed pre-retrieval routing record produced by `decide_conversation_action()` (`backend/app/agents/conversation_router.py`) and shared by both `Fast RAG` and `Agentic Tools`. Classifies every incoming turn into an explicit `action` (`social`, `identity`, `product_help`, `workspace_metadata`, `mixed`, `retrieve`, `followup`, `explain_previous`, `retry_previous`, `clarify`, `out_of_scope`), strips standalone greeting wrappers without losing factual clauses, preserves `language` and `scope`, and sets `needs_evidence` so zero-LLM social/help/metadata turns skip embeddings, Qdrant search, reranking, and owner-funded model billing.
+
+### `RuntimeCapabilities` (`v3.2.2`)
+Safe, secret-free JSON view returned by `GET /api/v1/capabilities` reflecting live runtime configuration and caller permissions (`app_version`, `public_demo_mode`, `public_demo_readonly_kb`, `can_upload_documents`, `can_manage_kb`, `studio_requires_auth`, `studio_authorized`, `server_local_configured`, `server_cloud_configured`, `default_inference_mode`, `supported_languages`, `byok_allowed_hosts_enforced`, and `accessible_collections`). Drives both deterministic backend help replies and permission-aware frontend controls with safe fallback when talking to older backends.
+
 ### `GracefulRefusal`
-A deterministic, polite refusal response emitted in the user's detected language (`ms` or `en`) with `citations: []` whenever retrieval retries exhaust without finding sufficient grounded evidence. Prevents fabrication without falling back to external web search.
+A deterministic, polite refusal response emitted in the user's detected language (`ms` or `en`) with `citations: []` and a granular `refusal_reason` (`empty_collection`, `low_confidence`, `no_evidence`) whenever retrieval retries exhaust without finding sufficient grounded evidence. Never suggests uploading documents to read-only public visitors and never falls back to external web search.
 
 ### `VisitorScope` (`visitor_id`)
 An anonymous, HMAC-signed browser session identity issued on chat requests (`HttpOnly` cookie + `X-Visitor-Token` response header) and persisted on `chat_sessions` and `execution_traces` so independent public visitors cannot list, read, rename, delete, or inject turns into another visitor's conversations.
 
-### `EvalSample`
-A single benchmark test case in `eval/datasets/golden_dataset.jsonl` (36 bilingual rows) or `eval/datasets/golden_dataset_v32_multiformat.jsonl` (18 multi-format rows) containing `id`, `collection`, `language` (`ms` | `en` | `mixed`), `query_type`, `question`, `ground_truth_answer`, `expected_citations`, and `ground_truth_contexts`.
+### `EvalSample` & `V322Scenario`
+Benchmark test cases in `eval/datasets/golden_dataset.jsonl` (36 bilingual rows), `eval/datasets/golden_dataset_v32_multiformat.jsonl` (18 multi-format rows), and `eval/datasets/v322_conversation_scenarios.jsonl` (300 reviewed bilingual conversational, retrieval, quota, isolation, and mobile/accessibility scenarios across 14 categories with frozen semantic-group `dev` and `held_out` splits).
 
 ### `JudgeVerdict`
 The uniform Pydantic v2 output contract returned by every `BaseJudgeEvaluator` implementation, containing normalized `[0.0, 1.0]` scores (`faithfulness`, `answer_relevancy`, `context_recall`, optional `context_precision` and `refusal_accuracy`), a binary threshold decision (`PASS` | `FAIL`), confidence/escalation metadata, and latency/token/cost telemetry.
@@ -57,7 +76,7 @@ The uniform Pydantic v2 output contract returned by every `BaseJudgeEvaluator` i
 Provider-agnostic generative evaluator (`eval/eval_harness/judges/llm_as_judge.py`) supporting OpenAI-compatible (DeepSeek, OpenAI, OpenRouter, Groq), Anthropic, Google Gemini, and local Ollama backends with structured JSON output.
 
 ### `DecisionModelAsJudge` (`DecisionModel-as-a-Judge`)
-Provider-agnostic discriminative / System-1 evaluator (`eval/eval_harness/judges/decision_model_judge.py`) supporting OpenRouter's native Decisions API (`POST https://openrouter.ai/api/v1/decisions` with `typesafe/jev-1.16`), Google Gemini `v1beta` (`gemini-decision-2`), and air-gapped local ONNX NLI (`LocalNLIVerifier`, `Xenova/mDeBERTa-v3-base-xnli-multilingual-nli-2mil7`). Paired with `LLMAsAJudge` inside `ConfidenceCascadeEvaluator` (`arXiv:2609.26550`).
+Provider-agnostic discriminative / System-1 evaluator (`eval/eval_harness/judges/decision_model_judge.py`) supporting OpenRouter's native Decisions API v1 (`POST https://openrouter.ai/api/v1/decisions`, `OPENROUTER_API_KEY`) for both `typesafe/jev-1.16` and evaluation-only `google/gemini-decision-2`, air-gapped local ONNX NLI (`LocalNLIVerifier`, `Xenova/mDeBERTa-v3-base-xnli-multilingual-nli-2mil7`), and explicit legacy opt-in `google_gemini_direct`. Runs two isolated calls per sample (evidence-only vs reference-grounded), fails closed on `type: "refusal"`, and pairs with `LLMAsAJudge` inside `ConfidenceCascadeEvaluator` (`arXiv:2609.26550`) with a provisional confidence gate.
 
 ### `InterJudgeAgreement`
 The statistical alignment between judge binary `PASS`/`FAIL` decisions across a dataset, reported as raw percentage agreement and chance-corrected Cohen's Kappa ($\kappa$).

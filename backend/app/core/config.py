@@ -20,7 +20,7 @@ class Settings(BaseSettings):
     )
 
     app_name: str = "sovereign-agentic-rag"
-    app_version: str = "3.2.0"
+    app_version: str = "3.2.2"
 
     default_inference_mode: Literal["LOCAL_ONPREM", "CLOUD_API"] = "LOCAL_ONPREM"
 
@@ -50,6 +50,7 @@ class Settings(BaseSettings):
     rate_limit_queries_per_hour: int = 10
     rate_limit_queries_per_day: int = 25
     rate_limit_exempt_local_mode: bool = True
+    rate_limit_exempt_deterministic_replies: bool = True
     abuse_rate_limit_per_hour: int = 60
     global_daily_hosted_queries: int = 500
     global_daily_spend_cap_usd: float = 0.70

@@ -1,0 +1,179 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "From question to cited answer",
+    "output": "answer.html",
+    "visual_preset": "signal-flow"
+  },
+  "components": [
+    {
+      "id": "Chat",
+      "type": "frontend",
+      "label": "Chat or Studio",
+      "sublabel": "Next.js · FastAPI",
+      "pos": [
+        38,
+        85
+      ],
+      "size": [
+        300,
+        98
+      ]
+    },
+    {
+      "id": "Guard",
+      "type": "security",
+      "label": "Visitor checks",
+      "sublabel": "Ownership · abuse limit",
+      "pos": [
+        388,
+        85
+      ],
+      "size": [
+        300,
+        98
+      ]
+    },
+    {
+      "id": "Route",
+      "type": "backend",
+      "label": "Route the request",
+      "sublabel": "Rara · history · scope",
+      "pos": [
+        738,
+        85
+      ],
+      "size": [
+        300,
+        98
+      ]
+    },
+    {
+      "id": "Mode",
+      "type": "backend",
+      "label": "Choose workflow",
+      "sublabel": "Fast RAG or Agentic Tools",
+      "pos": [
+        738,
+        232
+      ],
+      "size": [
+        300,
+        98
+      ]
+    },
+    {
+      "id": "Search",
+      "type": "database",
+      "label": "Find evidence",
+      "sublabel": "RRF · Qdrant · SQLite",
+      "pos": [
+        388,
+        232
+      ],
+      "size": [
+        300,
+        98
+      ]
+    },
+    {
+      "id": "Grade",
+      "type": "backend",
+      "label": "Check relevance",
+      "sublabel": "Rerank · expand · grade",
+      "pos": [
+        38,
+        232
+      ],
+      "size": [
+        300,
+        98
+      ]
+    },
+    {
+      "id": "Model",
+      "type": "cloud",
+      "label": "Generate answer",
+      "sublabel": "DeepSeek · BYOK · local",
+      "pos": [
+        38,
+        379
+      ],
+      "size": [
+        300,
+        98
+      ]
+    },
+    {
+      "id": "Stream",
+      "type": "messagebus",
+      "label": "Validate and stream",
+      "sublabel": "Citation keys · SSE",
+      "pos": [
+        388,
+        379
+      ],
+      "size": [
+        300,
+        98
+      ]
+    },
+    {
+      "id": "Inspect",
+      "type": "frontend",
+      "label": "Check the source",
+      "sublabel": "Drawer · sheet · trace",
+      "pos": [
+        738,
+        379
+      ],
+      "size": [
+        300,
+        98
+      ]
+    }
+  ],
+  "connections": [
+    {
+      "id": "step1",
+      "from": "Chat",
+      "to": "Guard"
+    },
+    {
+      "id": "step2",
+      "from": "Guard",
+      "to": "Route"
+    },
+    {
+      "id": "step3",
+      "from": "Route",
+      "to": "Mode"
+    },
+    {
+      "id": "step4",
+      "from": "Mode",
+      "to": "Search"
+    },
+    {
+      "id": "step5",
+      "from": "Search",
+      "to": "Grade"
+    },
+    {
+      "id": "step6",
+      "from": "Grade",
+      "to": "Model"
+    },
+    {
+      "id": "step7",
+      "from": "Model",
+      "to": "Stream"
+    },
+    {
+      "id": "step8",
+      "from": "Stream",
+      "to": "Inspect"
+    }
+  ]
+}

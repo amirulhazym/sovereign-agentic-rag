@@ -21,7 +21,7 @@ from app.agents.validators import (
     validate_and_normalize_citations,
 )
 from app.providers.base import ChatMessage, LLMProvider, ToolCallChunk
-from app.providers.embeddings import EmbeddingProvider, RerankerProvider
+from app.providers.embeddings import EmbeddingProvider, RerankerProvider, ScoredParent
 from app.repositories.qdrant_repo import VectorRepository
 from app.repositories.sqlite_repo import SQLiteRepository
 from app.services.chunking import detect_language
@@ -91,6 +91,9 @@ class AgenticToolRunner:
         inference_mode: Literal["LOCAL_ONPREM", "CLOUD_API"] = "LOCAL_ONPREM",
         language_filter: str | None = None,
         doc_type_filter: str | None = None,
+        can_upload_documents: bool = True,
+        social_intro: str = "",
+        prior_grounded_parents: list[ScoredParent] | None = None,
     ) -> AsyncIterator[WorkflowEvent]:
         """Run bounded ReAct / native tool-calling loop and stream typed WorkflowEvents."""
         start_time = time.perf_counter()
@@ -292,13 +295,25 @@ class AgenticToolRunner:
                     total_cache_hits += chunk.cache_hit_tokens
             final_text = "".join(synth_parts).strip()
 
-        collected_parents = toolbox.collected_parents
+        collected_parents = toolbox.collected_parents or list(prior_grounded_parents or [])
         refusal_triggered = False
+        refusal_reason = ""
         citation_mode: Literal["inline", "retrieved_reference", "none"] = "none"
         citations = []
 
         if not final_text:
-            final_text = build_graceful_refusal(detected_language)
+            searched_names_tmp = [
+                col_names_by_id.get(cid, cid)
+                for cid in (toolbox.searched_collections or allowed_col_ids)
+            ]
+            refusal_reason = "no_evidence"
+            final_text = build_graceful_refusal(
+                detected_language,
+                requested_scope=scope,
+                searched_collection_names=searched_names_tmp,
+                can_upload_documents=can_upload_documents,
+                refusal_reason=refusal_reason,
+            )
             refusal_triggered = True
         elif collected_parents:
             # Normalize [S1] / [S2] agent tool aliases to numeric [1] / [2] for standard validator
@@ -314,6 +329,9 @@ class AgenticToolRunner:
             else:
                 citations = build_retrieved_reference_citations(collected_parents, max_items=3)
                 citation_mode = "retrieved_reference" if citations else "none"
+
+        if social_intro and not refusal_triggered:
+            final_text = f"{social_intro}{final_text}"
 
         if ttft_ms == 0:
             ttft_ms = int((time.perf_counter() - start_time) * 1000)
@@ -352,6 +370,7 @@ class AgenticToolRunner:
             ttft_ms=ttft_ms,
             latency_ms=total_latency_ms,
             refusal_triggered=refusal_triggered,
+            refusal_reason=refusal_reason,
             routed_collection_id=searched_cols[0] if searched_cols else collection_id,
             routed_collection_name=searched_names[0] if searched_names else collection_name,
             intent_route="agentic_tools",

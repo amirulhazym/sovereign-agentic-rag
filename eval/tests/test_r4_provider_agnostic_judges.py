@@ -7,7 +7,7 @@ import httpx
 import pytest
 
 from eval_harness.judges.decision_model_judge import (
-    DEFAULT_GEMINI_DECISION_MODEL,
+    DEFAULT_GEMINI_DECISION_MODEL_OPENROUTER,
     DEFAULT_OPENROUTER_DECISION_MODEL,
     DecisionModelAsJudge,
 )
@@ -154,26 +154,32 @@ async def test_llm_as_a_judge_supports_openai_anthropic_gemini_and_ollama() -> N
 async def test_decision_model_as_judge_calls_openrouter_decisions_endpoint() -> None:
     sample = _make_sample()
     output = _make_output()
-    captured: dict[str, object] = {}
+    captured: list[tuple[str, dict[str, object]]] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
-        captured["url"] = str(request.url)
-        captured["body"] = json.loads(request.content.decode("utf-8"))
+        body = json.loads(request.content.decode("utf-8"))
+        captured.append((str(request.url), body))
         return httpx.Response(
             200,
             json={
                 "id": "dec_123",
-                "model": DEFAULT_OPENROUTER_DECISION_MODEL,
-                "choice": "PASS",
-                "confidence": 0.94,
-                "scores": {
-                    "faithfulness": 0.94,
-                    "answer_relevancy": 0.91,
-                    "context_recall": 0.92,
-                    "context_precision": 0.90,
+                "model": "typesafe/jev-1.16-20261216",
+                "provider": "TypeSafe",
+                "answers": {
+                    "faithfulness": {"type": "noul", "noul": 0.94, "confidence": 0.94},
+                    "answer_relevancy": {"type": "score", "score": 2.75, "confidence": 0.91},
+                    "citation_entailment": {"type": "noul", "noul": 0.93, "confidence": 0.92},
+                    "overall_verdict": {
+                        "type": "choice",
+                        "choice": "PASS",
+                        "probabilities": {"PASS": 0.95, "FAIL": 0.05},
+                        "confidence": 0.95,
+                    },
+                    "context_recall": {"type": "score", "score": 2.76, "confidence": 0.92},
+                    "context_precision": {"type": "score", "score": 2.70, "confidence": 0.90},
+                    "answer_correctness": {"type": "score", "score": 2.85, "confidence": 0.93},
                 },
-                "rationale": "Exact match to statutory clause.",
-                "usage": {"prompt_tokens": 80, "completion_tokens": 5, "cost": 0.000044},
+                "usage": {"input_tokens": 200, "output_tokens": 0, "cost": 0.0000042},
             },
         )
 
@@ -185,72 +191,73 @@ async def test_decision_model_as_judge_calls_openrouter_decisions_endpoint() -> 
         )
         verdict = await judge.evaluate(sample, output)
 
-    assert captured["url"] == "https://openrouter.ai/api/v1/decisions"
-    body = captured["body"]
-    assert isinstance(body, dict)
-    assert body["model"] == "typesafe/jev-1.16"
-    assert "PASS" in body["choices"]
+    assert len(captured) == 2
+    assert captured[0][0] == "https://openrouter.ai/api/v1/decisions"
+    body = captured[0][1]
+    assert body["model"] == DEFAULT_OPENROUTER_DECISION_MODEL == "typesafe/jev-1.16"
+    assert "state" in body and "questions" in body
     assert verdict.decision == "PASS"
-    assert verdict.confidence == pytest.approx(0.94)
-    assert verdict.estimated_cost_usd == pytest.approx(0.000044)
+    assert verdict.model_decision == "PASS"
+    assert verdict.estimated_cost_usd == pytest.approx(0.0000084)
+    assert verdict.cost_source == "provider_reported"
 
 
 @pytest.mark.asyncio
 async def test_decision_model_as_judge_supports_gemini_decisions_and_local_nli() -> None:
     sample = _make_sample()
     output = _make_output()
-    captured_url = ""
-    captured_key = ""
+    captured_urls: list[str] = []
+    captured_auths: list[str] = []
+    captured_models: list[str] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
-        nonlocal captured_url, captured_key
-        captured_url = str(request.url)
-        captured_key = request.headers.get("x-goog-api-key", "")
+        captured_urls.append(str(request.url))
+        captured_auths.append(request.headers.get("Authorization", ""))
+        body = json.loads(request.content.decode("utf-8"))
+        captured_models.append(body["model"])
         return httpx.Response(
             200,
             json={
-                "candidates": [
-                    {
-                        "content": {
-                            "parts": [
-                                {
-                                    "text": json.dumps(
-                                        {
-                                            "decision": "PASS",
-                                            "confidence": 0.91,
-                                            "faithfulness": 0.93,
-                                            "answer_relevancy": 0.90,
-                                            "context_recall": 0.89,
-                                            "context_precision": 0.88,
-                                            "rationale": "Verified by Gemini decision model.",
-                                        }
-                                    )
-                                }
-                            ]
-                        }
-                    }
-                ],
-                "usageMetadata": {"promptTokenCount": 75, "candidatesTokenCount": 18},
+                "id": "dec_gem_123",
+                "model": "google/gemini-decision-2-20261215",
+                "provider": "Google AI Studio",
+                "answers": {
+                    "faithfulness": {"type": "noul", "noul": 0.93, "confidence": 0.91},
+                    "answer_relevancy": {"type": "score", "score": 2.70, "confidence": 0.90},
+                    "citation_entailment": {"type": "noul", "noul": 0.94, "confidence": 0.92},
+                    "overall_verdict": {
+                        "type": "choice",
+                        "choice": "PASS",
+                        "probabilities": {"PASS": 0.94, "FAIL": 0.06},
+                        "confidence": 0.94,
+                    },
+                    "context_recall": {"type": "score", "score": 2.67, "confidence": 0.89},
+                    "context_precision": {"type": "score", "score": 2.64, "confidence": 0.88},
+                    "answer_correctness": {"type": "score", "score": 2.80, "confidence": 0.91},
+                },
+                "usage": {"input_tokens": 180, "output_tokens": 0, "cost": 0.000018},
             },
         )
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
         gemini_judge = DecisionModelAsJudge(
             backend="gemini_decisions",
-            api_key="AIza-dec-key",
+            api_key="sk-or-gem-key",
             http_client=client,
         )
         gem_verdict = await gemini_judge.evaluate(sample, output)
 
-    assert DEFAULT_GEMINI_DECISION_MODEL in captured_url
-    assert "/v1beta/models/" in captured_url
-    assert captured_key == "AIza-dec-key"
+    assert all(u == "https://openrouter.ai/api/v1/decisions" for u in captured_urls)
+    assert all(m == DEFAULT_GEMINI_DECISION_MODEL_OPENROUTER for m in captured_models)
+    assert all(a == "Bearer sk-or-gem-key" for a in captured_auths)
     assert gem_verdict.decision == "PASS"
-    assert gem_verdict.confidence == pytest.approx(0.91)
+    assert gem_verdict.cost_source == "provider_reported"
+    assert gem_verdict.model_id_returned == "google/gemini-decision-2-20261215"
 
     local_judge = DecisionModelAsJudge(backend="local_nli")
     local_verdict = await local_judge.evaluate(sample, output)
     assert local_verdict.estimated_cost_usd == 0.0
+    assert local_verdict.cost_source == "zero_local"
     assert 0.0 <= local_verdict.composite_score <= 1.0
 
 

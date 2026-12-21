@@ -1,122 +1,37 @@
-# Zero-Cost Hosting (`$0/mo`) & Controlled Cloud Inference Deployment Guide
+# Hosting and inference costs
 
-> **Dec 2026 Hosting Update:** Hugging Face Spaces Docker SDK now requires a paid PRO plan (`$9/mo`), and Qdrant Cloud Free clusters are distant for Malaysia (`Seoul`/`Sydney`/US/EU) with account friction. **Use [Deployment-Altare.md](Deployment-Altare.md) as the active `$0/mo` deployment target** (Altare Free Singapore `linux/amd64` with embedded Qdrant on `/data` + Vercel Free frontend). The HF Spaces / Qdrant Cloud steps below are retained strictly as an optional alternative when a paid PRO Space or remote Qdrant cluster is available.
+[Rollout instructions](Deployment-Altare.md) · [Evaluation costs](Benchmark-Notes.md) · [Local setup](../README.md#run-locally)
 
-This guide documents **Sovereign Agentic RAG (`v3.2`)** on **`$0/mo` hosting infrastructure** paired with **controlled, owner-funded DeepSeek cloud inference** so recruiters and visitors can test immediately without accounts or API keys, backed by server-enforced public-demo security, SQLite-persisted per-IP + global spend caps, and first-class optional BYOK (free or paid models).
+The reference deployment uses an existing free allocation on Altare Singapore and Vercel Hobby. Check current account eligibility and capacity before creating resources. A zero hosting bill depends on staying within the provider limits.
 
----
+| Component | Where it runs | Cost boundary |
+| --- | --- | --- |
+| Chat and Studio | Vercel, frontend/ | Public configuration only |
+| FastAPI, embeddings and reranker | Altare, one worker | 4 GiB RAM, 125% CPU and 15 GiB disk in the reference configuration |
+| SQLite and embedded Qdrant | Persistent /data | Back up both stores together |
+| Hosted text generation | DeepSeek | Owner-funded API requests |
+| Optional BYOK | Supported visitor provider | Provider terms and visitor balance apply |
+| Decision judges | Separate evaluation process | Independent credentials and budget |
 
-## 1. Deployment Topology (`$0/mo` Infrastructure)
+## Operating limits
 
-```mermaid
-flowchart LR
-    Visitor["Public Browser Visitor"] -->|"HTTPS"| Vercel["Vercel Free (Hobby)<br/>Next.js 15 App Router (/chat, /studio)"]
-    Vercel -->|"HTTPS REST + SSE<br/>X-Visitor-Token / Cookie / Bearer"| HF["Hugging Face Spaces Free<br/>16 GB RAM, 2 vCPU, Port 7860<br/>FastAPI + SecurityManager + FastEmbed ONNX"]
-    HF -->|"HTTPS + QDRANT_API_KEY"| Qdrant["Qdrant Cloud Free Forever<br/>1 GB RAM, 4 GB Disk<br/>Dense + Sparse BM25 RRF"]
-    HF -->|"Local Volume"| SQLite[("SQLite WAL<br/>collections | parent_chunks<br/>tabular_datasets | visitor sessions")]
-    HF -->|"HTTPS (Server Key or BYOK Allowlist)"| LLM["Cloud LLM Provider<br/>DeepSeek / OpenAI / Anthropic / Gemini"]
-```
+The reference app sets 10 hosted questions per hour and 25 per day per IP, 60 requests per hour for abuse protection, 500 hosted questions per day globally and a USD 0.70 rolling spend setting. Verify the effective proxy configuration before interpreting per-IP limits. A shared proxy can pool visitors. BYOK still has abuse limits.
 
-| Tier | Service | Free Tier Spec | Role |
-| :--- | :--- | :--- | :--- |
-| **Frontend UI** | **Vercel Free (Hobby)** | Static + SSR Next.js 15 App Router | Serves `/chat` and `/studio` from `frontend/` |
-| **Backend API & ML** | **Hugging Face Spaces (CPU Basic Docker)** | `16 GB RAM`, `2 vCPU`, `50 GB Disk`, port `7860` | Runs FastAPI (`Dockerfile.hf`), `SecurityManager`, LangGraph, Agentic Tools, FastEmbed ONNX, and parser stack |
-| **Vector Database** | **Qdrant Cloud Free Forever** | `1 GB RAM`, `4 GB Disk` | Stores Dense + Sparse BM25 hybrid vectors with `collection_id` payload filtering |
-| **Metadata & Tabular Store** | **SQLite WAL** | Built-in container storage | Stores `collections`, `documents`, `parent_chunks`, `tabular_datasets`, visitor-scoped `chat_sessions`, `execution_traces`, and feedback |
+An application estimate cannot guarantee a provider invoice. Monitor provider usage, keep automatic top-ups disabled when a fixed balance is intended, and check retries and tool calls separately. Removing the owner key requires restarting the service and verifying the resulting behavior.
 
-> **Operational Notice (HF Spaces Sleep):** Free Hugging Face CPU Spaces sleep after 48 hours of inactivity. The first request after sleep takes roughly `20` to `45` seconds to warm up the container and lazily load ONNX embeddings.
+## Capacity and recovery
 
----
+Keep heavy OCR out of the serving process. Validate Linux memory with representative queries before raising concurrency. Model file size alone cannot predict runtime RAM. For local Qwen, use a separate local installation.
 
-## 2. Mandatory Public-Demo Security Settings (`R2`)
+A GitHub merge, Vercel build, container publication and Altare rollout are separate events. Keep the last working image digest, back up the volume and check both frontend and API revisions after a rollout. Do not replace the persistent volume when rolling back the image.
 
-Before exposing the backend publicly, verify EVERY setting below (see [.env.production.example](../.env.production.example)):
+## Investigate a usage spike
 
-1. **`PUBLIC_DEMO_MODE=true`:** Activates fail-closed Studio authentication, HTTPS + host-allowlist + DNS/IP SSRF blocking on BYOK overrides, and `Secure; SameSite=None` cookies.
-2. **`PUBLIC_DEMO_READONLY_KB=true`:** Blocks anonymous visitors (`403`) from creating collections, seeding, uploading/deleting documents, or dumping raw chunks. Authenticated Studio Admins retain full KB access.
-3. **`STUDIO_DEV_PIN=<strong-random-pin>` & `STUDIO_SESSION_SECRET=<32+-byte-random-hex>`:** Never leave `STUDIO_DEV_PIN` blank in public demo mode (empty PIN fails closed with `401`). Generate a strong `STUDIO_SESSION_SECRET` (for example, `python -c "import secrets; print(secrets.token_hex(32))"`).
-4. **`TRUST_PROXY_HEADERS=false` initially (verify hops live before enabling):** Keep `false` until you verify your reverse proxy's exact `X-Forwarded-For` hop count, then set `TRUST_PROXY_HEADERS=true` and `TRUSTED_PROXY_HOPS=<exact_hops>` so per-IP rate limiting extracts the real client IP safely without allowing spoofed prefixes.
-5. **`CORS_ORIGINS=["https://<your-vercel-domain>.vercel.app"]`:** Exact HTTPS origin only (never `*` with credentials).
-6. **`MAX_UPLOAD_BYTES=15728640`:** Enforces a 15 MB upload cap (`413 PAYLOAD_TOO_LARGE`).
+Check the time window, visitor counts, retries and tool calls before attributing a spike to traffic. Match provider records to sanitized server aggregates. Keep evaluation credentials and billing separate from hosted chat. A cascade can add cost even when it skips some second-stage calls. See [the measured pilot](Benchmark-Notes.md).
 
----
-
-## 3. Step-by-Step Deployment
-
-### Step 1: Provision Qdrant Cloud Free Forever (`$0/mo`)
-1. Sign up at [cloud.qdrant.io](https://cloud.qdrant.io) and create a **Free Forever** cluster (`1 GB RAM / 4 GB Disk`).
-2. Copy the cluster HTTPS endpoint (`https://<cluster-id>.cloud.qdrant.io:6333`) and generate an API key (`QDRANT_API_KEY`).
-
-### Step 2: Deploy Backend to Hugging Face Spaces (`16 GB RAM` CPU Docker)
-1. Create a Space on Hugging Face using **Docker SDK** (`Blank`) on **CPU basic (16 GB RAM, free)**.
-2. Use `Dockerfile.hf` as the Space `Dockerfile` (runs as non-root `USER user`, listens on port `7860`, includes `/health` check).
-3. Configure **Space Secrets** matching `.env.production.example`:
-   - `PUBLIC_DEMO_MODE=true`
-   - `PUBLIC_DEMO_READONLY_KB=true`
-   - `STUDIO_DEV_PIN=<strong_pin>`
-   - `STUDIO_SESSION_SECRET=<64_hex_chars>`
-   - `TRUST_PROXY_HEADERS=true`
-   - `TRUSTED_PROXY_HOPS=1`
-   - `DEFAULT_INFERENCE_MODE=CLOUD_API`
-   - `CLOUD_LLM_PROVIDER_TYPE=openai_compatible`
-   - `CLOUD_LLM_BASE_URL=https://api.deepseek.com/v1`
-   - `CLOUD_LLM_MODEL=deepseek-flash`
-   - `CLOUD_LLM_API_KEY=<your_owner_deepseek_api_key>` *(recommended: enables instant recruiter testing without requiring a visitor API key; protected by the per-IP and global spend caps below)*
-   - `QDRANT_URL=https://<cluster-id>.cloud.qdrant.io:6333`
-   - `QDRANT_API_KEY=<your_qdrant_api_key>`
-   - `QDRANT_LOCAL_PATH=`
-   - `RATE_LIMIT_ENABLED=true`
-   - `RATE_LIMIT_QUERIES_PER_HOUR=10`
-   - `RATE_LIMIT_QUERIES_PER_DAY=25`
-   - `ABUSE_RATE_LIMIT_PER_HOUR=60`
-   - `GLOBAL_DAILY_HOSTED_QUERIES=500` *(supports up to 20 users hitting 25/day each, or more visitors sending fewer queries)*
-   - `GLOBAL_DAILY_SPEND_CAP_USD=0.70` *(approx. RM 3.00/day across all public visitors combined; automatically halts server-paid spend while keeping BYOK operational)*
-   - `CORS_ORIGINS=["https://<your-vercel-domain>.vercel.app"]`
-4. Verify health and seed collections as authenticated Studio Admin:
-   ```bash
-   # 1. Verify liveness & readiness
-   curl -s https://<space-slug>.hf.space/health
-   curl -s https://<space-slug>.hf.space/ready
-
-   # 2. Obtain Studio Admin Bearer token
-   TOKEN=$(curl -s -X POST https://<space-slug>.hf.space/api/v1/studio/verify-pin \
-     -H "Content-Type: application/json" \
-     -d '{"pin":"<your_studio_pin>"}' | python -c "import sys,json; print(json.load(sys.stdin)['auth_token'])")
-
-   # 3. Seed demo collections (authenticated)
-   curl -s -X POST https://<space-slug>.hf.space/api/v1/collections/seed \
-     -H "Authorization: Bearer $TOKEN"
-   ```
-
-### Step 3: Deploy Frontend to Vercel Free (`frontend/`)
-1. Import the repository into Vercel and set **Root Directory** to `frontend`.
-2. Set build-time `NEXT_PUBLIC_*` environment variables:
-   - `NEXT_PUBLIC_API_URL=https://<space-slug>.hf.space`
-   - `NEXT_PUBLIC_DEFAULT_INFERENCE_MODE=CLOUD_API`
-   - `NEXT_PUBLIC_SIGNUP_URL=` (optional public registration/waitlist URL)
-3. Deploy. Vercel uses `frontend/vercel.json` (`npm ci`, `npm run build`, and security headers `X-Content-Type-Options`, `Referrer-Policy`, `X-Frame-Options`).
-
----
-
-## 4. Post-Deployment Smoke Checks & Rollback
-
-```bash
-# 1. Confirm anonymous Studio access is blocked (expect HTTP 401)
-curl -i https://<space-slug>.hf.space/api/v1/studio/health
-
-# 2. Confirm anonymous KB mutation is blocked (expect HTTP 403)
-curl -i -X POST https://<space-slug>.hf.space/api/v1/collections/seed
-
-# 3. Confirm SSRF target is blocked on BYOK test (expect HTTP 403)
-curl -i -X POST https://<space-slug>.hf.space/api/v1/providers/test \
-  -H "Content-Type: application/json" \
-  -H "X-LLM-Provider: openai_compatible" \
-  -H "X-LLM-Base-URL: http://169.254.169.254/latest/meta-data" \
-  -H "X-LLM-Model: gpt-4o-mini" \
-  -d '{"provider":"openai_compatible","base_url":"http://169.254.169.254/latest/meta-data","model":"gpt-4o-mini"}'
-```
-
-**Rollback Procedure:**
-- **Vercel Frontend:** Instant 1-click rollback to the previous immutable deployment in Vercel Dashboard -> Deployments -> Promote to Production.
-- **HF Spaces Backend:** Revert the Space Git commit (`git revert` or reset Space mirror to previous known-good commit); Qdrant Cloud vectors remain intact across container rebuilds.
-- **Emergency Spend Cut-Off:** Clear `CLOUD_LLM_API_KEY` / `DEEPSEEK_API_KEY` in Space Secrets to drop server-paid inference to `$0` immediately while keeping BYOK operational.
+| Symptom | Check |
+| --- | --- |
+| All visitors share a limit | Confirm the trusted proxy boundary before changing header handling |
+| Database looks empty after redeploy | Verify the mount, database path and previous image before seeding |
+| Warm requests succeed but first request stalls | Separate download time and model initialization from query latency |
+| Frontend loads but chat fails | Compare the compiled API URL, allowed origin, readiness and streaming response |

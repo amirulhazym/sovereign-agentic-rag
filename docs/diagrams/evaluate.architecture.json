@@ -1,0 +1,179 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "From saved answer to benchmark",
+    "output": "evaluate.html",
+    "visual_preset": "signal-flow"
+  },
+  "components": [
+    {
+      "id": "Trace",
+      "type": "external",
+      "label": "Freeze inputs",
+      "sublabel": "Dataset + JSONL trace",
+      "pos": [
+        38,
+        85
+      ],
+      "size": [
+        300,
+        98
+      ]
+    },
+    {
+      "id": "Adapter",
+      "type": "backend",
+      "label": "Normalize evidence",
+      "sublabel": "HTTP SSE or replay",
+      "pos": [
+        388,
+        85
+      ],
+      "size": [
+        300,
+        98
+      ]
+    },
+    {
+      "id": "Judge",
+      "type": "backend",
+      "label": "Select evaluator",
+      "sublabel": "Decision · LLM · lexical",
+      "pos": [
+        738,
+        85
+      ],
+      "size": [
+        300,
+        98
+      ]
+    },
+    {
+      "id": "Evidence",
+      "type": "cloud",
+      "label": "Evidence request",
+      "sublabel": "OpenRouter Decisions v1",
+      "pos": [
+        738,
+        232
+      ],
+      "size": [
+        300,
+        98
+      ]
+    },
+    {
+      "id": "Reference",
+      "type": "cloud",
+      "label": "Reference request",
+      "sublabel": "Correctness · coverage",
+      "pos": [
+        388,
+        232
+      ],
+      "size": [
+        300,
+        98
+      ]
+    },
+    {
+      "id": "Policy",
+      "type": "backend",
+      "label": "Compute verdict",
+      "sublabel": "Composite ≥ 0.70",
+      "pos": [
+        38,
+        232
+      ],
+      "size": [
+        300,
+        98
+      ]
+    },
+    {
+      "id": "Gate",
+      "type": "backend",
+      "label": "Optional cascade",
+      "sublabel": "Gate at 0.85",
+      "pos": [
+        38,
+        379
+      ],
+      "size": [
+        300,
+        98
+      ]
+    },
+    {
+      "id": "Escalate",
+      "type": "cloud",
+      "label": "Second opinion",
+      "sublabel": "DeepSeek if escalated",
+      "pos": [
+        388,
+        379
+      ],
+      "size": [
+        300,
+        98
+      ]
+    },
+    {
+      "id": "Report",
+      "type": "database",
+      "label": "Compare outcomes",
+      "sublabel": "Cost · agreement · latency",
+      "pos": [
+        738,
+        379
+      ],
+      "size": [
+        300,
+        98
+      ]
+    }
+  ],
+  "connections": [
+    {
+      "id": "step1",
+      "from": "Trace",
+      "to": "Adapter"
+    },
+    {
+      "id": "step2",
+      "from": "Adapter",
+      "to": "Judge"
+    },
+    {
+      "id": "step3",
+      "from": "Judge",
+      "to": "Evidence"
+    },
+    {
+      "id": "step4",
+      "from": "Evidence",
+      "to": "Reference"
+    },
+    {
+      "id": "step5",
+      "from": "Reference",
+      "to": "Policy"
+    },
+    {
+      "id": "step6",
+      "from": "Policy",
+      "to": "Gate"
+    },
+    {
+      "id": "step7",
+      "from": "Gate",
+      "to": "Escalate"
+    },
+    {
+      "id": "step8",
+      "from": "Escalate",
+      "to": "Report"
+    }
+  ]
+}

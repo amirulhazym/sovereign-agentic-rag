@@ -1,8 +1,14 @@
-# System Architecture: `sovereign-agentic-rag` (`v3.2`)
+# System Architecture: `sovereign-agentic-rag` (`v3.2.2`)
+
+## Follow one request
+
+Start with [conversation routing](../backend/app/agents/conversation_router.py). “Hi, who are you?” reaches Rara’s localized help. “Hi, what is the overtime rate?” keeps the policy question after the greeting. The latter follows the selected retrieval workflow. Inspect the terminal SSE event and citations together when diagnosing a refusal.
+
+The evaluation process consumes recorded outputs or HTTP events. The returned source list describes the evidence surfaced to the reader. Only a separately recorded candidate list can establish retrieval recall. [Measurement boundaries](Benchmark-Notes.md)
 
 > **Audience:** Engineers implementing, reviewing, auditing, or debugging any layer.
 > **Vocabulary:** Canonical terms follow [GLOSSARY.md](../GLOSSARY.md). Product scope lives in [PRD.md](PRD.md).
-> **Source of Truth:** This document reflects the exact `v3.2` + `R2` codebase on `feat/v32-ui-redesign`.
+> **Source of Truth:** This document reflects the exact `v3.2.2` codebase (`fix/v3.2.2-conversation-reliability`).
 
 ---
 
@@ -62,12 +68,12 @@ flowchart TD
 
 ### 1.1 Request Lifecycle (`POST /api/v1/chat/stream`)
 
-1. The router reads optional BYOK headers (`X-LLM-API-Key`, `X-LLM-Provider`, `X-LLM-Base-URL`, `X-LLM-Model`).
-2. `extract_client_ip()` resolves the caller IP (ignoring spoofed `X-Forwarded-For` when `TRUST_PROXY_HEADERS=false`, or taking the right-most untrusted hop per `TRUSTED_PROXY_HOPS` behind reverse proxies). `InMemoryIPRateLimiter.consume()` always enforces the general `60/hr` per-IP anti-abuse guard first, then enforces the global daily spend/query safeguards and per-IP `10/hr, 25/day` owner-funded cloud quota on server-managed paid cloud inference (exempting caller-supplied `X-LLM-API-Key` BYOK requests and local Ollama dev mode). Exhausted limits return HTTP `429` with `Retry-After` and BYOK recovery guidance.
-3. `SecurityManager.resolve_visitor()` verifies or mints an HMAC-SHA256 signed `visitor_id` token (`HttpOnly` cookie + `X-Visitor-Token` response header).
-4. `ChatService.prepare_stream_with_context()` validates the collection, validates BYOK mode compatibility (`validate_byok_mode_compatibility()`), enforces `SecurityManager.validate_outbound_provider_url()` (HTTPS + allowlist + IP/DNS SSRF guard in public demo mode), verifies `session_id` ownership against `visitor_id` (returning `403 SESSION_ACCESS_DENIED` on cross-visitor reuse), isolates explicit `Collection A -> Collection B` switches into a fresh session, and loads prior grounded context.
-5. FastAPI returns a `StreamingResponse` (`text/event-stream`) with `X-RateLimit-*`, `X-Visitor-Token` (when minted), `Cache-Control: no-cache, no-transform`, and `X-Accel-Buffering: no`.
-6. `ChatService.stream_events()` executes either `AgenticRAGWorkflow` (`rag_mode=fast`) or `AgenticToolRunner` (`rag_mode=agentic`), checks `is_disconnected()` between frames, redacts sensitive tokens from error frames, persists the assistant message and `execution_traces` row (tagged with `visitor_id`), records estimated USD spend into `InMemoryIPRateLimiter.record_hosted_spend()` for server-managed `CLOUD_API` turns, and emits `done`.
+1. The router reads optional BYOK headers (`X-LLM-API-Key`, `X-LLM-Provider`, `X-LLM-Base-URL`, `X-LLM-Model`), builds the caller's live `RuntimeCapabilities` (`build_runtime_capabilities()`), and resolves the caller's signed `visitor_id` via `SecurityManager.resolve_visitor()` (`HttpOnly` cookie + `X-Visitor-Token`).
+2. `extract_client_ip()` resolves the caller IP (ignoring spoofed `X-Forwarded-For` when `TRUST_PROXY_HEADERS=false`, or taking the right-most untrusted hop per `TRUSTED_PROXY_HOPS`). The `60/hr` per-IP anti-abuse check executes on EVERY request first and emits HTTP `429` with distinct code `ABUSE_RATE_LIMIT_EXCEEDED` (`byok_bypassable=false`, never suggesting BYOK).
+3. `ChatService.prepare_turn()` verifies `session_id` ownership against `visitor_id` (`403 SESSION_ACCESS_DENIED` on cross-visitor reuse), isolates explicit `Collection A -> Collection B` switches into a fresh session, loads prior grounded context (strictly requiring `citations` so greeting turns never supply fake evidence), and runs the shared deterministic `decide_conversation_action()` (`conversation_router.py`) BEFORE any embedding, Qdrant search, reranker, or LLM call.
+4. For deterministic zero-LLM turns (`social`, `identity`, `product_help`, `workspace_metadata`, `clarify`, `out_of_scope`), `ChatService` skips provider checks, auto-collection embeddings, vector search, and paid cloud quota/spend reservation (`RATE_LIMIT_EXEMPT_DETERMINISTIC_REPLIES=true`), streaming localized replies grounded strictly in live `RuntimeCapabilities` and authorized SQLite metadata with zero fake search steps (works even with zero collections).
+5. For evidence-requiring turns (`retrieve`, `followup`, `explain_previous`, `retry_previous`, `mixed`), the router atomically enforces the per-IP `10/hr, 25/day` owner-funded cloud quota and SQLite-persisted global daily safeguards (`$0.70/day`, `500` hosted queries/day) with `skip_abuse_check=True` (avoiding double-counting abuse events), exempting BYOK and local Ollama modes. Follow-ups and translations under `auto` scope stick to the prior grounded collection.
+6. `ChatService.stream_events()` runs `AgenticRAGWorkflow` (`rag_mode=fast`, with safe whole-word acronym expansion in `retrieval_query.py` and conditional `< tau_high` reranker recovery) or `AgenticToolRunner` (`rag_mode=agentic`, sharing the same acronym expansion and prior-parent preservation for translations), checks `is_disconnected()`, redacts secrets in error frames, persists messages/traces, records hosted spend, and emits `done` with optional `conversation_action` and `refusal_reason` fields (ignored safely by older clients).
 
 ---
 
@@ -123,18 +129,20 @@ sovereign-agentic-rag/
 │   │   ├── providers/            # base, registry, local_onprem, cloud_deepseek, openai_compatible,
 │   │   │                         #   anthropic_adapter, gemini_adapter, embeddings, prompts
 │   │   ├── services/             # chat_service, ingestion, chunking, seeder, parsers/
-│   │   ├── agents/               # graph, nodes, state, validators, agentic_runner, tools
-│   │   └── api/v1/routers/       # health, providers, collections, documents, chat, studio
-│   └── tests/                    # 92 tests (unit, contract, SSE, ingestion, agentic, rate limit, R2 security)
-├── frontend/                     # Next.js 15 App Router, strict TypeScript, Vitest (30 tests)
+│   │   ├── agents/               # conversation_router, retrieval_query, graph, nodes, state, validators, agentic_runner, tools
+│   │   └── api/v1/routers/       # health, capabilities, providers, collections, documents, chat, studio
+│   └── tests/                    # 142 tests (unit, contract, SSE, v3.2.2 routing/quotas, ingestion, agentic, R2 security)
+├── frontend/                     # Next.js 15 App Router, strict TypeScript, Vitest (34 tests)
 └── eval/
-    ├── eval_harness/             # Python package (import path preserved for stability)
-    │   ├── schemas.py | target_adapter.py | metrics.py | runner.py
-    │   └── judges/               # base, llm_as_judge, decision_model_judge, local_nli_verifier,
-    │                             #   cascade_judge, deepseek_llm_judge, typesafe_jev_judge
-    ├── datasets/                 # golden_dataset.jsonl (36), golden_dataset_v32_multiformat.jsonl (18)
+    ├── eval_harness/             # Standalone Python package (pyproject.toml, rag-eval CLI, zero backend imports)
+    │   ├── schemas.py | target_adapter.py | metrics.py | runner.py | v322_suite.py
+    │   └── judges/               # base, openrouter_decisions_client, llm_as_judge, decision_model_judge,
+    │                             #   local_nli_verifier, cascade_judge, deepseek_llm_judge, typesafe_jev_judge
+    ├── datasets/                 # golden_dataset.jsonl (36), golden_dataset_v32_multiformat.jsonl (18),
+    │                             #   v322_conversation_scenarios.jsonl (300), v322_control_fixtures.jsonl (12)
+    ├── examples/                 # Domain-neutral standalone smoke fixtures
     ├── reports/                  # Historical v3.1 benchmark Markdown/JSON and recorded traces
-    └── tests/                    # 25 tests
+    └── tests/                    # 53 tests (OpenRouter Decisions v1, metric integrity, L1-L6, isolation, 300-scenario validation)
 ```
 
 ---
@@ -285,7 +293,8 @@ sequenceDiagram
 
 | Method & Path | Purpose | Auth / Policy |
 | :--- | :--- | :--- |
-| `GET /health`, `GET /ready` | Liveness and readiness probes | Public |
+| `GET /health`, `GET /ready` | Liveness and readiness probes (`version: 3.2.2`) | Public |
+| `GET /api/v1/capabilities` | Safe live runtime permissions, modes, & accessible collections (zero secrets) | Public (reflects Studio auth when signed in) |
 | `GET /api/v1/collections`, `GET /api/v1/collections/{id}/documents` | List collections & documents | Public |
 | `POST /api/v1/collections`, `POST /api/v1/collections/seed` | Create collection; idempotent demo seed | `require_kb_write_auth` (`403` in public read-only demo) |
 | `POST /api/v1/collections/{id}/documents`, `DELETE .../documents/{doc_id}` | Upload (multi-format, `413` cap, SHA-256 dedup) & delete | `require_kb_write_auth` |
@@ -298,3 +307,16 @@ sequenceDiagram
 | `GET /api/v1/studio/{traces,traces/{id},feedback,eval/reports,health}` | Developer Studio observability routes | `require_studio_auth` (`401` if unauthorized) |
 
 All non-streaming errors use `{"error": {"code", "message", "detail", "request_id"}}` with automatic secret redaction and `X-Request-ID` header. SSE frames emit typed `node_status`, `token`, `citations`, `done`, and `error` events matching `frontend/src/types/api.ts`.
+
+## 9. Diagnose a failed answer
+
+Use the [three architecture maps](diagrams/README.md) alongside the trace. Keep collection scope and sample ID fixed across comparisons.
+
+| Observation | First check | Avoid conflating |
+| --- | --- | --- |
+| “Hi” changes the answer | Compare the normalized question and conversation action before search | Intent error and retrieval error |
+| Correct file, wrong paragraph | Inspect ranked child hits, parent IDs and the page breadcrumb | File presence and page match |
+| Passage found but no answer | Compare raw and expanded reranker scores and the refusal reason | Confidence rejection and absent documents |
+| Numbers reversed | Compare the original line, units and inequality with the final answer | Valid source key and factual support |
+| High p95 | Count repeated query and parent pairs within a turn before changing retry limits | Cold model load and repeat work |
+| Citations disappear on reload | Compare terminal events, persisted history and the UI restoration path | Transport loss and missing retrieval |

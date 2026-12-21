@@ -1,14 +1,13 @@
-# Product Requirements Document: `sovereign-agentic-rag` (`v3.2`)
+# Product Requirements Document: `sovereign-agentic-rag` (`v3.2.2`)
 
-> **Status:** `v3.2` complete (`R1` to `R5` + `R2` public-demo security hardening + UI/UX redesign + 3-layer quota/spend safeguards). Covered by `148` automated tests (`92` backend, `25` eval, `31` frontend) and 14-viewport Playwright verification.
-> **Owner:** Amirulhazym
-> **Lineage:** Successor to [`malay-qa-bot-rag`](https://github.com/amirulhazym/malay-qa-bot-rag) (`v1` local FAISS, `v2` Pinecone + Gemini). Release history: `v3.0` (bounded LangGraph + hybrid retrieval) -> `v3.1` (dual-surface UI, confidence gating, hybrid evaluation) -> `v3.2` (provider-agnostic registry, multi-format Docling + tabular SQL, Level 3 Agentic Tools, warm-orange UI redesign, and server-enforced public-demo security).
+> v3.2.2 is the candidate reviewed in [PR #1](https://github.com/amirulhazym/sovereign-agentic-rag/pull/1). Confirm deployed behavior against the API version. See [benchmark limitations](Benchmark-Notes.md).
+> Owner: [Amirulhazym](https://github.com/amirulhazym) · [Earlier prototype](https://github.com/amirulhazym/malay-qa-bot-rag)
 
 ---
 
 ## 1. Executive Summary
 
-`sovereign-agentic-rag` is a collection-scoped **Agentic Retrieval-Augmented Generation** platform that runs at `$0/mo` infrastructure cost and keeps retrieval strictly inside the tenant boundary.
+`sovereign-agentic-rag` is a collection-scoped **Agentic Retrieval-Augmented Generation** platform that uses a free hosting allocation for the reference demo and scopes retrieval to permitted collections.
 
 - **Two inference modes:** `LOCAL_ONPREM` (**Private local**: Ollama, air-gapped, sized for a 16 GB RAM CPU workstation) and `CLOUD_API` (**Fast cloud**: any OpenAI-compatible, Anthropic, or Google Gemini endpoint; default `deepseek-flash`).
 - **Two retrieval modes:** **Fast RAG** (Level 2 bounded LangGraph state machine) and **Agentic Tools** (Level 3 bounded native tool-calling loop, `max_steps=5`).
@@ -44,13 +43,16 @@ Auditing `malay-qa-bot-rag` (`v1`/`v2`) and early `v3` prototypes surfaced five 
 | :--- | :--- |
 | **Isolated `Collection` Workspaces** | Every Qdrant query and SQLite tool call filters by `collection_id`. Two demo collections ship in `data/seed_collections/` (`it_infra_sops`, `malaysian_enterprise_policy`), plus a 21-document real public manifest in `data/real_kb_manifest.json`. |
 | **Provider-Agnostic Inference (`R1`)** | `LLMProviderRegistry` resolves presets for OpenAI-compatible endpoints (DeepSeek, OpenAI, OpenRouter, Groq, Together AI, vLLM, LM Studio), Anthropic (`/v1/messages`), Google Gemini (`v1beta`), and Ollama. |
-| **Owner-Funded Cost & Anti-Abuse Safeguards (`R1`)** | Public demo uses owner-funded DeepSeek (`deepseek-flash`) so recruiters test immediately without keys or accounts. Protected by three independent layers: (1) `10/hr, 25/day` per-IP cloud quota (`1` question = `1` quota across `Fast RAG` and `Agentic Tools`, exempting local Ollama dev mode) with friendly `429` wait guidance and a 1-click BYOK recovery button; (2) configurable global daily spend & query caps (`GLOBAL_DAILY_SPEND_CAP_USD=0.70`, `GLOBAL_DAILY_HOSTED_QUERIES=500`); and (3) separate `60/hr` per-IP anti-abuse throttling across all traffic including BYOK. |
+| **Shared Pre-Retrieval Conversation Router (`v3.2.2`)** | `decide_conversation_action()` (`conversation_router.py`) runs before embeddings, Qdrant search, reranking, or paid LLM calls in BOTH `Fast RAG` and `Agentic Tools`. Strips standalone greeting wrappers without losing factual questions, uses whole-word regex matching, answers identity/help/authorized workspace metadata deterministically from live `RuntimeCapabilities`, clarifies ambiguous references when no prior grounded context exists, and prepends a concise intro on mixed social+factual turns. |
+| **Safe Acronym Retrieval Recovery (`v3.2.2`)** | `expand_retrieval_query()` (`retrieval_query.py`) expands domain acronyms (`DR`, `RTO`, `RPO`, `OT`, `WFH`, `PDPA`, `travel claim`) using whole-word boundaries across both `Fast RAG` and `Agentic Tools` and feeds expanded/rewritten queries into `CrossEncoderReranker` whenever raw scores fall below `tau_high=0.65`, keeping default `0.25`/`0.65` gates and explicit collection filters strictly intact. |
+| **Owner-Funded Cost & Anti-Abuse Safeguards (`R1` + `v3.2.2`)** | Public demo uses owner-funded DeepSeek (`deepseek-flash`) so recruiters test immediately without keys or accounts. Protected by three independent layers: (1) `10/hr, 25/day` per-IP cloud quota (`1` question = `1` quota across `Fast RAG` and `Agentic Tools`, exempting local Ollama dev mode and zero-LLM deterministic turns via `RATE_LIMIT_EXEMPT_DETERMINISTIC_REPLIES=true`) with friendly `429` wait guidance and a 1-click BYOK recovery button; (2) configurable SQLite-persisted global daily spend & query caps (`GLOBAL_DAILY_SPEND_CAP_USD=0.70`, `GLOBAL_DAILY_HOSTED_QUERIES=500`); and (3) separate `60/hr` per-IP anti-abuse throttling (`ABUSE_RATE_LIMIT_EXCEEDED`, `byok_bypassable=false`, never suggesting BYOK) metered on every request. |
 | **Public-Demo Security Controls (`R2` Hardening)** | `SecurityManager` enforces HMAC-SHA256 Studio Admin authentication (`HttpOnly` cookie + Bearer token, fail-closed in public demo), per-visitor `visitor_id` session scoping, read-only public demo KB (`403` on anonymous mutations/chunk dumps), outbound HTTPS + host-allowlist + DNS/IP SSRF guard on BYOK overrides, proxy-aware client IP extraction, `413` upload caps, and secret redaction in error envelopes. |
 | **Multi-Format Ingestion (`R2`)** | `DoclingRapidOCRParser` behind `DocumentParserRegistry` supporting PDF, DOCX, XLSX, CSV, MD, TXT, PNG, JPG. `.xlsx` and `.csv` tables also persist in SQLite `tabular_datasets` for exact deterministic aggregation. |
 | **Level 2 `Fast RAG`** | Bounded LangGraph graph (`max_retries=2`) with deterministic Python `QueryRouter`, hybrid Dense + Sparse RRF retrieval, ONNX cross-encoder 3-band confidence gate (`tau_high=0.65`, `tau_low=0.25`), LLM grader only on the ambiguous band, pre-emit `StreamingCitationGuard`, and bilingual `GracefulRefusal`. |
 | **Level 3 `Agentic Tools` (`R3`)** | `AgenticToolRunner` (`max_steps=5`) with four strictly read-only, collection-scoped tools: `list_kb_documents`, `hybrid_search`, `read_document_section`, and `query_tabular_data`. |
 | **Dual-Surface Responsive UI** | Approved warm white / soft gray / `#f5611b` orange Next.js 15 interface (`/chat` and `/studio`), verified across 14 viewports (`320px` to `1920px`, landscape, `200%` text scaling). |
-| **Evaluation Pipeline (`R4`)** | Standalone `eval/` CLI with `LLMAsAJudge`, `DecisionModelAsJudge` (OpenRouter `typesafe/jev-1.16`, Gemini `gemini-decision-2`, local ONNX NLI), `ConfidenceCascadeEvaluator`, and Cohen's Kappa reporting. |
+| **Live Capabilities & Permission-Aware UI (`v3.2.2`)** | `GET /api/v1/capabilities` exposes a safe runtime permission view (zero secrets). `/chat` hides unavailable upload paperclip/empty-KB CTAs in read-only public demos, omits fake `Steps` pills on zero-LLM replies, keeps the post-turn-1 mobile composer compact with `visualViewport` resize and safe-area padding, and falls back gracefully when talking to older `v3.2` backends returning `404` on `/api/v1/capabilities`. |
+| **Evaluation Pipeline (`R4` + `v3.2.2`)** | Standalone `eval/` CLI (zero `backend/` imports) with `LLMAsAJudge`, `DecisionModelAsJudge`, `LocalNLIVerifier`, `ConfidenceCascadeEvaluator`, plus `eval/datasets/v322_conversation_scenarios.jsonl` (300 reviewed bilingual scenarios across 14 categories with frozen semantic-group `dev` and `held_out` splits) and `eval/eval_harness/v322_suite.py`. |
 | **`$0/mo` Hosting (`R5`)** | Vercel Free (frontend) + Altare Free Singapore (`linux/amd64`, `Dockerfile.altare`, embedded Qdrant + SQLite WAL on `/data`). See [Deployment-Altare.md](Deployment-Altare.md) and [Deployment-Zero-Cost.md](Deployment-Zero-Cost.md). |
 
 ### 3.1 Inference Modes & Model Provenance
@@ -93,12 +95,12 @@ Auditing `malay-qa-bot-rag` (`v1`/`v2`) and early `v3` prototypes surfaced five 
 
 | Requirement | Target | Status |
 | :--- | :--- | :--- |
-| Infrastructure hosting cost | `$0/mo` | Ready (Vercel Free + Altare Free Singapore + embedded Qdrant; live deploy pending approval) |
+| Infrastructure hosting cost | `$0/mo` | Ready (Vercel Free + Altare Free Singapore + embedded Qdrant; candidate backend rollout tracked separately) |
 | Local memory footprint | Stable on 16 GB RAM CPU-only host | Verified (`Qwen3.8-4B-Distill` Q4_K_M + ONNX FastEmbed) |
-| Hosted LLM spend protection | Bounded per visitor IP | Verified (`10/hr, 25/day`, proxy-header safe, BYOK bypass) |
+| Hosted LLM spend protection | Bounded per visitor IP | Configured at 10/hour and 25/day. Verify deployed proxy behavior separately. |
 | Public demo security controls | Studio auth, visitor isolation, read-only KB, SSRF block, 413 cap | Verified (`backend/tests/test_r2_security_hardening.py`) |
 | Responsive UI/UX | Zero horizontal overflow across phone, tablet, desktop | Verified across 14 Playwright viewports (`320px` to `1920px` + landscape + `200%` zoom) |
-| Automated test coverage | Green across backend, eval, and frontend | `148/148` passing (`92` backend, `25` eval, `31` frontend) |
+| Automated test coverage | Green across backend, eval, and frontend | `229/229` passing (`142` backend, `53` eval, `34` frontend) |
 
 ---
 
@@ -110,3 +112,14 @@ Auditing `malay-qa-bot-rag` (`v1`/`v2`) and early `v3` prototypes surfaced five 
 - Enterprise OAuth2/OIDC SSO and multi-organization RBAC (public demos use signed anonymous visitor isolation + Studio Admin PIN auth).
 - Multi-replica horizontal scaling (PostgreSQL, Redis-backed rate limits, external worker queues).
 - Live paid benchmark execution of `DecisionModelAsJudge` on `golden_dataset_v32_multiformat.jsonl` (contract-verified via mocked HTTP transports; requires user API keys at runtime).
+
+## Acceptance scenarios for the release candidate
+
+| User | Task | Observable outcome |
+| --- | --- | --- |
+| First-time visitor | Ask Rara what she can do in a workspace with no documents | Explain actual capabilities without spending a hosted question or promising upload access |
+| Policy reader | Add a greeting to an overtime question | Preserve the factual intent and cite permitted evidence or ask for missing context |
+| Operator | Compare a wrong answer with its source | Inspect the trace and identify the stage where evidence was lost |
+| Evaluator | Replay two saved examples offline | Produce a report without a server or provider key |
+
+A browser preview proves frontend compatibility only. Record backend revision and a physical-device check separately. [Capture guide](Visual-Evidence.md)

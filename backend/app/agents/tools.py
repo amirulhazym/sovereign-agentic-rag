@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from app.agents.retrieval_query import expand_retrieval_query
 from app.providers.embeddings import EmbeddingProvider, RerankerProvider, ScoredParent
 from app.repositories.qdrant_repo import VectorRepository
 from app.repositories.sqlite_repo import SQLiteRepository
@@ -254,8 +255,9 @@ class AgenticToolBox:
         top_k = max(1, min(int(args.get("top_k") or 5), 8))
         doc_type = args.get("doc_type") or self._doc_type_filter
 
-        dense_vecs = await self._embedder.embed_dense([query])
-        sparse_vecs = await self._embedder.embed_sparse([query])
+        effective_query = expand_retrieval_query(query)
+        dense_vecs = await self._embedder.embed_dense([effective_query])
+        sparse_vecs = await self._embedder.embed_sparse([effective_query])
         dense_vec = dense_vecs[0]
         sparse_vec = sparse_vecs[0]
 
@@ -279,7 +281,18 @@ class AgenticToolBox:
             return {"query": query, "hits": []}
 
         parents = await self._sqlite.get_parent_chunks_by_ids(parent_ids[:20])
-        ranked = await self._reranker.rerank(query, parents, top_k=top_k)
+        ranked = await self._reranker.rerank(query, parents, top_k=len(parents))
+        if effective_query != query:
+            expanded_ranked = await self._reranker.rerank(
+                effective_query, parents, top_k=len(parents)
+            )
+            best_by_pid = {sp.parent.parent_id: sp for sp in ranked}
+            for sp in expanded_ranked:
+                pid = sp.parent.parent_id
+                if pid not in best_by_pid or sp.score > best_by_pid[pid].score:
+                    best_by_pid[pid] = sp
+            ranked = sorted(best_by_pid.values(), key=lambda x: x.score, reverse=True)
+        ranked = ranked[:top_k]
 
         hits_out: list[dict[str, Any]] = []
         for sp in ranked:

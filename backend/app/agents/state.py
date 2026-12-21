@@ -99,6 +99,7 @@ class WorkflowEvent(BaseModel):
     completion_tokens: int = 0
     ttft_ms: int = 0
     refusal_triggered: bool = False
+    refusal_reason: str = ""
     routed_collection_id: str = ""
     routed_collection_name: str = ""
     intent_route: IntentRoute = "single_collection"
@@ -147,6 +148,9 @@ class RAGGraphState(TypedDict):
     validated_citations: list[CitationItem]
     citation_mode: Literal["inline", "retrieved_reference", "none"]
     refusal_triggered: bool
+    refusal_reason: str
+    can_upload_documents: bool
+    social_intro: str
     cache_hit_tokens: int
     prompt_tokens: int
     completion_tokens: int

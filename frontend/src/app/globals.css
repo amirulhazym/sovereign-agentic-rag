@@ -283,8 +283,18 @@ button.bg-sovereign:hover {
   margin: 32px auto 0;
 }
 .thread .composerWrap {
-  margin: 10px auto;
+  margin: 8px auto 0;
   width: min(94%, 760px);
+  padding-bottom: max(10px, env(safe-area-inset-bottom));
+}
+.thread .composer {
+  padding: 10px 12px;
+  border-radius: 18px;
+}
+.thread .composer textarea {
+  min-height: 40px;
+  max-height: 120px;
+  margin-bottom: 6px;
 }
 .composer {
   border: 1px solid #dedbd6;
@@ -332,11 +342,11 @@ button.bg-sovereign:hover {
   padding: 0 11px;
   white-space: nowrap;
 }
-.tools > button:first-child,
+.tools > .uploadBtn,
 .scope {
   border: 1px solid var(--border-subtle);
 }
-.tools > button:first-child {
+.tools > .uploadBtn {
   width: 37px;
   padding: 0;
   flex: none;
@@ -545,7 +555,7 @@ button.bg-sovereign:hover {
   .tools button[aria-label="Stop generating"] span {
     display: none;
   }
-  .tools > button:first-child {
+  .tools > .uploadBtn {
     order: 0;
   }
   .scope {

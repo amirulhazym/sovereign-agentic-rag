@@ -201,12 +201,15 @@ export interface DoneEventPayload {
   fallback_applied?: boolean;
   citation_mode?: CitationMode;
   attempts?: AttemptTraceRecord[];
+  conversation_action?: string | null;
+  refusal_reason?: string | null;
 }
 
 export interface ErrorEventPayload {
   code: string;
   message: string;
   recoverable: boolean;
+  byokBypassable?: boolean;
 }
 
 export type SSEEvent =
@@ -385,6 +388,28 @@ export interface ProviderPreset {
   default_model: string;
   requires_api_key: boolean;
   supports_tool_calling: boolean;
+}
+
+export interface AccessibleCollectionSummary {
+  id: string;
+  name: string;
+  document_count: number;
+}
+
+export interface RuntimeCapabilities {
+  app_version: string;
+  public_demo_mode: boolean;
+  public_demo_readonly_kb: boolean;
+  can_upload_documents: boolean;
+  can_manage_kb: boolean;
+  studio_requires_auth: boolean;
+  studio_authorized: boolean;
+  server_local_configured: boolean;
+  server_cloud_configured: boolean;
+  default_inference_mode: string;
+  supported_languages: string[];
+  byok_allowed_hosts_enforced: boolean;
+  accessible_collections: AccessibleCollectionSummary[];
 }
 
 export interface ProviderPresetsResponse {

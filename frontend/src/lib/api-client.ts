@@ -14,6 +14,7 @@ import type {
   ProviderTestResponse,
   RateLimitQuotaStatus,
   ReadinessResponse,
+  RuntimeCapabilities,
   SeedReport,
   SessionBYOKConfig,
   StudioEvalReportsResponse,
@@ -456,6 +457,31 @@ export function buildByokHeaders(
     headers["X-LLM-Model"] = config.model.trim();
   }
   return headers;
+}
+
+export async function fetchRuntimeCapabilities(
+  baseUrl?: string,
+  fetchFn?: typeof fetch,
+): Promise<RuntimeCapabilities | null> {
+  try {
+    const data = await requestJson<Partial<RuntimeCapabilities>>(
+      "/api/v1/capabilities",
+      {},
+      baseUrl,
+      fetchFn,
+    );
+    if (
+      !data ||
+      typeof data.can_upload_documents !== "boolean" ||
+      typeof data.public_demo_mode !== "boolean"
+    ) {
+      return null;
+    }
+    return data as RuntimeCapabilities;
+  } catch {
+    // Graceful fallback when running against an older backend lacking /api/v1/capabilities
+    return null;
+  }
 }
 
 export function fetchProviderPresets(
