@@ -13,8 +13,6 @@ import time
 from collections.abc import Callable
 from typing import Any, Protocol
 
-import numpy as np
-
 from eval_harness.judges.base import (
     BaseJudgeEvaluator,
     build_verdict,
@@ -139,7 +137,9 @@ class ONNXMultilingualNLIBackend:
             self._label_map = label_map
         return self._session, self._tokenizer, self._label_map
 
-    def _infer_logits(self, pairs: list[tuple[str, str]]) -> np.ndarray:
+    def _infer_logits(self, pairs: list[tuple[str, str]]) -> Any:
+        import numpy as np
+
         session, tokenizer, _ = self._ensure_loaded()
         encoded = tokenizer.encode_batch(pairs)
         input_ids = np.array([enc.ids for enc in encoded], dtype=np.int64)
@@ -162,6 +162,8 @@ class ONNXMultilingualNLIBackend:
         """Score entailment probability normalized across {entailment, contradiction}."""
         if not pairs:
             return []
+        import numpy as np
+
         logits = self._infer_logits(pairs)
         if logits.ndim == 2 and logits.shape[1] == 1:
             return [round(1.0 / (1.0 + math.exp(-float(val))), 4) for val in logits[:, 0]]
@@ -181,6 +183,8 @@ class ONNXMultilingualNLIBackend:
         """Compute P(not contradiction) from NLI logits or sigmoid for 1-logit cross-encoders."""
         if not pairs:
             return []
+        import numpy as np
+
         logits = self._infer_logits(pairs)
         if logits.ndim == 2 and logits.shape[1] == 1:
             return [round(1.0 / (1.0 + math.exp(-float(val))), 4) for val in logits[:, 0]]
@@ -308,7 +312,10 @@ class LocalNLIVerifier(BaseJudgeEvaluator):
                     context_recall=1.0,
                     context_precision=1.0,
                     refusal_accuracy=1.0,
-                    confidence=1.0,
+                    confidence=0.5,
+                    model_confidence=None,
+                    policy_override_applied=True,
+                    cost_source="zero_local",
                     pass_threshold=pass_threshold,
                     latency_ms=latency_ms,
                     rationale="Verified GracefulRefusal on unanswerable trap query.",
@@ -321,7 +328,10 @@ class LocalNLIVerifier(BaseJudgeEvaluator):
                 context_recall=0.0,
                 context_precision=0.0,
                 refusal_accuracy=0.0,
-                confidence=1.0,
+                confidence=0.5,
+                model_confidence=None,
+                policy_override_applied=True,
+                cost_source="zero_local",
                 pass_threshold=pass_threshold,
                 latency_ms=latency_ms,
                 rationale="Failed unanswerable trap: answered without GracefulRefusal.",
@@ -337,7 +347,10 @@ class LocalNLIVerifier(BaseJudgeEvaluator):
                 context_recall=0.0,
                 context_precision=0.0,
                 refusal_accuracy=0.0,
-                confidence=1.0,
+                confidence=0.5,
+                model_confidence=None,
+                policy_override_applied=True,
+                cost_source="zero_local",
                 pass_threshold=pass_threshold,
                 latency_ms=latency_ms,
                 rationale="False refusal triggered on an answerable sample.",
@@ -377,6 +390,8 @@ class LocalNLIVerifier(BaseJudgeEvaluator):
             input_tokens=0,
             output_tokens=0,
             estimated_cost_usd=0.0,
+            cost_source="zero_local",
+            model_confidence=confidence,
             rationale=(
                 f"LocalNLI claims={len(answer_claims)}, refs={len(reference_claims)}, "
                 f"contexts={len(output.retrieved_contexts)}, conf={confidence:.2f}."
