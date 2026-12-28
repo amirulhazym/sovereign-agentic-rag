@@ -103,9 +103,14 @@ flowchart LR
 
 ---
 
-## 2.1 `v3.3.0` Release Candidate Changes (Not Yet Production-Deployed)
+## 2.1 `v3.3.0` conversation and evidence flow
 
-> **Status:** Engineering Release Candidate on feature branches (`feat/v330-pr1-*`, `pr2`, `pr3`). Historical `v3.2.2` / `v3.2.3` benchmark measurements remain unchanged, and formal `v3.3.0` evaluation is deferred until independent review and owner sign-off.
+The source version and the running container may differ. Check `/health`, `/ready` and `/api/v1/capabilities` after deployment. Historical benchmark measurements remain unchanged. Formal v3.3.0 evaluation awaits owner review.
+
+- Both modes resolve introductions like “hai. introduce sikit pasal kau” locally. A short introduction needs no paid request or document search. A separate policy question can still reach retrieval.
+- The displayed transcript preserves original wording. Inference uses supported clauses and removes scope refusals before history compression. Only the relevant question should reach a later tool call.
+- A mixed answer can include an uncited `partial_refusal` alongside a cited claim or an `insufficient_evidence` segment. A `budget_exhausted` segment means generation stopped. A search with no verified results requires a completed evidence search.
+- Agentic input estimates include tool definitions and continuation data. Estimates can differ from provider counts. When prompt or completion usage is missing, the ledger retains that component’s reservation. Observed overruns stop further attempts.
 
 - **Modular Pre-Retrieval Routing (`backend/app/agents/routing/`):** Splits language/script safety (`language.py`), full-utterance social matching before greeting-wrapper stripping (`social.py`), task-aware out-of-scope screening with exact EN/BM deterministic refusal templates and indirect bypass guards (`scope.py`), and validated `ConversationPolicyDecision` enforcement (`decision_contract.py`). There is no unrestricted `direct_general` route.
 - **Decoupled Sessions, Provenance & Lazy Hydration:** `chat_sessions.collection_id` is nullable (`ON DELETE SET NULL`) so empty-KB threads persist cleanly and deleting a collection preserves unrelated conversation history. `chat_messages` persists `response_provenance` (default `'legacy_unknown'` for pre-v3.3.0 rows) and `source_message_id`. `ChatService` skips `ParentChunk` hydration before intent classification.
