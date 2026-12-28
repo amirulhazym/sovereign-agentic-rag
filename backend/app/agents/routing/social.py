@@ -86,11 +86,13 @@ _SEGMENT_RULES: tuple[tuple[SocialSubtype, re.Pattern[str]], ...] = (
         "gratitude",
         re.compile(
             r"^(?:"
-            r"(?:oh\s+|okay\s+|ok\s+)?thanks?(?:\s+(?:for\s+(?:your\s+|the\s+)?(?:help|info|answer|reply|time)|"
-            r"a\s+lot|so\s+much|very\s+much|again|bot|assistant|rara|ya))?|"
-            r"(?:oh\s+|okay\s+|ok\s+)?thank\s+you(?:\s+(?:for\s+(?:your\s+|the\s+)?(?:help|info|answer|reply|time)|"
-            r"so\s+much|very\s+much|again|bot|assistant|rara|ya))?|"
-            r"(?:oh\s+|okay\s+|ok\s+)?terima\s+kasih(?:\s+(?:banyak(?:\s+banyak)?|atas\s+bantuan|ya|awak|anda|rara))?|"
+            r"(?:oh\s+|okay\s+|ok\s+)?thanks?(?:\s+(?:for\s+(?:your\s+|the\s+)?(?:help|info|answer|reply|time|assistance)|"
+            r"for\s+(?:helping|assisting|explaining|checking)(?:\s+(?:me|us|out))?(?:\s+(?:today|earlier|just\s+now|so\s+far))?|"
+            r"a\s+lot|so\s+much|very\s+much|again|bot|assistant|rara|ya))?(?:\s+(?:today|again|so\s+much|rara))?|"
+            r"(?:oh\s+|okay\s+|ok\s+)?thank\s+you(?:\s+(?:for\s+(?:your\s+|the\s+)?(?:help|info|answer|reply|time|assistance)|"
+            r"for\s+(?:helping|assisting|explaining|checking)(?:\s+(?:me|us|out))?(?:\s+(?:today|earlier|just\s+now|so\s+far))?|"
+            r"so\s+much|very\s+much|again|bot|assistant|rara|ya))?(?:\s+(?:today|again|so\s+much|rara))?|"
+            r"(?:oh\s+|okay\s+|ok\s+)?terima\s+kasih(?:\s+(?:banyak(?:\s+banyak)?|atas\s+bantuan|sebab\s+bantu(?:\s+saya)?|ya|awak|anda|rara|hari\s+ini))?|"
             r"tq(?:vm)?|ty(?:sm)?|appreciate\s+it|much\s+appreciated"
             r")$",
             flags=re.IGNORECASE,

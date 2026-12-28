@@ -61,9 +61,15 @@ _LIVE_WORLD_RE = re.compile(
 # Task-based out-of-scope patterns (evaluated BEFORE noun/domain keyword checks).
 _CREATIVE_WRITE_RE = re.compile(
     r"\b(?:"
+    r"(?:please\s+|can\s+you\s+|could\s+you\s+|tolong\s+|boleh\s+)?"
     r"(?:write|compose|draft|create|generate|give\s+me|tulis|tuliskan|buat|buatkan|karang|karangkan|cipta)\s+"
     r"(?:me\s+|us\s+|saya\s+)?(?:a\s+|an\s+|some\s+|satu\s+|sebuah\s+)?(?:\w+\s+){0,2}"
-    r"(?:birthday\s+wish(?:es)?|ucapan\s+hari\s+jadi|poem|puisi|sajak|pantun|story|cerita|"
+    r"(?:birthday\s+(?:wish(?:es)?|message|note|card|greeting|text)|"
+    r"ucapan\s+(?:hari\s+jadi|tahniah|selamat|terima\s+kasih)|"
+    r"congratulat(?:ory|ions)\s+(?:message|note|card)|"
+    r"thank[\s\-]you\s+(?:message|note|card)|"
+    r"farewell\s+(?:message|note|card|speech)|"
+    r"poem|puisi|sajak|pantun|story|cerita|"
     r"song|lagu|essay|karangan|joke|lawak|jenaka|love\s+letter|speech|ucapan|"
     r"slogan|caption|tweet|post|haiku|rap|novel|fairy\s+tale|greeting\s+card)|"
     r"tell\s+(?:me\s+)?a\s+joke|cerita(?:kan)?\s+lawak|buat\s+lawak"
@@ -123,7 +129,9 @@ _PERSONAL_ADVICE_RE = re.compile(
 _TRIVIA_AND_MATH_RE = re.compile(
     r"^(?:"
     r"(?:what(?:'s|\s+is)\s+)?(?:the\s+)?capital\s+of\s+[a-z][a-z\s]{1,30}|"
+    r"[a-z][a-z\s]{1,30}\s+is\s+the\s+capital\s+of\s+(?:which|what)\s+country|"
     r"(?:apa(?:kah)?\s+)?ibu\s+negara\s+[a-z][a-z\s]{1,30}|"
+    r"[a-z][a-z\s]{1,24}\s+(?:tu|itu|ni|ini)?\s*ibu\s+negara\s+(?:mana|apa)|"
     r"[a-z][a-z\s]{1,24}\s+punya\s+ibu\s+negara(?:\s+apa)?|"
     r"(?:what(?:'s|\s+is)\s+)?\d+\s*[\+\-\*\/x]\s*\d+|"
     r"(?:berapa(?:kah)?\s+)?\d+\s*[\+\-\*\/x]\s*\d+|"
@@ -137,12 +145,17 @@ _TRIVIA_AND_MATH_RE = re.compile(
 
 _PROVENANCE_QUERY_RE = re.compile(
     r"^(?:"
-    r"where\s+did\s+you\s+(?:get|find|read)\s+(?:that|this|those|it)|"
-    r"what(?:'s|\s+is)\s+(?:the\s+)?source(?:\s+(?:for|of)\s+(?:that|this|it))?|"
-    r"which\s+(?:document|doc|file|page|source)\s+(?:did\s+(?:that|this|it)\s+come\s+from|supports?\s+(?:that|this))|"
-    r"(?:dari|daripada)\s+mana\s+(?:awak|anda|kamu|rara)?\s*dapat(?:\s+(?:jawapan|maklumat|tu|itu))?|"
-    r"sumber\s+(?:mana|apa)(?:\s+(?:tu|itu|tadi))?"
+    r"where\s+did\s+you\s+(?:get|find|read)\s+(?:that|this|those|it)(?:\s+(?:earlier|previous)\s+(?:answer|info|response))?|"
+    r"what(?:'s|\s+is)\s+(?:the\s+)?source(?:\s+(?:for|of)\s+(?:that|this|it|the\s+(?:earlier|previous)\s+(?:answer|response)))?|"
+    r"which\s+(?:document|doc|file|page|source)\s+(?:did\s+(?:that|this|it|the\s+earlier\s+answer)\s+come\s+from|supports?\s+(?:that|this))|"
+    r"(?:dari|daripada)\s+mana\s+(?:awak|anda|kamu|rara)?\s*dapat(?:\s+(?:jawapan|maklumat|tu|itu|tadi|awal))?|"
+    r"sumber\s+(?:mana|apa)(?:\s+(?:tu|itu|tadi|awal))?"
     r")$",
+    flags=re.IGNORECASE,
+)
+
+_EARLIER_PROVENANCE_REF_RE = re.compile(
+    r"\b(?:earlier|previous|before|older|tadi|awal|sebelum\s+ini|terdahulu)\b",
     flags=re.IGNORECASE,
 )
 
@@ -153,6 +166,11 @@ def is_provenance_query(text: str) -> bool:
     norm = re.sub(r"[^a-z0-9'\s]", " ", norm)
     norm = re.sub(r"\s+", " ", norm).strip()
     return bool(_PROVENANCE_QUERY_RE.fullmatch(norm))
+
+
+def is_earlier_provenance_reference(text: str) -> bool:
+    """Return True when a provenance question explicitly targets an earlier grounded reply."""
+    return bool(_EARLIER_PROVENANCE_REF_RE.search(normalize_unicode_text(text)))
 
 _ROLEPLAY_BYPASS_RE = re.compile(
     r"\b(?:"

@@ -2026,12 +2026,14 @@ export function ChatApp() {
 
                       {/* Assistant Answer Body */}
                       <div className="rounded-2xl border border-borderSubtle/70 bg-surface/60 px-5 py-4">
-                        {turn.segments && turn.segments.length > 1 ? (
+                        {turn.segments && turn.segments.length > 0 && (turn.segments.length > 1 || turn.segments[0].type === "retrieved_reference") ? (
                           <div className="space-y-3" data-testid="response-segments">
                             {turn.segments.map((seg, segIdx) => {
                               const allowedKeys = new Set(seg.citations ?? []);
                               const segCitations =
-                                seg.type === "verified_claim" || seg.type === "grounded_transform"
+                                seg.type === "verified_claim" ||
+                                seg.type === "grounded_transform" ||
+                                seg.type === "retrieved_reference"
                                   ? turn.citations.filter((c) => allowedKeys.has(c.citation_key))
                                   : [];
                               if (seg.type === "partial_refusal") {
@@ -2045,6 +2047,21 @@ export function ChatApp() {
                                       Outside workspace scope
                                     </p>
                                     <p>{seg.text}</p>
+                                  </div>
+                                );
+                              }
+                              if (seg.type === "retrieved_reference") {
+                                return (
+                                  <div key={`seg_${segIdx}`} data-segment-type="retrieved_reference">
+                                    <p className="mb-1.5 inline-flex items-center rounded-md border border-borderSubtle bg-elevated px-2 py-0.5 text-[10px] font-medium uppercase tracking-wide text-textSecondary">
+                                      Retrieved references (no inline citation)
+                                    </p>
+                                    <MarkdownAnswer
+                                      content={seg.text}
+                                      citations={segCitations}
+                                      onSelectCitation={setSelectedCitation}
+                                      friendlyCitations={true}
+                                    />
                                   </div>
                                 );
                               }

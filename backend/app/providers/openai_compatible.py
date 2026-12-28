@@ -300,6 +300,9 @@ class OpenAICompatibleLLMAdapter:
             payload["max_tokens"] = int(max_output_tokens)
         if tools:
             payload["tools"] = tools
+        effective_mode_applied: str | None = None
+        effective_effort_applied: str | None = None
+        downgrade_reason_applied: str | None = None
         if is_ds:
             prior_missing_rc = any(
                 m.role == "assistant" and m.reasoning_content is None for m in messages
@@ -323,6 +326,18 @@ class OpenAICompatibleLLMAdapter:
                 prior_plain_assistant_missing_reasoning=prior_missing_rc,
             )
             payload.update(ds_params)
+            applied_type = (ds_params.get("thinking") or {}).get("type", "disabled")
+            effective_mode_applied = applied_type
+            effective_effort_applied = (
+                str(ds_params.get("reasoning_effort")) if applied_type == "enabled" else "none"
+            )
+            if (
+                effective_mode == "enabled"
+                and applied_type == "disabled"
+                and bool(tools)
+                and prior_missing_rc
+            ):
+                downgrade_reason_applied = "prior_assistant_missing_reasoning_content"
 
         accumulator = ToolCallStreamAccumulator()
         reasoning_parts: list[str] = []
@@ -446,4 +461,8 @@ class OpenAICompatibleLLMAdapter:
             model=self._model,
             finish_reason=finish_reason,
             truncated=(finish_reason == "length"),
+            effective_reasoning_mode=effective_mode_applied,
+            effective_reasoning_effort=effective_effort_applied,
+            reasoning_downgrade_reason=downgrade_reason_applied,
+            usage_reported=(prompt_tokens > 0 or completion_tokens > 0),
         )

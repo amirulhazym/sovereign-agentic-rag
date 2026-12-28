@@ -61,6 +61,7 @@ class ResponseSegment(BaseModel):
     type: Literal[
         "social_text",
         "verified_claim",
+        "retrieved_reference",
         "product_metadata",
         "grounded_transform",
         "partial_refusal",

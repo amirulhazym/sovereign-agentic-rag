@@ -32,7 +32,10 @@ from app.agents.routing.decision_contract import (
     ConversationPolicyDecision,
     build_policy_decision,
 )
-from app.agents.routing.scope import build_out_of_scope_refusal
+from app.agents.routing.scope import (
+    build_out_of_scope_refusal,
+    is_earlier_provenance_reference,
+)
 from app.core.exceptions import (
     AppError,
     CollectionNotFoundError,
@@ -61,7 +64,12 @@ from app.schemas.chat import (
     TokenEventPayload,
 )
 from app.schemas.telemetry import StageTelemetry
-from app.schemas.workspace import ChatMessageRead, CollectionRead, ParentChunkRecord
+from app.schemas.workspace import (
+    ChatMessageRead,
+    CollectionRead,
+    DocumentStatus,
+    ParentChunkRecord,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -74,6 +82,9 @@ class PriorTurnContext:
     prior_grounded_parents: list[ScoredParent] = field(default_factory=list)
     prior_grounded_message_id: str | None = None
     prior_grounded_citations: list[dict[str, Any]] = field(default_factory=list)
+    prior_last_assistant_provenance: str = ""
+    prior_last_assistant_citations: list[dict[str, Any]] = field(default_factory=list)
+    prior_last_assistant_source_message_id: str | None = None
     prior_substantive_question: str = ""
     prior_turn_failed_or_refused: bool = False
     prior_turn_was_out_of_scope: bool = False
@@ -261,17 +272,40 @@ class ChatService:
             prior_substantive = text
             break
 
+        last_asst: ChatMessageRead | None = None
+        for rec in reversed(prior_records):
+            if rec.role == "assistant":
+                last_asst = rec
+                break
+
         grounded_rec: ChatMessageRead | None = None
         for rec in reversed(prior_records):
             if rec.role == "assistant" and not _is_refusal_record(rec) and rec.citations:
                 grounded_rec = rec
                 break
 
+        # R2-03: Capture immediately preceding assistant provenance & source_message_id
+        # so provenance questions do not blindly surface stale citations after social/refusal turns.
+        last_asst_prov = last_asst.response_provenance if last_asst else ""
+        last_asst_cites: list[dict[str, Any]] = list(last_asst.citations) if last_asst else []
+        last_asst_src_id: str | None = (
+            getattr(last_asst, "source_message_id", None) if last_asst else None
+        )
+        if last_asst and not last_asst_cites and last_asst_src_id:
+            src_rec = next(
+                (r for r in prior_records if r.message_id == last_asst_src_id), None
+            )
+            if src_rec and src_rec.citations:
+                last_asst_cites = list(src_rec.citations)
+
         if grounded_rec is None or not hydrate_parents:
             return PriorTurnContext(
                 prior_grounded_answer=grounded_rec.content.strip() if grounded_rec else "",
                 prior_grounded_message_id=grounded_rec.message_id if grounded_rec else None,
                 prior_grounded_citations=list(grounded_rec.citations) if grounded_rec else [],
+                prior_last_assistant_provenance=last_asst_prov,
+                prior_last_assistant_citations=last_asst_cites,
+                prior_last_assistant_source_message_id=last_asst_src_id,
                 prior_substantive_question=prior_substantive,
                 prior_turn_failed_or_refused=prior_failed_or_refused,
                 prior_turn_was_out_of_scope=prior_was_oos,
@@ -735,20 +769,107 @@ class ChatService:
                 else []
             )
             if resolved_decision.action == "provenance":
-                cited = (prior_ctx.prior_grounded_citations if prior_ctx else [])
-                if cited:
-                    items = []
-                    for c in cited[:5]:
-                        if isinstance(c, dict):
-                            fn = str(c.get("filename") or c.get("doc_id") or "document")
-                            pg = int(c.get("page") or 1)
-                            items.append(f"- **{fn}** (Page {pg})")
-                    header = (
-                        "Jawapan terdahulu saya diambil daripada sumber berikut:"
+                _grounded_provs = {
+                    "workspace_grounded",
+                    "mixed",
+                    "grounded_transform",
+                    "retrieved_reference",
+                }
+                last_prov = prior_ctx.prior_last_assistant_provenance if prior_ctx else ""
+                asks_earlier = is_earlier_provenance_reference(resolved_decision.original_text)
+                if (
+                    prior_ctx
+                    and (last_prov in _grounded_provs or last_prov == "legacy_unknown")
+                    and prior_ctx.prior_last_assistant_citations
+                ):
+                    cited = prior_ctx.prior_last_assistant_citations
+                    target_is_last = True
+                elif prior_ctx and asks_earlier and prior_ctx.prior_grounded_citations:
+                    cited = prior_ctx.prior_grounded_citations
+                    target_is_last = False
+                else:
+                    cited = []
+                    target_is_last = False
+
+                # R2-03: Re-verify source document existence & authorization at response time.
+                if effective_scope in {"auto", "all"}:
+                    auth_cols = await self._sqlite.list_collections()
+                    auth_docs = [
+                        d
+                        for col in auth_cols
+                        for d in await self._sqlite.list_collection_documents(col.id)
+                    ]
+                elif collection is not None:
+                    auth_docs = await self._sqlite.list_collection_documents(collection.id)
+                else:
+                    auth_docs = []
+                auth_doc_ids = {d.doc_id for d in auth_docs if d.status == DocumentStatus.READY}
+                auth_filenames = {d.filename for d in auth_docs if d.status == DocumentStatus.READY}
+                valid_items: list[str] = []
+                unavailable_count = 0
+                for c in cited[:5]:
+                    if not isinstance(c, dict):
+                        continue
+                    did = str(c.get("doc_id") or "").strip()
+                    fn = str(c.get("filename") or did or "document")
+                    pg = int(c.get("page") or 1)
+                    if (did and did not in auth_doc_ids) or (
+                        not did and fn not in auth_filenames
+                    ):
+                        unavailable_count += 1
+                        continue
+                    valid_items.append(f"- **{fn}** (Page {pg})")
+
+                if valid_items:
+                    if target_is_last:
+                        header = (
+                            "Jawapan terdahulu saya diambil daripada sumber berikut:"
+                            if resolved_decision.language == "ms"
+                            else "That previous answer came from these workspace sources:"
+                        )
+                    else:
+                        header = (
+                            "Jawapan dokumen lebih awal dalam perbualan ini diambil daripada:"
+                            if resolved_decision.language == "ms"
+                            else "The earlier grounded answer in this thread came from:"
+                        )
+                    reply_text = f"{header}\n" + "\n".join(valid_items)
+                    if unavailable_count > 0:
+                        note = (
+                            " (Sebahagian sumber tidak lagi tersedia atau tidak dibenarkan.)"
+                            if resolved_decision.language == "ms"
+                            else (
+                                " (Some previously cited sources are no longer available "
+                                "or authorized.)"
+                            )
+                        )
+                        reply_text += f"\n\n*{note.strip()}*"
+                elif unavailable_count > 0:
+                    reply_text = (
+                        "Sumber yang dirujuk sebelum ini tidak lagi tersedia atau tidak "
+                        "dibenarkan dalam skop semasa."
                         if resolved_decision.language == "ms"
-                        else "That previous answer came from these verified workspace sources:"
+                        else (
+                            "The previously cited source is no longer available or authorized "
+                            "in your current scope."
+                        )
                     )
-                    reply_text = f"{header}\n" + "\n".join(items)
+                elif (
+                    prior_ctx
+                    and prior_ctx.prior_grounded_citations
+                    and last_prov not in _grounded_provs
+                ):
+                    if resolved_decision.language == "ms":
+                        reply_text = (
+                            "Balasan terakhir saya bukan jawapan daripada dokumen ruang kerja. "
+                            "Adakah anda merujuk kepada jawapan dokumen yang lebih awal dalam "
+                            "perbualan ini?"
+                        )
+                    else:
+                        reply_text = (
+                            "My last reply was not sourced from workspace documents. "
+                            "Did you mean the earlier grounded document answer in this thread?"
+                        )
                 else:
                     reply_text = (
                         "Tiada sumber dokumen yang direkodkan untuk jawapan terdahulu tersebut."
@@ -977,8 +1098,13 @@ class ChatService:
             fast_reasoning_max_effort=self._fast_reasoning_max_effort,
             agentic_reasoning_max_effort=self._agentic_reasoning_max_effort,
         )
+        # R2-04: Single authoritative backend execution decision (never raw request.rag_mode!).
+        use_agentic = (
+            resolved_policy.inference_requirement == "agentic_tools"
+            and bool(resolved_policy.allowed_tools)
+        )
         try:
-            if request.rag_mode == "agentic":
+            if use_agentic:
                 runner = AgenticToolRunner(
                     sqlite_repo=self._sqlite,
                     vector_repo=self._vectors,
@@ -1012,6 +1138,7 @@ class ChatService:
                     reasoning_mode=pol_rmode,
                     reasoning_effort=resolved_policy.reasoning_policy.effort,
                     max_output_tokens=resolved_policy.response_budget,
+                    allowed_tools=resolved_policy.allowed_tools,
                 )
             else:
                 pol_rmode_fast: Literal["auto", "disabled", "enabled"] = (
@@ -1135,17 +1262,32 @@ class ChatService:
                         [final_collection_name] if final_collection_name else []
                     )
 
-                    has_verified_evidence = bool(event.citations) and not event.refusal_triggered
+                    # R2-05: Distinguish inline verified citations vs un-cited retrieved references!
+                    has_inline_citations = (
+                        bool(event.citations)
+                        and event.citation_mode == "inline"
+                        and not event.refusal_triggered
+                    )
+                    has_retrieved_refs = (
+                        bool(event.citations)
+                        and event.citation_mode == "retrieved_reference"
+                        and not event.refusal_triggered
+                    )
+                    has_any_evidence = has_inline_citations or has_retrieved_refs
                     computed_provenance = (
                         "insufficient_evidence"
-                        if (event.refusal_triggered or not has_verified_evidence)
+                        if (event.refusal_triggered or not has_any_evidence)
                         else (
                             "grounded_transform"
                             if resolved_decision.action == "explain_previous"
                             else (
-                                "mixed"
-                                if resolved_decision.action == "mixed"
-                                else "workspace_grounded"
+                                "retrieved_reference"
+                                if has_retrieved_refs
+                                else (
+                                    "mixed"
+                                    if resolved_decision.action == "mixed"
+                                    else "workspace_grounded"
+                                )
                             )
                         )
                     )
@@ -1168,7 +1310,7 @@ class ChatService:
                         body_text = final_answer_text.removeprefix(social_intro).strip()
                     else:
                         body_text = final_answer_text
-                    if resolved_decision.action == "explain_previous" and has_verified_evidence:
+                    if resolved_decision.action == "explain_previous" and has_any_evidence:
                         segments.append(
                             ResponseSegment(
                                 type="grounded_transform",
@@ -1176,15 +1318,29 @@ class ChatService:
                                 citations=cite_keys,
                             )
                         )
-                    else:
-                        # F07: never mark non-refusal text as verified_claim without citations!
+                    elif has_inline_citations:
                         segments.append(
                             ResponseSegment(
-                                type="verified_claim"
-                                if has_verified_evidence
-                                else "partial_refusal",
+                                type="verified_claim",
                                 text=body_text,
-                                citations=cite_keys if has_verified_evidence else [],
+                                citations=cite_keys,
+                            )
+                        )
+                    elif has_retrieved_refs:
+                        segments.append(
+                            ResponseSegment(
+                                type="retrieved_reference",
+                                text=body_text,
+                                citations=cite_keys,
+                            )
+                        )
+                    else:
+                        # F07/R2-05: never mark non-refusal text as verified_claim without evidence!
+                        segments.append(
+                            ResponseSegment(
+                                type="partial_refusal",
+                                text=body_text,
+                                citations=[],
                             )
                         )
                     if resolved_decision.partial_oos_refusal:
@@ -1246,20 +1402,23 @@ class ChatService:
                         and mode == "CLOUD_API"
                         and (byok_override is None or not byok_override.api_key)
                     ):
-                        # Account conservatively for Fast RAG control nodes (QueryRewriter /
-                        # RelevanceGrader) whose structured calls omit provider usage metrics,
-                        # without mutating event.prompt_tokens shown in UI traces.
+                        # R2-04 & R2-06: Account conservatively for Fast RAG control nodes
+                        # (QueryRewriter / RelevanceGrader) using explicit fallback estimates
+                        # when structured calls omit usage metrics.
                         billed_prompt = event.prompt_tokens
                         billed_completion = event.completion_tokens
-                        if request.rag_mode != "agentic" and billed_prompt + billed_completion > 0:
+                        applied_heuristic = False
+                        if not use_agentic and billed_prompt + billed_completion > 0:
                             control_nodes_run = sum(
                                 1
                                 for step in agent_trace
                                 if isinstance(step, dict)
                                 and step.get("node") in {"QueryRewriter", "RelevanceGrader"}
                             )
-                            billed_prompt += control_nodes_run * 600
-                            billed_completion += control_nodes_run * 120
+                            if control_nodes_run > 0:
+                                billed_prompt += control_nodes_run * 600
+                                billed_completion += control_nodes_run * 120
+                                applied_heuristic = True
                         turn_cost = estimate_llm_cost_usd(
                             model=self._cloud_model_name,
                             prompt_tokens=billed_prompt,
@@ -1267,7 +1426,9 @@ class ChatService:
                             cache_hit_tokens=event.cache_hit_tokens,
                         )
                         if billed_prompt + billed_completion > 0:
-                            cost_source = "estimated"
+                            cost_source = "estimated" if applied_heuristic else "provider_reported"
+                        else:
+                            cost_source = "unknown"
                         if spend_reservation_id:
                             await self._rate_limiter.asettle_spend(
                                 spend_reservation_id, turn_cost
@@ -1280,7 +1441,9 @@ class ChatService:
 
                     rag_telemetry = StageTelemetry(
                         intent=resolved_decision.action,
-                        effective_route=f"{request.rag_mode}:{event.intent_route}",
+                        effective_route=(
+                            f"{'agentic' if use_agentic else 'fast'}:{event.intent_route}"
+                        ),
                         reason_code=resolved_decision.reason_code,
                         task_type=resolved_decision.action,
                         evidence_source=(
@@ -1291,21 +1454,9 @@ class ChatService:
                         context_policy=(
                             "prior_grounded_parents"
                             if resolved_decision.action == "explain_previous"
-                            else "recent_history"
+                            else "untrusted_history_data"
                         ),
-                        response_provenance=(
-                            "insufficient_evidence"
-                            if event.refusal_triggered
-                            else (
-                                "grounded_transform"
-                                if resolved_decision.action == "explain_previous"
-                                else (
-                                    "mixed"
-                                    if resolved_decision.action == "mixed"
-                                    else "workspace_grounded"
-                                )
-                            )
-                        ),
+                        response_provenance=computed_provenance,
                         workspace_probe_ms=workspace_probe_ms,
                         router_ms=resolved_router_ms,
                         embedding_ms=None,
@@ -1347,7 +1498,7 @@ class ChatService:
                             message_id=message_id,
                             session_id=session_id,
                             mode=mode,
-                            rag_mode=request.rag_mode,
+                            rag_mode="agentic" if use_agentic else "fast",
                             retries_used=event.retries_used,
                             cache_hit_tokens=event.cache_hit_tokens,
                             total_latency_ms=event.latency_ms,

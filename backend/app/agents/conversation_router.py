@@ -178,7 +178,7 @@ _PRODUCT_HELP_GENERAL_RE = re.compile(
     r"boleh\s+tolong\s+apa|"
     r"help|bantuan|tolong"
     r")"
-    r"(?:\s+(?:please|here|today|right\s+now|tolong|sila|ya|di\s+sini|hari\s+ini))?"
+    r"(?:\s+(?:please|here|today|right\s+now|actually|tolong|sila|ya|di\s+sini|hari\s+ini|sebenarnya|ni|ini|tu|itu))?"
     r")$",
     flags=re.IGNORECASE,
 )
@@ -470,8 +470,12 @@ def decide_conversation_action(
             has_prior_grounded=bool(has_prior_grounded_answer),
         )
 
-    # Strip leading greeting wrapper strictly for non-social mixed/factual messages
+    # Strip leading greeting wrapper or standalone assistant vocative ("Rara, ...")
+    # strictly for non-social mixed/factual messages
     remainder, greeting_stripped = strip_leading_greeting_only(original)
+    remainder = re.sub(
+        r"^(?:rara|assistant|bot)\s*[,:]\s*", "", remainder, flags=re.IGNORECASE
+    ).strip()
     # Use original if stripping would leave an empty string (safety net)
     if not remainder:
         return ConversationDecision(
@@ -1031,7 +1035,10 @@ def build_deterministic_reply(
             has_prior_grounded=decision.has_prior_grounded,
         )
 
-    if decision.action == "clarify" and decision.reason_code == "uncertain_scope_needs_probe":
+    if decision.action == "clarify" and decision.reason_code in {
+        "uncertain_scope_needs_probe",
+        "uncertain_scope_clarification",
+    }:
         if lang == "ms":
             return (
                 "Boleh jelaskan sedikit? Adakah anda ingin bertanya tentang topik dalam "
@@ -1040,6 +1047,17 @@ def build_deterministic_reply(
         return (
             "Could you clarify a bit? Are you asking about a topic or policy inside your "
             "workspace documents?"
+        )
+
+    if decision.action == "clarify" and decision.reason_code == "provenance_no_prior_source":
+        if lang == "ms":
+            return (
+                "Tiada jawapan dokumen terdahulu yang dirujuk untuk soalan ini. "
+                "Nyatakan topik atau dokumen yang ingin anda semak."
+            )
+        return (
+            "There is no cited workspace document answer from the previous turn to trace. "
+            "Please share the policy or topic you want me to check."
         )
 
     if decision.action == "workspace_metadata":
