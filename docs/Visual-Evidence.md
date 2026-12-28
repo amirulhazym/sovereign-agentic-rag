@@ -2,14 +2,23 @@
 
 [Product tour](../README.md#product-tour) · [Design checks](Design-System.md) · [Benchmark interpretation](Benchmark-Notes.md)
 
-## Existing gallery
+## Existing gallery (historical release labels preserved)
 
-| Surface | What a reviewer can see |
-| --- | --- |
-| [Desktop chat](screenshots/chat-workspace-v32.png) and [source drawer](screenshots/chat-evidence-drawer-v32.png) | Inspect a question alongside its evidence |
-| [Studio playground](screenshots/studio-playground-v32.png), [knowledge base](screenshots/studio-kb-v32.png) and [health](screenshots/studio-runtime-health-v32.png) | Trace a query, inspect chunks and review runtime configuration |
-| [Mobile home](screenshots/chat-mobile-v32.png), [read-only Rara help (v3.2.3)](screenshots/chat-mobile-v322-readonly-help.png) and [comparison](screenshots/chat-mobile-v322-dr-matrix.png) | Compare mobile navigation, v3.2.3 zero-quota Rara capability reply (`"What can you help me with?"`, 390 x 844, captured 2026-12-22), and wide-table scrolling |
-| [Agentic Tools live trace (v3.2.3)](screenshots/chat-agentic-tools-v323.png) and [grounded citations](screenshots/chat-agentic-tools-v323-citations.png) | Genuine live production v3.2.3 (`1440 x 900`, captured 2026-12-22) multi-step DeepSeek execution (`list_kb_documents`, `hybrid_search`, `read_document_section`, `0.93` top reranker, `18.19s`) with verified `DR Runbook` page citations |
+> **Attribution rule:** Screenshots below retain their original captured release (`v3.2`, `v3.2.2`, `v3.2.3`). They are **not** relabelled as `v3.3.0`.
+
+| Surface | Original Release | What a reviewer can see |
+| --- | :---: | --- |
+| [Desktop chat](screenshots/chat-workspace-v32.png) and [source drawer](screenshots/chat-evidence-drawer-v32.png) | `v3.2` | Inspect a question alongside its evidence |
+| [Studio playground](screenshots/studio-playground-v32.png), [knowledge base](screenshots/studio-kb-v32.png) and [health](screenshots/studio-runtime-health-v32.png) | `v3.2` | Trace a query, inspect chunks and review runtime configuration |
+| [Mobile home](screenshots/chat-mobile-v32.png), [read-only Rara help](screenshots/chat-mobile-v322-readonly-help.png) and [comparison](screenshots/chat-mobile-v322-dr-matrix.png) | `v3.2` / `v3.2.3` | Compare mobile navigation, `v3.2.3` zero-quota Rara capability reply (`"What can you help me with?"`, 390 x 844, captured 2026-12-22), and wide-table scrolling |
+| [Agentic Tools live trace](screenshots/chat-agentic-tools-v323.png) and [grounded citations](screenshots/chat-agentic-tools-v323-citations.png) | `v3.2.3` | Live production `v3.2.3` (`1440 x 900`, captured 2026-12-22) multi-step DeepSeek execution (`list_kb_documents`, `hybrid_search`, `read_document_section`, `0.93` top reranker, `18.19s`) with verified `DR Runbook` page citations |
+
+## Targeted `v3.3.0` live production checks (`2026-12-28`, text-verified; not formal eval)
+
+- **Code-switched introduction (`"hai. introduce sikit pasal kau"`):** Short BM introduction returned in both `Fast RAG` and `Agentic Tools` with hosted quota unchanged (`10/10` hourly, `25/25` daily).
+- **Agentic DR Runbook query (`"What are Tier-1 RPO and RTO according to the DR Runbook?"`):** Two `agentic_tools` runs returned `RPO <= 5 minutes` and `RTO <= 15 minutes` (source drawer verified against DR Runbook). Trace durations measured `38.02s` (`hybrid_search` `34,551 ms`) and `29.85s` (`hybrid_search` `26,269 ms`), motivating retrieval profiling as separate follow-up work.
+- **Mixed-scope query (`"What's the capital of Japan and what is our public holiday overtime rate?"`):** Answered `2.0x` hourly rate with HR Policy page 2 citations and separately refused the trivia request without answering it.
+- Fresh `v3.3.0` public screenshots are captured separately without consuming paid provider quota.
 
 ## Additional captures for a release
 
