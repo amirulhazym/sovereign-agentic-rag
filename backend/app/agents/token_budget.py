@@ -1,6 +1,6 @@
 """Cumulative per-request token allowance preflight and reservation ledger (R4 F04).
 
-Computes a conservative serialized input upper bound (messages + tool schemas + framing +
+Computes a serialized input estimate (messages + tool schemas + framing +
 safety margin) BEFORE every provider call, never coerces negative allowance to 1, enforces
 `min_viable_output`, retains conservative reservations when usage is missing/interrupted,
 and prevents double-counting cached input or reasoning tokens included in completion usage.
@@ -22,7 +22,7 @@ def estimate_serialized_input_bound(
     messages: list[ChatMessage],
     tools: list[dict[str, Any]] | None = None,
 ) -> tuple[int, int]:
-    """Return `(input_bound_tokens, safety_margin_tokens)` for the exact outbound payload.
+    """Return `(input_bound_tokens, safety_margin_tokens)` as an estimate, not a hard limit.
 
     Clearly labelled conservative estimate (not a vendor-exact tokenizer): divides UTF-8
     serialized JSON byte count by 3.0, adds per-message framing overhead, plus max(64, 15%).
@@ -213,19 +213,18 @@ class TokenBudgetLedger:
         entry.usage_reported = bool(usage_reported)
         entry.cached_input_tokens = max(0, int(cached_input_tokens))
 
-        if usage_reported and (prompt_tokens > 0 or completion_tokens > 0):
-            actual_total = max(0, int(prompt_tokens)) + max(0, int(completion_tokens))
-            entry.actual_prompt_tokens = max(0, int(prompt_tokens))
-            entry.actual_completion_tokens = max(0, int(completion_tokens))
-            entry.settled_tokens = actual_total
-            if actual_total > entry.reserved_tokens:
-                entry.overrun = True
-                self.overrun_observed = True
-        else:
-            # Missing usage / interrupted stream / timeout: retain conservative reservation!
-            entry.actual_prompt_tokens = None
-            entry.actual_completion_tokens = None
-            entry.settled_tokens = entry.reserved_tokens
+        # Adapters use zero for absent fields. Reconcile each dimension separately,
+        # including usage-only final chunks. Cached tokens are already part of input.
+        if usage_reported and prompt_tokens > 0:
+            entry.actual_prompt_tokens = int(prompt_tokens)
+        if usage_reported and completion_tokens > 0:
+            entry.actual_completion_tokens = int(completion_tokens)
+        entry.settled_tokens = max(
+            entry.actual_prompt_tokens or entry.input_bound, entry.cached_input_tokens
+        ) + (entry.actual_completion_tokens or entry.output_cap)
+        if entry.settled_tokens > entry.reserved_tokens:
+            entry.overrun = True
+            self.overrun_observed = True
 
         self.settled_usage += entry.settled_tokens
         if self.settled_usage > self.request_budget:
