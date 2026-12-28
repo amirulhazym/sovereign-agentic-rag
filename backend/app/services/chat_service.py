@@ -2,6 +2,7 @@
 
 import logging
 import re
+import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any, Literal
@@ -53,6 +54,7 @@ from app.schemas.chat import (
     NodeStatusEventPayload,
     TokenEventPayload,
 )
+from app.schemas.telemetry import StageTelemetry
 from app.schemas.workspace import ChatMessageRead, CollectionRead, ParentChunkRecord
 
 logger = logging.getLogger(__name__)
@@ -66,6 +68,7 @@ class PriorTurnContext:
     prior_grounded_parents: list[ScoredParent] = field(default_factory=list)
     prior_substantive_question: str = ""
     prior_turn_failed_or_refused: bool = False
+    prior_turn_was_out_of_scope: bool = False
 
 
 @dataclass(slots=True)
@@ -79,6 +82,7 @@ class PreparedChatTurn:
     prior_ctx: PriorTurnContext
     decision: ConversationDecision
     persist_session: bool = True
+    router_ms: int | None = None
 
 
 def format_sse(event_name: str, payload: BaseModel) -> str:
@@ -214,6 +218,15 @@ class ChatService:
         prior_failed_or_refused = (
             last_record.role == "user" or _is_refusal_record(last_record)
         )
+        prior_was_oos = (
+            last_record.role == "assistant"
+            and (
+                "outside my scope" in last_record.content.lower()
+                or "di luar skop saya" in last_record.content.lower()
+                or "override my operating rules" in last_record.content.lower()
+                or "memintas peraturan operasi" in last_record.content.lower()
+            )
+        )
 
         prior_substantive = ""
         for rec in reversed(prior_records):
@@ -237,6 +250,7 @@ class ChatService:
             return PriorTurnContext(
                 prior_substantive_question=prior_substantive,
                 prior_turn_failed_or_refused=prior_failed_or_refused,
+                prior_turn_was_out_of_scope=prior_was_oos,
             )
 
         doc_pages: list[tuple[str, int]] = []
@@ -296,6 +310,7 @@ class ChatService:
             prior_grounded_parents=scored_parents,
             prior_substantive_question=prior_substantive,
             prior_turn_failed_or_refused=prior_failed_or_refused,
+            prior_turn_was_out_of_scope=prior_was_oos,
         )
 
     async def prepare_turn(
@@ -354,13 +369,16 @@ class ChatService:
         chat_history = compress_chat_history(sanitized_history)
 
         has_grounded_prior = bool(prior_ctx.prior_grounded_answer)
+        router_t0 = time.perf_counter()
         decision = decide_conversation_action(
             request.question,
             scope="auto" if not explicit_scope else request.collection_id,
             chat_history=chat_history,
             has_prior_grounded_answer=has_grounded_prior,
             prior_turn_failed_or_refused=prior_ctx.prior_turn_failed_or_refused,
+            prior_turn_was_out_of_scope=prior_ctx.prior_turn_was_out_of_scope,
         )
+        router_ms = max(int((time.perf_counter() - router_t0) * 1000), 0)
 
         # 2. Deterministic zero-LLM turns skip provider checks & embedding auto-selection
         if not decision.needs_evidence:
@@ -400,6 +418,7 @@ class ChatService:
                 prior_ctx=prior_ctx,
                 decision=decision,
                 persist_session=persist_session,
+                router_ms=router_ms,
             )
 
         # 3. Evidence/LLM turns validate collection & provider strictly
@@ -463,6 +482,7 @@ class ChatService:
             prior_ctx=prior_ctx,
             decision=decision,
             persist_session=True,
+            router_ms=router_ms,
         )
 
     async def commit_user_turn(
@@ -570,24 +590,36 @@ class ChatService:
         decision: ConversationDecision | None = None,
         capabilities: RuntimeCapabilities | None = None,
         persist_session: bool = True,
+        router_ms: int | None = None,
+        quota_consumed: bool | None = None,
     ) -> AsyncIterator[str]:
         """Execute deterministic reply or bounded RAG workflow and yield typed SSE frames."""
+        stream_t0 = time.perf_counter()
         was_auto_routed = request.collection_id in {"auto", "all"}
         effective_scope = "auto" if was_auto_routed else request.collection_id
-        resolved_decision = decision or decide_conversation_action(
-            request.question,
-            scope=effective_scope,
-            chat_history=chat_history,
-            has_prior_grounded_answer=bool(prior_ctx and prior_ctx.prior_grounded_answer),
-            prior_turn_failed_or_refused=bool(
-                prior_ctx and prior_ctx.prior_turn_failed_or_refused
-            ),
-        )
+        resolved_router_ms = router_ms
+        if decision is None:
+            r_t0 = time.perf_counter()
+            resolved_decision = decide_conversation_action(
+                request.question,
+                scope=effective_scope,
+                chat_history=chat_history,
+                has_prior_grounded_answer=bool(prior_ctx and prior_ctx.prior_grounded_answer),
+                prior_turn_failed_or_refused=bool(
+                    prior_ctx and prior_ctx.prior_turn_failed_or_refused
+                ),
+                prior_turn_was_out_of_scope=bool(
+                    prior_ctx and prior_ctx.prior_turn_was_out_of_scope
+                ),
+            )
+            resolved_router_ms = max(int((time.perf_counter() - r_t0) * 1000), 0)
+        else:
+            resolved_decision = decision
 
         # Zero-LLM deterministic path shared across BOTH Fast RAG and Agentic Tools
         if not resolved_decision.needs_evidence:
             resolved_caps = capabilities or RuntimeCapabilities(
-                app_version="3.2.3",
+                app_version="3.3.0-rc",
                 public_demo_mode=False,
                 public_demo_readonly_kb=False,
                 can_upload_documents=True,
@@ -613,8 +645,46 @@ class ChatService:
             )
             message_id = f"msg_{uuid4().hex[:12]}"
             trace_id = f"trace_{uuid4().hex[:12]}"
+            user_visible_ttft_ms = max(int((time.perf_counter() - stream_t0) * 1000), 0)
             yield format_sse("token", TokenEventPayload(delta=reply_text))
             yield format_sse("citations", CitationsEventPayload(sources=[], citation_mode="none"))
+            det_total_ms = max(int((time.perf_counter() - stream_t0) * 1000), 0)
+            det_telemetry = StageTelemetry(
+                intent=resolved_decision.action,
+                effective_route="deterministic",
+                reason_code=resolved_decision.reason_code,
+                task_type=resolved_decision.action,
+                evidence_source="runtime_metadata"
+                if resolved_decision.action == "workspace_metadata"
+                else "none",
+                context_policy="none",
+                response_provenance=(
+                    "runtime_metadata"
+                    if resolved_decision.action
+                    in {"workspace_metadata", "identity", "product_help"}
+                    else resolved_decision.action
+                ),
+                workspace_probe_ms=None,
+                router_ms=resolved_router_ms,
+                embedding_ms=None,
+                retrieval_ms=None,
+                reranker_ms=None,
+                provider_ttft_ms=None,
+                user_visible_ttft_ms=user_visible_ttft_ms,
+                total_latency_ms=det_total_ms,
+                provider_call_count=0,
+                tool_call_count=0,
+                retry_count=0,
+                input_tokens=0,
+                output_tokens=0,
+                cached_tokens=0,
+                reasoning_mode="none",
+                reasoning_effort="none",
+                estimated_cost_usd=0.0,
+                cost_source="zero_deterministic",
+                quota_consumed=False if quota_consumed is None else quota_consumed,
+                cold_start=None,
+            )
 
             if persist_session and collection is not None:
                 await self._sqlite.append_chat_message(
@@ -626,7 +696,7 @@ class ChatService:
                     citations=[],
                     agent_trace=[],
                     cache_hit_tokens=0,
-                    latency_ms=1,
+                    latency_ms=det_total_ms,
                 )
                 await self._sqlite.save_execution_trace(
                     trace_id=trace_id,
@@ -639,12 +709,13 @@ class ChatService:
                     rewritten_queries=[],
                     reranker_candidates=[],
                     grader_verdict=f"deterministic:{resolved_decision.action}",
-                    ttft_ms=1,
-                    total_latency_ms=1,
+                    ttft_ms=user_visible_ttft_ms,
+                    total_latency_ms=det_total_ms,
                     prompt_tokens=0,
                     completion_tokens=0,
                     cache_hit_tokens=0,
-                    refusal_triggered=False,
+                    refusal_triggered=resolved_decision.action
+                    in {"out_of_scope", "security_refusal"},
                     citation_count=0,
                     intent_route=resolved_decision.intent_route,
                     searched_collections=[],
@@ -661,10 +732,11 @@ class ChatService:
                     rag_mode=request.rag_mode,
                     retries_used=0,
                     cache_hit_tokens=0,
-                    total_latency_ms=1,
-                    refusal_triggered=False,
+                    total_latency_ms=det_total_ms,
+                    refusal_triggered=resolved_decision.action
+                    in {"out_of_scope", "security_refusal"},
                     trace_id=trace_id if (persist_session and collection is not None) else "",
-                    ttft_ms=1,
+                    ttft_ms=user_visible_ttft_ms,
                     prompt_tokens=0,
                     completion_tokens=0,
                     routed_collection_id=collection.id if collection is not None else "",
@@ -681,7 +753,12 @@ class ChatService:
                     citation_mode="none",
                     attempts=[],
                     conversation_action=resolved_decision.action,
-                    refusal_reason=None,
+                    refusal_reason=(
+                        resolved_decision.reason_code
+                        if resolved_decision.action in {"out_of_scope", "security_refusal"}
+                        else None
+                    ),
+                    telemetry=det_telemetry,
                 ),
             )
             return
@@ -778,6 +855,10 @@ class ChatService:
                     social_intro=social_intro,
                 )
 
+            user_visible_ttft_ms: int | None = None
+            tool_call_count = 0
+            reranker_ms_total: int | None = None
+            retrieval_ms_total: int | None = None
             async for event in event_stream:
                 if is_disconnected is not None and await is_disconnected():
                     logger.info("SSE client disconnected for session_id=%s", session_id)
@@ -786,6 +867,16 @@ class ChatService:
                 if event.event_type == "node_status":
                     metadata = dict(event.metadata)
                     detail = event.detail
+                    if event.node.startswith("Tool:") and event.status == "completed":
+                        tool_call_count += 1
+                    elif event.node == "HybridRetriever" and event.status == "completed":
+                        retrieval_ms_total = (retrieval_ms_total or 0) + max(
+                            int(event.latency_ms), 0
+                        )
+                    elif event.node == "CrossEncoderReranker" and event.status == "completed":
+                        reranker_ms_total = (reranker_ms_total or 0) + max(
+                            int(event.latency_ms), 0
+                        )
                     if (
                         event.node == "QueryRouter"
                         and event.status == "completed"
@@ -810,6 +901,10 @@ class ChatService:
                         agent_trace.append(payload.model_dump())
                     yield format_sse("node_status", payload)
                 elif event.event_type == "token":
+                    if user_visible_ttft_ms is None and event.delta:
+                        user_visible_ttft_ms = max(
+                            int((time.perf_counter() - stream_t0) * 1000), 0
+                        )
                     yield format_sse("token", TokenEventPayload(delta=event.delta))
                 elif event.event_type == "citations":
                     yield format_sse(
@@ -889,6 +984,10 @@ class ChatService:
                         fallback_applied=event.fallback_applied,
                         visitor_id=visitor_id or "",
                     )
+                    turn_cost: float | None = None
+                    cost_source: Literal[
+                        "provider_reported", "estimated", "zero_deterministic", "unknown"
+                    ] = "unknown"
                     if (
                         self._rate_limiter is not None
                         and mode == "CLOUD_API"
@@ -914,12 +1013,76 @@ class ChatService:
                             completion_tokens=billed_completion,
                             cache_hit_tokens=event.cache_hit_tokens,
                         )
+                        if billed_prompt + billed_completion > 0:
+                            cost_source = "estimated"
                         if spend_reservation_id:
                             await self._rate_limiter.asettle_spend(
                                 spend_reservation_id, turn_cost
                             )
                         elif turn_cost > 0.0:
                             await self._rate_limiter.arecord_hosted_spend(turn_cost)
+                    elif mode == "LOCAL_ONPREM":
+                        turn_cost = 0.0
+                        cost_source = "zero_deterministic"
+
+                    rag_telemetry = StageTelemetry(
+                        intent=resolved_decision.action,
+                        effective_route=f"{request.rag_mode}:{event.intent_route}",
+                        reason_code=resolved_decision.reason_code,
+                        task_type=resolved_decision.action,
+                        evidence_source=(
+                            "prior_grounded"
+                            if resolved_decision.action == "explain_previous"
+                            else ("workspace_kb" if event.citations else "none")
+                        ),
+                        context_policy=(
+                            "prior_grounded_parents"
+                            if resolved_decision.action == "explain_previous"
+                            else "recent_history"
+                        ),
+                        response_provenance=(
+                            "insufficient_evidence"
+                            if event.refusal_triggered
+                            else (
+                                "grounded_transform"
+                                if resolved_decision.action == "explain_previous"
+                                else (
+                                    "mixed"
+                                    if resolved_decision.action == "mixed"
+                                    else "workspace_grounded"
+                                )
+                            )
+                        ),
+                        workspace_probe_ms=None,
+                        router_ms=resolved_router_ms,
+                        embedding_ms=None,
+                        retrieval_ms=retrieval_ms_total,
+                        reranker_ms=reranker_ms_total,
+                        provider_ttft_ms=event.ttft_ms if event.ttft_ms > 0 else None,
+                        user_visible_ttft_ms=user_visible_ttft_ms,
+                        total_latency_ms=event.latency_ms,
+                        provider_call_count=None,
+                        tool_call_count=tool_call_count,
+                        retry_count=event.retries_used,
+                        input_tokens=event.prompt_tokens if event.prompt_tokens > 0 else None,
+                        output_tokens=(
+                            event.completion_tokens if event.completion_tokens > 0 else None
+                        ),
+                        cached_tokens=event.cache_hit_tokens,
+                        reasoning_mode=None,
+                        reasoning_effort=None,
+                        estimated_cost_usd=turn_cost,
+                        cost_source=cost_source,
+                        quota_consumed=(
+                            quota_consumed
+                            if quota_consumed is not None
+                            else (
+                                mode == "CLOUD_API"
+                                and (byok_override is None or not byok_override.api_key)
+                            )
+                        ),
+                        cold_start=None,
+                    )
                     yield format_sse(
                         "done",
                         DoneEventPayload(
@@ -946,6 +1109,7 @@ class ChatService:
                             attempts=attempts_serialized,
                             conversation_action=resolved_decision.action,
                             refusal_reason=event.refusal_reason or None,
+                            telemetry=rag_telemetry,
                         ),
                     )
         except AppError as exc:

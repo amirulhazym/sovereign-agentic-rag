@@ -5,6 +5,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.agents.validators import CitationItem
+from app.schemas.telemetry import StageTelemetry
 from app.services.parsers.base import SupportedDocType
 
 
@@ -80,6 +81,7 @@ class DoneEventPayload(BaseModel):
     attempts: list[dict[str, Any]] = Field(default_factory=list)
     conversation_action: str | None = None
     refusal_reason: str | None = None
+    telemetry: StageTelemetry | None = None
 
 
 class ErrorEventPayload(BaseModel):

@@ -156,6 +156,12 @@ async def stream_chat(
             decision=prepared.decision,
             capabilities=capabilities,
             persist_session=prepared.persist_session,
+            router_ms=prepared.router_ms,
+            quota_consumed=(
+                False
+                if is_deterministic_exempt
+                else (effective_mode == "CLOUD_API" and not bool(byok_key))
+            ),
         ),
         media_type="text/event-stream",
         headers=response_headers,
