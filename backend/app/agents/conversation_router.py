@@ -128,6 +128,20 @@ class ConversationDecision(BaseModel):
     has_prior_grounded: bool = False
 
 
+# Only recognize introductions addressed to the assistant. Keep any second
+# request intact for the ordinary scope and mixed-intent checks.
+_SELF_INTRO_RE = re.compile(
+    r"^(?:(?:boleh(?:kah)?(?:\s+tak)?|tolong|please|can you|could you)\s+)?"
+    r"(?:(?:awak|kau|anda|kamu)\s+)?"
+    r"(?:intro(?:duce)?|(?:per)?kenalkan|cerita(?:kan)?|tell me)\s+"
+    r"(?:(?:sikit|sedikit|serba sedikit|secara ringkas|a bit)\s+)?"
+    r"(?:(?:pasal|tentang|about|mengenai)\s+)?"
+    r"(?:diri(?:\s+(?:awak|kau|anda|kamu))?|awak|kau|anda|kamu|yourself|you)"
+    r"(?:\s+(?:sikit|sedikit|secara ringkas|please|rara))?"
+    r"(?=$|[?.!,;]|\s+(?:dan|and|serta|also|lepas tu)\b)",
+    re.IGNORECASE,
+)
+
 _IDENTITY_RE = re.compile(
     r"\b(?:"
     r"who\s+are\s+you|what\s+are\s+you|what(?:'s|\s+is)\s+your\s+name|"
@@ -307,7 +321,10 @@ _ACTIONABLE_CLAUSE_CUE_RE = (
 _PARTIAL_MIXED_OOS_SPLIT_RE = re.compile(
     r"(?:\s*,\s*(?:(?:and|dan|also|juga|serta|plus|lepas\s+tu|then)\s+)?|"
     r"\s+(?:and|dan|also|juga|serta|plus|lepas\s+tu|then)\s+)"
-    rf"(?={_ACTIONABLE_CLAUSE_CUE_RE}\b)",
+    r"(?=(?:(?:then|also|please|tolong|juga|sila)\s+){0,2}"
+    r"(?:(?:(?:can|could|would|will)\s+you|boleh(?:kah)?(?:\s+(?:awak|anda|kau))?)\s+)?"
+    r"(?:(?:please|also|kindly|tolong|juga)\s+){0,2}"
+    rf"{_ACTIONABLE_CLAUSE_CUE_RE}\b)",
     flags=re.IGNORECASE,
 )
 
@@ -626,6 +643,19 @@ def decide_conversation_action(
         )
 
     # 2. Check identity / product help / workspace metadata (and detect mixed prompts!)
+    intro = _SELF_INTRO_RE.match(remainder)
+    if intro:
+        tail = remainder[intro.end():].strip(" ?!.,;")
+        tail = re.sub(r"^(?:dan|and|serta|also|lepas tu)\s+", "", tail, flags=re.I)
+        if not tail:
+            return ConversationDecision(
+                action="identity", intent_route="direct", scope=scope, language=lang,
+                needs_evidence=False, factual_subquery="", reason_code="identity_query",
+                greeting_prefix_stripped=greeting_stripped, original_text=original,
+                script_class=script_class, help_topic="general",
+            )
+        remainder = f"introduce yourself and {tail}"
+        cleaned_rem = _normalize_text(remainder)
     is_identity = bool(_IDENTITY_RE.search(cleaned_rem))
     is_help_general = bool(_PRODUCT_HELP_GENERAL_RE.fullmatch(cleaned_rem))
     if not is_help_general:
@@ -1295,6 +1325,19 @@ def build_deterministic_reply(
             "You can supply your own API key in **Provider settings** (BYOK). Keys stay in "
             "browser session memory only and are never saved to `localStorage`, cookies, or "
             f"server storage.{host_note}"
+        )
+
+    if decision.action == "identity" and re.search(
+        r"\b(?:sikit|sedikit|ringkas|briefly|a bit)\b", decision.original_text, re.I
+    ):
+        if lang == "ms":
+            return (
+                "Hai, saya **Rara**! Saya boleh bantu cari jawapan dalam dokumen, "
+                "ringkaskan isi penting dan tunjuk sumbernya. Boleh tanya dalam BM atau English."
+            )
+        return (
+            "Hi, I’m **Rara**! I can find answers in your documents, summarize key points "
+            "and show you the sources. You can ask in English or Bahasa Melayu."
         )
 
     # General identity + capabilities summary (concise, warm, mobile-friendly)
