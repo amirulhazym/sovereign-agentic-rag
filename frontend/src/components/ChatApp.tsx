@@ -43,6 +43,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AutoHideEvidenceDrawer } from "@/components/AutoHideEvidenceDrawer";
 import { DocumentUploader } from "@/components/DocumentUploader";
 import { formatFriendlyDocLabel, MarkdownAnswer } from "@/components/MarkdownAnswer";
+import { resolveTurnOutcome, shouldShowNoVerifiedMatchesCard } from "@/lib/turn-outcome";
 import { ProviderSettingsDrawer } from "@/components/ProviderSettingsDrawer";
 import {
   ApiClientError,
@@ -388,23 +389,39 @@ function buildCollapsedTraceLabel(turn: ChatTurn): string {
         ? [turn.routedCollectionName]
         : [];
 
-  if (turn.intentRoute === "explain_previous") {
+  const outcome = resolveTurnOutcome(turn);
+  if (outcome === "grounded_transform") {
     return sourceCount > 0
       ? `Explained previous answer · Verified (${sourceCount} ${sourceWord})`
       : "Explained previous answer";
+  }
+  if (
+    outcome === "social" ||
+    outcome === "product_metadata" ||
+    outcome === "clarification" ||
+    outcome === "out_of_scope" ||
+    outcome === "security_refusal"
+  ) {
+    return "Direct response";
+  }
+  if (outcome === "budget_exhausted") {
+    return "Budget limit reached";
   }
   if (turn.intentRoute === "direct") {
     return "Direct response";
   }
   if (turn.fallbackApplied || checkedNames.length > 1) {
     const count = Math.max(checkedNames.length, turn.searchedCollections?.length ?? 2);
-    return turn.refusalTriggered
+    return outcome === "no_verified_matches"
       ? `Checked ${count} collections · 0 verified matches`
       : `Checked ${count} collections · Fallback applied`;
   }
   const scopeLabel = checkedNames[0] || "Workspace";
-  if (turn.refusalTriggered) {
+  if (outcome === "no_verified_matches") {
     return `Searched ${scopeLabel} · 0 verified matches`;
+  }
+  if (outcome === "retrieved_references") {
+    return `Searched ${scopeLabel} · Retrieved references (${sourceCount} ${sourceWord})`;
   }
   return sourceCount > 0
     ? `Searched ${scopeLabel} · Verified (${sourceCount} ${sourceWord})`
@@ -594,7 +611,9 @@ export function ChatApp() {
           responseProvenance: m.response_provenance,
           segments: m.segments && m.segments.length > 0 ? m.segments : undefined,
           streamStatus: "completed",
-          refusalTriggered: m.citations.length === 0 && Boolean(refusalEvent),
+          refusalTriggered:
+            m.citations.length === 0 &&
+            (Boolean(refusalEvent) || m.response_provenance === "insufficient_evidence"),
         });
       }
       setMessages(turns);
@@ -1874,9 +1893,7 @@ export function ChatApp() {
                   const isTraceExpanded = Boolean(expandedTraces[turn.id]);
                   const topScore = showTracePill ? computeTopRerankerScore(turn) : null;
                   const rewrittenQueries = showTracePill ? extractRewrittenQueries(turn) : [];
-                  const isRefusalCard = Boolean(
-                    turn.refusalTriggered && turn.citations.length === 0,
-                  );
+                  const isRefusalCard = shouldShowNoVerifiedMatchesCard(turn);
                   const isErrorCard = Boolean(turn.errorBanner);
                   const canSearchAll =
                     (turn.requestedScope && turn.requestedScope !== "auto") ||
