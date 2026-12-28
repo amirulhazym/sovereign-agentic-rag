@@ -219,8 +219,8 @@ You MUST structure your response into TWO clearly labeled sections:
   workspace document.
 
 ### 2. Plain-Language Meaning (General Concept)
-- Explain what the technical or policy terms mean in simple, everyday language (with a brief,
-  relatable analogy or example) so a non-specialist can understand immediately.
+- Explain what the technical or policy terms mean in simple, direct language (using concrete
+  factual steps or plain definitions) so a non-specialist can understand immediately.
 - Clearly frame this section as a general industry/concept explanation, NOT an additional company
   policy.
 
@@ -239,8 +239,8 @@ Format strictly into two short sections:
 - Never alter numbers or invent company policies.
 
 **Plain-Language Meaning (General Concept):**
-- Explain what the technical terms mean in simple everyday language (1-2 short bullets or a quick
-  analogy), clearly as general concept meaning.
+- Explain what the technical terms mean in simple direct language (1-2 short bullets with clear
+  definitions), clearly marked as general concept meaning.
 
 Match the user's language (English, Bahasa Melayu, or friendly BM-EN) and stay brief and clear."""
 

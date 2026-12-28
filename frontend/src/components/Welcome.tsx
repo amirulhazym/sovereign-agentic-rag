@@ -89,8 +89,11 @@ export function Welcome() {
         </g>
         <path d="M96 5Q97 15 105 16Q97 17 96 27Q95 17 87 16Q95 15 96 5M10 46Q11 53 17 54Q11 55 10 62Q9 55 3 54Q9 53 10 46" />
       </svg>
-      <h1>What can I help you find?</h1>
-      <p>Ask your documents in English or Bahasa Melayu and get answers with sources.</p>
+      <h1>What can I help you with?</h1>
+      <p>
+        Ask about your workspace documents in English or Bahasa Melayu and get answers with
+        verified sources.
+      </p>
     </div>
   );
 }

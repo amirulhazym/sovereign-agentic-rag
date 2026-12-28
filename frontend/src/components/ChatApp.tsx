@@ -43,6 +43,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AutoHideEvidenceDrawer } from "@/components/AutoHideEvidenceDrawer";
 import { DocumentUploader } from "@/components/DocumentUploader";
 import { formatFriendlyDocLabel, MarkdownAnswer } from "@/components/MarkdownAnswer";
+import { resolveTurnOutcome, shouldShowNoVerifiedMatchesCard } from "@/lib/turn-outcome";
 import { ProviderSettingsDrawer } from "@/components/ProviderSettingsDrawer";
 import {
   ApiClientError,
@@ -85,6 +86,7 @@ import type {
   NodeStatusEventPayload,
   RagMode,
   RateLimitQuotaStatus,
+  ResponseSegment,
   RuntimeCapabilities,
   SessionBYOKConfig,
   StreamTurnStatus,
@@ -108,6 +110,8 @@ interface ChatTurn {
   intentRoute?: IntentRoute;
   conversationAction?: string | null;
   refusalReason?: string | null;
+  responseProvenance?: string;
+  segments?: ResponseSegment[];
   detectedLanguage?: LanguageCode;
   attempts?: AttemptTraceRecord[];
   agentTrace?: NodeStatusEventPayload[];
@@ -385,23 +389,39 @@ function buildCollapsedTraceLabel(turn: ChatTurn): string {
         ? [turn.routedCollectionName]
         : [];
 
-  if (turn.intentRoute === "explain_previous") {
+  const outcome = resolveTurnOutcome(turn);
+  if (outcome === "grounded_transform") {
     return sourceCount > 0
       ? `Explained previous answer · Verified (${sourceCount} ${sourceWord})`
       : "Explained previous answer";
+  }
+  if (
+    outcome === "social" ||
+    outcome === "product_metadata" ||
+    outcome === "clarification" ||
+    outcome === "out_of_scope" ||
+    outcome === "security_refusal"
+  ) {
+    return "Direct response";
+  }
+  if (outcome === "budget_exhausted") {
+    return "Budget limit reached";
   }
   if (turn.intentRoute === "direct") {
     return "Direct response";
   }
   if (turn.fallbackApplied || checkedNames.length > 1) {
     const count = Math.max(checkedNames.length, turn.searchedCollections?.length ?? 2);
-    return turn.refusalTriggered
+    return outcome === "no_verified_matches"
       ? `Checked ${count} collections · 0 verified matches`
       : `Checked ${count} collections · Fallback applied`;
   }
   const scopeLabel = checkedNames[0] || "Workspace";
-  if (turn.refusalTriggered) {
+  if (outcome === "no_verified_matches") {
     return `Searched ${scopeLabel} · 0 verified matches`;
+  }
+  if (outcome === "retrieved_references") {
+    return `Searched ${scopeLabel} · Retrieved references (${sourceCount} ${sourceWord})`;
   }
   return sourceCount > 0
     ? `Searched ${scopeLabel} · Verified (${sourceCount} ${sourceWord})`
@@ -588,8 +608,12 @@ export function ChatApp() {
           detectedLanguage,
           agentTrace: m.agent_trace ?? [],
           totalLatencyMs: m.latency_ms,
+          responseProvenance: m.response_provenance,
+          segments: m.segments && m.segments.length > 0 ? m.segments : undefined,
           streamStatus: "completed",
-          refusalTriggered: m.citations.length === 0 && Boolean(refusalEvent),
+          refusalTriggered:
+            m.citations.length === 0 &&
+            (Boolean(refusalEvent) || m.response_provenance === "insufficient_evidence"),
         });
       }
       setMessages(turns);
@@ -1204,6 +1228,12 @@ export function ChatApp() {
                       totalLatencyMs: event.payload.total_latency_ms,
                       retriesUsed: event.payload.retries_used,
                       citationMode: event.payload.citation_mode ?? m.citationMode,
+                      responseProvenance:
+                        event.payload.telemetry?.response_provenance ?? m.responseProvenance,
+                      segments:
+                        event.payload.segments && event.payload.segments.length > 0
+                          ? event.payload.segments
+                          : undefined,
                     }
                   : m,
               ),
@@ -1863,9 +1893,7 @@ export function ChatApp() {
                   const isTraceExpanded = Boolean(expandedTraces[turn.id]);
                   const topScore = showTracePill ? computeTopRerankerScore(turn) : null;
                   const rewrittenQueries = showTracePill ? extractRewrittenQueries(turn) : [];
-                  const isRefusalCard = Boolean(
-                    turn.refusalTriggered && turn.citations.length === 0,
-                  );
+                  const isRefusalCard = shouldShowNoVerifiedMatchesCard(turn);
                   const isErrorCard = Boolean(turn.errorBanner);
                   const canSearchAll =
                     (turn.requestedScope && turn.requestedScope !== "auto") ||
@@ -2015,7 +2043,65 @@ export function ChatApp() {
 
                       {/* Assistant Answer Body */}
                       <div className="rounded-2xl border border-borderSubtle/70 bg-surface/60 px-5 py-4">
-                        {turn.content ? (
+                        {turn.segments && turn.segments.length > 0 && (turn.segments.length > 1 || turn.segments[0].type === "retrieved_reference") ? (
+                          <div className="space-y-3" data-testid="response-segments">
+                            {turn.segments.map((seg, segIdx) => {
+                              const allowedKeys = new Set(seg.citations ?? []);
+                              const segCitations =
+                                seg.type === "verified_claim" ||
+                                seg.type === "grounded_transform" ||
+                                seg.type === "retrieved_reference"
+                                  ? turn.citations.filter((c) => allowedKeys.has(c.citation_key))
+                                  : [];
+                              // Older mixed turns stored both an evidence failure and
+                              // the final scope refusal as partial_refusal.
+                              const legacyMiss = seg.type === "partial_refusal" &&
+                                turn.segments?.slice(segIdx + 1).some(s => s.type === "partial_refusal");
+                              if (seg.type === "insufficient_evidence" || legacyMiss) {
+                                return <p key={segIdx} data-segment-type="insufficient_evidence">{seg.text}</p>;
+                              }
+                              if (seg.type === "partial_refusal") {
+                                return (
+                                  <div
+                                    key={`seg_${segIdx}`}
+                                    data-segment-type="partial_refusal"
+                                    className="rounded-xl border border-amber-200 bg-amber-50/70 px-3.5 py-2.5 text-sm text-amber-900"
+                                  >
+                                    <p className="text-[11px] font-semibold uppercase tracking-wide text-amber-700 mb-1">
+                                      {turn.detectedLanguage === "ms" ? "Di luar skop ruang kerja" : "Outside workspace scope"}
+                                    </p>
+                                    <p>{seg.text}</p>
+                                  </div>
+                                );
+                              }
+                              if (seg.type === "retrieved_reference") {
+                                return (
+                                  <div key={`seg_${segIdx}`} data-segment-type="retrieved_reference">
+                                    <p className="mb-1.5 inline-flex items-center rounded-md border border-borderSubtle bg-elevated px-2 py-0.5 text-[10px] font-medium uppercase tracking-wide text-textSecondary">
+                                      Retrieved references (no inline citation)
+                                    </p>
+                                    <MarkdownAnswer
+                                      content={seg.text}
+                                      citations={segCitations}
+                                      onSelectCitation={setSelectedCitation}
+                                      friendlyCitations={true}
+                                    />
+                                  </div>
+                                );
+                              }
+                              return (
+                                <div key={`seg_${segIdx}`} data-segment-type={seg.type}>
+                                  <MarkdownAnswer
+                                    content={seg.text}
+                                    citations={segCitations}
+                                    onSelectCitation={setSelectedCitation}
+                                    friendlyCitations={true}
+                                  />
+                                </div>
+                              );
+                            })}
+                          </div>
+                        ) : turn.content ? (
                           <MarkdownAnswer
                             content={turn.content}
                             citations={turn.citations}
@@ -2044,13 +2130,14 @@ export function ChatApp() {
                         {/* Localized Honest Refusal Callout + Actionable Recovery Buttons */}
                         {isRefusalCard && (
                           <div className="mt-3 space-y-2.5 rounded-xl border border-warning/35 bg-warning/10 px-3.5 py-3 text-xs text-amber-200">
+                            {!(turn.segments?.some(seg => seg.type === "partial_refusal")) && (
                             <div className="flex items-start gap-2">
                               <AlertTriangle
                                 className="mt-0.5 h-4 w-4 shrink-0 text-warning"
                                 aria-hidden="true"
                               />
                               <span>{buildLocalizedRefusalWarning(turn)}</span>
-                            </div>
+                            </div>)}
                             <div className="flex flex-wrap items-center gap-2 pl-6">
                               {canSearchAll && (
                                 <button

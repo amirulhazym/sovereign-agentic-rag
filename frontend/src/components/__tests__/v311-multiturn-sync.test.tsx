@@ -250,9 +250,10 @@ describe("v3.1.1 Frontend Error Harness, Collapsible Trace, Bilingual Refusal & 
         // Turn 2: BM refusal scoped to single collection
         return makeSseResponse(
           [
+            'event: node_status\ndata: {"node":"HybridRetriever","status":"completed","attempt":1,"latency_ms":12,"detail":"No matching evidence"}\n\n',
             'event: token\ndata: {"delta":"Maaf, dokumen dalam koleksi IT Infrastructure SOPs tidak mengandungi bukti disahkan yang mencukupi."}\n\n',
             'event: citations\ndata: {"sources":[],"citation_mode":"none"}\n\n',
-            'event: done\ndata: {"message_id":"msg_2","session_id":"sess_b1","mode":"LOCAL_ONPREM","retries_used":2,"cache_hit_tokens":0,"total_latency_ms":700,"refusal_triggered":true,"trace_id":"trace_2","routed_collection_id":"it_infra_sops","routed_collection_name":"IT Infrastructure SOPs","intent_route":"single_collection","detected_language":"ms","searched_collections":["it_infra_sops"],"searched_collection_names":["IT Infrastructure SOPs"],"fallback_applied":false}\n\n',
+            'event: done\ndata: {"message_id":"msg_2","session_id":"sess_b1","mode":"LOCAL_ONPREM","retries_used":2,"cache_hit_tokens":0,"total_latency_ms":700,"refusal_triggered":true,"refusal_reason":"no_evidence","trace_id":"trace_2","routed_collection_id":"it_infra_sops","routed_collection_name":"IT Infrastructure SOPs","intent_route":"single_collection","detected_language":"ms","searched_collections":["it_infra_sops"],"searched_collection_names":["IT Infrastructure SOPs"],"fallback_applied":false}\n\n',
           ].join(""),
         );
       }

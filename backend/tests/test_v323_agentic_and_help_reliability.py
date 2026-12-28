@@ -1100,7 +1100,8 @@ async def test_a15_a16_deepseek_thinking_config_and_generic_byok_isolation(tmp_p
                     collection_id="it_infra_sops",
                 )
             ]
-        assert "thinking" not in ds_thinking_payloads[0]
+        # v3.3.0: explicit adaptive reasoning sends {"type": "enabled"} when opted in
+        assert ds_thinking_payloads[0].get("thinking") == {"type": "enabled"}
         second_assistant = next(
             m for m in ds_thinking_payloads[1]["messages"] if m["role"] == "assistant"
         )

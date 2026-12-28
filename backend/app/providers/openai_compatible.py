@@ -21,6 +21,7 @@ from app.providers.base import (
     request_with_retry,
     validate_tool_message_sequence,
 )
+from app.providers.reasoning_policy import EffortLevel, build_deepseek_reasoning_params
 
 TModel = TypeVar("TModel", bound=BaseModel)
 
@@ -127,6 +128,12 @@ def _serialize_openai_messages(
             entry = {"role": msg.role, "content": msg.content}
             if msg.name:
                 entry["name"] = msg.name
+            if (
+                include_reasoning_content
+                and msg.role == "assistant"
+                and msg.reasoning_content is not None
+            ):
+                entry["reasoning_content"] = msg.reasoning_content
         serialized.append(entry)
     return serialized
 
@@ -272,6 +279,9 @@ class OpenAICompatibleLLMAdapter:
         messages: list[ChatMessage],
         *,
         tools: list[dict[str, Any]] | None = None,
+        reasoning_mode: Literal["auto", "disabled", "enabled"] | None = None,
+        reasoning_effort: EffortLevel | None = None,
+        max_output_tokens: int | None = None,
     ) -> AsyncIterator[StreamChunk]:
         """Stream completion deltas, tool calls, prefix-cache hits, and estimated USD cost."""
         self._ensure_api_key()
@@ -286,11 +296,48 @@ class OpenAICompatibleLLMAdapter:
             "stream": True,
             "stream_options": {"include_usage": True},
         }
+        if max_output_tokens is not None and max_output_tokens > 0:
+            payload["max_tokens"] = int(max_output_tokens)
         if tools:
             payload["tools"] = tools
-        if is_ds and self._deepseek_thinking != "enabled":
-            if self._deepseek_thinking == "disabled" or tools or _has_tool_history(messages):
-                payload["thinking"] = {"type": "disabled"}
+        effective_mode_applied: str | None = None
+        effective_effort_applied: str | None = None
+        downgrade_reason_applied: str | None = None
+        if is_ds:
+            prior_missing_rc = any(
+                m.role == "assistant" and m.reasoning_content is None for m in messages
+            )
+            if reasoning_mode is None and self._deepseek_thinking == "auto" and (
+                tools or _has_tool_history(messages)
+            ):
+                # Preserve v3.2.3 conservative default when callers do not opt in explicitly.
+                effective_mode: Literal["auto", "disabled", "enabled"] = "disabled"
+                effective_effort: EffortLevel = "none"
+            else:
+                effective_mode = reasoning_mode or self._deepseek_thinking
+                effective_effort = reasoning_effort or (
+                    "none" if effective_mode == "disabled" else "low"
+                )
+            ds_params = build_deepseek_reasoning_params(
+                mode=effective_mode,
+                effort=effective_effort,
+                has_tools=bool(tools),
+                has_tool_history=_has_tool_history(messages),
+                prior_plain_assistant_missing_reasoning=prior_missing_rc,
+            )
+            payload.update(ds_params)
+            applied_type = (ds_params.get("thinking") or {}).get("type", "disabled")
+            effective_mode_applied = applied_type
+            effective_effort_applied = (
+                str(ds_params.get("reasoning_effort")) if applied_type == "enabled" else "none"
+            )
+            if (
+                effective_mode == "enabled"
+                and applied_type == "disabled"
+                and bool(tools)
+                and prior_missing_rc
+            ):
+                downgrade_reason_applied = "prior_assistant_missing_reasoning_content"
 
         accumulator = ToolCallStreamAccumulator()
         reasoning_parts: list[str] = []
@@ -412,4 +459,10 @@ class OpenAICompatibleLLMAdapter:
             ),
             provider=self._provider_id,
             model=self._model,
+            finish_reason=finish_reason,
+            truncated=(finish_reason == "length"),
+            effective_reasoning_mode=effective_mode_applied,
+            effective_reasoning_effort=effective_effort_applied,
+            reasoning_downgrade_reason=downgrade_reason_applied,
+            usage_reported=(prompt_tokens > 0 or completion_tokens > 0),
         )

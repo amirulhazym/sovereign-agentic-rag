@@ -402,14 +402,22 @@ def test_global_rate_limit_applies_to_cloud_exempts_local_and_enforces_global_sp
         # Cloud queries (CLOUD_API) consume the owner-funded hosted quota (2/hr in this test)
         r1 = client.post(
             "/api/v1/chat/stream",
-            json={"collection_id": "col_r1", "question": "Hi 1", "inference_mode": "CLOUD_API"},
+            json={
+                "collection_id": "col_r1",
+                "question": "What is our overtime policy?",
+                "inference_mode": "CLOUD_API",
+            },
         )
         assert r1.status_code == 200
         assert r1.headers["x-ratelimit-remaining-hour"] == "1"
 
         r2 = client.post(
             "/api/v1/chat/stream",
-            json={"collection_id": "col_r1", "question": "Hi 2", "inference_mode": "CLOUD_API"},
+            json={
+                "collection_id": "col_r1",
+                "question": "What is our leave policy?",
+                "inference_mode": "CLOUD_API",
+            },
         )
         assert r2.status_code == 200
         assert r2.headers["x-ratelimit-remaining-hour"] == "0"
@@ -417,7 +425,11 @@ def test_global_rate_limit_applies_to_cloud_exempts_local_and_enforces_global_sp
         # 3rd cloud query without BYOK key is rejected with 429 RATE_LIMIT_EXCEEDED
         r3 = client.post(
             "/api/v1/chat/stream",
-            json={"collection_id": "col_r1", "question": "Hey 3", "inference_mode": "CLOUD_API"},
+            json={
+                "collection_id": "col_r1",
+                "question": "What is our travel policy?",
+                "inference_mode": "CLOUD_API",
+            },
         )
         assert r3.status_code == 429
         assert r3.json()["error"]["code"] == "RATE_LIMIT_EXCEEDED"
@@ -434,7 +446,11 @@ def test_global_rate_limit_applies_to_cloud_exempts_local_and_enforces_global_sp
                 "X-LLM-Base-URL": "https://api.openai.com/v1",
                 "X-LLM-Model": "gpt-4o-mini",
             },
-            json={"collection_id": "col_r1", "question": "Hello", "inference_mode": "CLOUD_API"},
+            json={
+                "collection_id": "col_r1",
+                "question": "What is our claim policy?",
+                "inference_mode": "CLOUD_API",
+            },
         )
         assert r4.status_code == 200
 

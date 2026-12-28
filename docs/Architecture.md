@@ -103,6 +103,23 @@ flowchart LR
 
 ---
 
+## 2.1 `v3.3.0` conversation and evidence flow
+
+The source version and the running container may differ. Check `/health`, `/ready` and `/api/v1/capabilities` after deployment. Historical benchmark measurements remain unchanged. Formal v3.3.0 evaluation awaits owner review.
+
+- Both modes resolve introductions like “hai. introduce sikit pasal kau” locally. A short introduction needs no paid request or document search. A separate policy question can still reach retrieval.
+- The displayed transcript preserves original wording. Inference uses supported clauses and removes scope refusals before history compression. Only the relevant question should reach a later tool call.
+- A mixed answer can include an uncited `partial_refusal` alongside a cited claim or an `insufficient_evidence` segment. A `budget_exhausted` segment means generation stopped. A search with no verified results requires a completed evidence search.
+- Agentic input estimates include tool definitions and continuation data. Estimates can differ from provider counts. When prompt or completion usage is missing, the ledger retains that component’s reservation. Observed overruns stop further attempts.
+
+- **Modular Pre-Retrieval Routing (`backend/app/agents/routing/`):** Splits language/script safety (`language.py`), full-utterance social matching before greeting-wrapper stripping (`social.py`), task-aware out-of-scope screening with exact EN/BM deterministic refusal templates and indirect bypass guards (`scope.py`), and validated `ConversationPolicyDecision` enforcement (`decision_contract.py`). There is no unrestricted `direct_general` route.
+- **Decoupled Sessions, Provenance & Lazy Hydration:** `chat_sessions.collection_id` is nullable (`ON DELETE SET NULL`) so empty-KB threads persist cleanly and deleting a collection preserves unrelated conversation history. `chat_messages` persists `response_provenance` (default `'legacy_unknown'` for pre-v3.3.0 rows) and `source_message_id`. `ChatService` skips `ParentChunk` hydration before intent classification.
+- **SQLite FTS5 Authorized Workspace Probe (`backend/app/repositories/fts_index.py`):** Maintains a lightweight metadata/headings index (`workspace_docs_fts`) synced on ingest, delete, and collection delete with `allowed_collection_ids` scoping, safe parameterized query sanitization, `backfill_workspace_fts()`, and automatic SQL `LIKE` fallback when FTS5 is unavailable.
+- **Adaptive Reasoning & Output Token Budgets (`backend/app/providers/reasoning_policy.py`):** Application-level policies (`FAST_RAG_REASONING_MODE=auto`, `AGENTIC_REASONING_MODE=auto`, max effort `high`) translate per provider without leaking DeepSeek fields to generic OpenAI-compatible hosts. DeepSeek thinking-enabled tool calls preserve transient `reasoning_content` across tool-calling and non-tool assistant turns (never persisted or exposed), fall back safely to `thinking: {"type": "disabled"}` when legacy persisted assistant turns lack `reasoning_content`, enforce explicit `max_tokens`, and surface safe notices on `finish_reason="length"`.
+- **Projected Spend Reservations & Stage Telemetry:** `sqlite_repo.atomic_consume_rate_limit()` checks `current_spend + reserve_cost_usd > global_daily_spend_cap_usd` atomically inside one SQLite transaction. Billing is decoupled from `needs_evidence` via `policy.billing_responsibility`. SSE `done` events include optional `StageTelemetry` (`null` when unmeasurable) and `ResponseSegment` arrays preserving citation boundaries across mixed requests.
+
+---
+
 ## 3. Repository Layout
 
 ```text

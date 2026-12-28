@@ -17,6 +17,7 @@ Key v3.1.1 capabilities:
 """
 
 import asyncio
+import inspect
 import math
 import re
 import time
@@ -27,6 +28,7 @@ from langchain_core.runnables import RunnableConfig
 
 from app.agents.conversation_router import decide_conversation_action
 from app.agents.retrieval_query import expand_retrieval_query
+from app.agents.routing.language import detect_language
 from app.agents.state import (
     AttemptTraceRecord,
     GraderOutput,
@@ -531,21 +533,7 @@ def friendly_collection_name(collection_id: str, raw_name: str = "") -> str:
 
 def detect_query_language(question: str) -> Literal["en", "ms", "mixed"]:
     """Fast deterministic EN / BM / BM-EN code-switching language classifier."""
-    tokens = re.findall(r"[a-z]+", question.lower())
-    if not tokens:
-        return "mixed"
-    ms_hits = sum(1 for tok in tokens if tok in _MS_QUERY_TOKENS)
-    en_hits = sum(1 for tok in tokens if tok in _EN_QUERY_TOKENS)
-    total = ms_hits + en_hits
-    if total == 0:
-        return "mixed"
-    if ms_hits >= 1 and en_hits >= 1 and min(ms_hits, en_hits) / total >= 0.2:
-        return "mixed"
-    if ms_hits > en_hits:
-        return "ms"
-    if en_hits > ms_hits:
-        return "en"
-    return "mixed"
+    return detect_language(question)
 
 
 def _looks_like_refusal(answer: str) -> bool:
@@ -565,6 +553,12 @@ def is_retry_cue(question: str) -> bool:
     cleaned = _normalize_for_intent(question)
     if not cleaned:
         return False
+    # Never hijack explicit explain/transform-previous cues as retry
+    if any(
+        tok in cleaned
+        for tok in ("jawapan tadi", "previous answer", "earlier answer", "terangkan semula")
+    ):
+        return False
     words = cleaned.split()
     if cleaned in _RETRY_EXACT:
         return True
@@ -576,12 +570,62 @@ def is_retry_cue(question: str) -> bool:
     return False
 
 
+_STYLE_ONLY_EXPLAIN_CUES = frozenset(
+    {
+        "simple terms",
+        "plain english",
+        "plain language",
+        "layman",
+        "eli5",
+        "lebih mudah",
+        "secara mudah",
+        "secara ringkas",
+        "mudah faham",
+        "in bm",
+        "in malay",
+        "dalam bm",
+        "dalam bahasa melayu",
+        "in english",
+        "dalam bahasa inggeris",
+    }
+)
+_EXPLAIN_PREV_ANAPHORA_RE = re.compile(
+    r"\b(?:that|this|it|those|these|them|previous|earlier|above|last|answer|reply|"
+    r"tadi|itu|ini|tersebut|jawapan|sebelumnya|maksudnya)\b",
+    flags=re.IGNORECASE,
+)
+
+
 def is_explain_previous_cue(question: str) -> bool:
-    """Return True if the user is asking to clarify/simplify/translate the prior answer."""
+    """Return True iff the user asks to clarify/simplify/translate a PREVIOUS answer.
+
+    Guards against B3 false positives such as `"Explain HTTP 429 in simple terms."`
+    where `"in simple terms"` modifies a brand-new standalone subject rather than
+    the previous turn.
+    """
     cleaned = _normalize_for_intent(question)
     if not cleaned:
         return False
-    if any(cue in cleaned for cue in _EXPLAIN_PREVIOUS_CUES):
+    if "terangkan semula jawapan tadi" in cleaned or "jawapan tadi" in cleaned:
+        return True
+    for cue in _EXPLAIN_PREVIOUS_CUES:
+        if cue not in cleaned:
+            continue
+        if cue in _STYLE_ONLY_EXPLAIN_CUES:
+            # Style-only cues require either an anaphoric marker ("that", "it", "tadi")
+            # OR being the entire short utterance (e.g., "in BM please", "ringkaskan").
+            if _EXPLAIN_PREV_ANAPHORA_RE.search(cleaned):
+                return True
+            if re.match(
+                r"^(?:explain|terangkan|jelaskan|huraikan|define|describe)"
+                r"\s+(?!(?:in|dalam|secara|lagi|semula|this|that|it|the\s+previous|previous|earlier)\b)\w+",
+                cleaned,
+            ):
+                continue
+            words = cleaned.split()
+            if len(words) <= 5:
+                return True
+            continue
         return True
     words = cleaned.split()
     if "apa maksud" in cleaned and len(words) <= 5:
@@ -833,6 +877,21 @@ class RAGAgentNodes:
             has_prior_grounded_answer=has_prior_grounded,
             prior_turn_failed_or_refused=prior_failed_or_refused,
         )
+        # Never downgrade an FTS5-verified retrieval query back to `direct` inside LangGraph.
+        if route == "direct" and state.get("route") in {
+            "single_collection",
+            "multi_doc_compare",
+            "followup_lookup",
+            "retry_previous",
+        }:
+            pre_dec = decide_conversation_action(
+                state["question"],
+                chat_history=history,
+                has_prior_grounded_answer=has_prior_grounded,
+                prior_turn_failed_or_refused=prior_failed_or_refused,
+            )
+            if pre_dec.needs_workspace_probe:
+                route = state["route"]
 
         effective_question = state["question"]
         if route == "retry_previous":
@@ -1717,6 +1776,10 @@ class RAGAgentNodes:
         prompt_tokens = 0
         completion_tokens = 0
         ttft_ms = 0
+        truncated = False
+        req_rmode = state.get("reasoning_mode", "disabled")
+        req_reffort = state.get("reasoning_effort", "none")
+        req_max_tokens = int(state.get("max_output_tokens", 768) or 768)
 
         social_intro = state.get("social_intro", "")
         if social_intro:
@@ -1724,7 +1787,22 @@ class RAGAgentNodes:
             emitted_parts.append(social_intro)
             await _emit(config, WorkflowEvent(event_type="token", delta=social_intro))
 
-        async for chunk in self._llm.stream_answer(messages):
+        try:
+            sig = inspect.signature(self._llm.stream_answer)
+            params = sig.parameters
+            has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+        except (TypeError, ValueError):
+            params = {}
+            has_var_kw = False
+        gen_kwargs: dict[str, Any] = {}
+        if has_var_kw or "reasoning_mode" in params:
+            gen_kwargs["reasoning_mode"] = req_rmode
+        if has_var_kw or "reasoning_effort" in params:
+            gen_kwargs["reasoning_effort"] = req_reffort
+        if has_var_kw or "max_output_tokens" in params:
+            gen_kwargs["max_output_tokens"] = req_max_tokens
+
+        async for chunk in self._llm.stream_answer(messages, **gen_kwargs):
             if chunk.delta:
                 safe_delta = guard.feed(chunk.delta) if guard is not None else chunk.delta
                 if safe_delta:
@@ -1736,6 +1814,16 @@ class RAGAgentNodes:
                 cache_hit_tokens = chunk.cache_hit_tokens
                 prompt_tokens = chunk.prompt_tokens
                 completion_tokens = chunk.completion_tokens
+                if getattr(chunk, "truncated", False):
+                    truncated = True
+
+        if truncated:
+            trunc_note = (
+                "\n\n*(Note: This response reached the configured output token limit "
+                "and may be incomplete. Ask a narrower follow-up if needed.)*"
+            )
+            emitted_parts.append(trunc_note)
+            await _emit(config, WorkflowEvent(event_type="token", delta=trunc_note))
 
         if guard is not None:
             tail = guard.flush()
@@ -1794,6 +1882,8 @@ class RAGAgentNodes:
             "completion_tokens": completion_tokens,
             "ttft_ms": ttft_ms,
             "refusal_triggered": False,
+            "provider_call_count": int(state.get("provider_call_count", 0) or 0) + 1,
+            "truncated": truncated,
         }
 
     async def graceful_refusal(

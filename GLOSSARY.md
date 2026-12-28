@@ -54,8 +54,14 @@ The per-request retrieval strategy selectable in `/chat` and `/studio`:
 - `fast` (UI label: **`Fast RAG`**): Level 2 bounded LangGraph state machine (`max_retries=2`) with deterministic routing and ONNX cross-encoder 3-band confidence gating.
 - `agentic` (UI label: **`Agentic Tools`**): Level 3 bounded native tool-calling loop (`max_steps=5`) executing up to 4 strictly read-only, collection-scoped tools.
 
-### `ConversationDecision` (`v3.2.2`)
-Typed pre-retrieval routing record produced by `decide_conversation_action()` (`backend/app/agents/conversation_router.py`) and shared by both `Fast RAG` and `Agentic Tools`. Classifies every incoming turn into an explicit `action` (`social`, `identity`, `product_help`, `workspace_metadata`, `mixed`, `retrieve`, `followup`, `explain_previous`, `retry_previous`, `clarify`, `out_of_scope`), strips standalone greeting wrappers without losing factual clauses, preserves `language` and `scope`, and sets `needs_evidence` so zero-LLM social/help/metadata turns skip embeddings, Qdrant search, reranking, and owner-funded model billing.
+### `ConversationDecision` (`v3.2.2`) & `ConversationPolicyDecision` (`v3.3.0` RC)
+Typed pre-retrieval routing record produced by `decide_conversation_action()` (`backend/app/agents/conversation_router.py`, modularized under `backend/app/agents/routing/`) and validated into `ConversationPolicyDecision` (`backend/app/agents/routing/decision_contract.py`). Shared by both `Fast RAG` and `Agentic Tools`. Separates `action`, `scope_decision`, `evidence_requirement`, `context_requirement`, `inference_requirement`, `allowed_tools`, `response_budget`, `reasoning_policy`, and `billing_responsibility` so zero-LLM social/help/metadata/out-of-scope turns skip embeddings, Qdrant search, reranking, and owner-funded model billing while rejecting contradictory policy states. No unrestricted `direct_general` action exists.
+
+### `StageTelemetry` (`v3.3.0` RC)
+Sanitized per-turn observability payload (`backend/app/schemas/telemetry.py`) emitted on SSE `done` events. Separates `provider_ttft_ms` from `user_visible_ttft_ms`, records `None` for unmeasurable stages (never fabricating zeros), and excludes secrets, document text, and private `reasoning_content`.
+
+### `ResponseSegment` (`v3.3.0` RC)
+Typed answer segment (`social_text`, `verified_claim`, `product_metadata`, `grounded_transform`, `partial_refusal`, `technical_error`) attached to SSE `done` events to preserve citation boundaries across mixed requests (for example, policy question plus out-of-scope coding request).
 
 ### `RuntimeCapabilities` (`v3.2.2`)
 Safe, secret-free JSON view returned by `GET /api/v1/capabilities` reflecting live runtime configuration and caller permissions (`app_version`, `public_demo_mode`, `public_demo_readonly_kb`, `can_upload_documents`, `can_manage_kb`, `studio_requires_auth`, `studio_authorized`, `server_local_configured`, `server_cloud_configured`, `default_inference_mode`, `supported_languages`, `byok_allowed_hosts_enforced`, and `accessible_collections`). Drives both deterministic backend help replies and permission-aware frontend controls with safe fallback when talking to older backends.

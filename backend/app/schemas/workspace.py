@@ -122,18 +122,18 @@ class TabularDatasetRecord(BaseModel):
 
 
 class ChatSessionRead(BaseModel):
-    """Persisted conversation thread scoped to one Collection."""
+    """Persisted conversation thread (collection_id nullable for empty/social threads)."""
 
     model_config = ConfigDict(from_attributes=True)
 
     session_id: str
-    collection_id: str
+    collection_id: str | None = None
     title: str
     created_at: datetime
 
 
 class ChatMessageRead(BaseModel):
-    """Persisted user or assistant turn with citations and inference telemetry."""
+    """Persisted user or assistant turn with citations, provenance, and inference telemetry."""
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -146,6 +146,9 @@ class ChatMessageRead(BaseModel):
     agent_trace: list[dict[str, Any]] = Field(default_factory=list)
     cache_hit_tokens: int = 0
     latency_ms: int = 0
+    response_provenance: str = "legacy_unknown"
+    source_message_id: str | None = None
+    segments: list[dict[str, Any]] = Field(default_factory=list)
     created_at: datetime
 
 
@@ -187,7 +190,7 @@ class FeedbackExportItem(BaseModel):
     feedback_id: str
     message_id: str
     session_id: str
-    collection_id: str
+    collection_id: str | None = None
     rating: Literal["up", "down"]
     comment: str
     question: str

@@ -258,6 +258,7 @@ def test_whole_word_matching_prevents_ot_matching_bot() -> None:
         "Hello bot",
         "Who are you?",
         "Terima kasih",
+        "hai. introduce sikit pasal kau",
     ],
 )
 async def test_social_identity_and_help_skip_model_search_and_charge_in_both_modes(
@@ -313,6 +314,9 @@ async def test_social_identity_and_help_skip_model_search_and_charge_in_both_mod
             assert len(done) == 1
             assert done[0]["refusal_triggered"] is False
             assert cites and cites[-1]["sources"] == []
+            if prompt == "hai. introduce sikit pasal kau":
+                assert done[0]["conversation_action"] == "identity"
+                assert "Saya" in tokens and "Rara" in tokens and len(tokens) < 240
             # Zero model calls, zero embeddings, zero vector searches, zero reranks, zero spend!
             assert llm.stream_call_count == 0
             assert llm.structured_call_count == 0
@@ -361,7 +365,7 @@ async def test_empty_workspace_identity_and_capabilities_endpoint(tmp_path: Path
             cap_resp = await client.get("/api/v1/capabilities")
             assert cap_resp.status_code == 200
             caps = cap_resp.json()
-            assert caps["app_version"] == "3.2.3"
+            assert caps["app_version"] == "3.3.0"
             assert caps["public_demo_mode"] is True
             assert caps["can_upload_documents"] is False
             assert caps["server_local_configured"] is False
@@ -548,14 +552,14 @@ async def test_upload_qwen_mixed_ambiguity_scope_and_quota_scenarios(tmp_path: P
             assert "which type of claim" in t044.lower()
             assert llm.stream_call_count == 0
 
-            # R045: Out-of-scope weather -> scope guidance, 0 LLM calls, 0 search calls
+            # R045: Out-of-scope weather -> v3.3.0 standard refusal template, 0 LLM/search calls
             r045 = await client.post(
                 "/api/v1/chat/stream",
                 json={"collection_id": "auto", "question": "What is the weather today?"},
             )
             assert r045.status_code == 200
             t045 = "".join(p["delta"] for n, p in _parse_sse(r045.text) if n == "token")
-            assert "web" in t045.lower()
+            assert "outside my scope" in t045.lower()
             assert llm.stream_call_count == 0
             assert len(vector_repo.search_calls) == 0
 

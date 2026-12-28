@@ -179,6 +179,51 @@ export interface CitationsEventPayload {
   citation_mode?: CitationMode;
 }
 
+export interface StageTelemetry {
+  intent?: string | null;
+  effective_route?: string | null;
+  reason_code?: string | null;
+  task_type?: string | null;
+  evidence_source?: string | null;
+  context_policy?: string | null;
+  response_provenance?: string | null;
+  workspace_probe_ms?: number | null;
+  router_ms?: number | null;
+  embedding_ms?: number | null;
+  retrieval_ms?: number | null;
+  reranker_ms?: number | null;
+  provider_ttft_ms?: number | null;
+  user_visible_ttft_ms?: number | null;
+  total_latency_ms?: number | null;
+  provider_call_count?: number | null;
+  tool_call_count?: number | null;
+  retry_count?: number | null;
+  input_tokens?: number | null;
+  output_tokens?: number | null;
+  cached_tokens?: number | null;
+  reasoning_mode?: string | null;
+  reasoning_effort?: string | null;
+  estimated_cost_usd?: number | null;
+  cost_source?: "provider_reported" | "estimated" | "zero_deterministic" | "unknown" | null;
+  quota_consumed?: boolean | null;
+  cold_start?: boolean | null;
+}
+
+export interface ResponseSegment {
+  type:
+    | "social_text"
+    | "verified_claim"
+    | "retrieved_reference"
+    | "product_metadata"
+    | "grounded_transform"
+    | "partial_refusal"
+    | "insufficient_evidence"
+    | "budget_exhausted"
+    | "technical_error";
+  text: string;
+  citations: string[];
+}
+
 export interface DoneEventPayload {
   message_id: string;
   session_id: string;
@@ -203,6 +248,8 @@ export interface DoneEventPayload {
   attempts?: AttemptTraceRecord[];
   conversation_action?: string | null;
   refusal_reason?: string | null;
+  telemetry?: StageTelemetry | null;
+  segments?: ResponseSegment[] | null;
 }
 
 export interface ErrorEventPayload {
@@ -221,7 +268,7 @@ export type SSEEvent =
 
 export interface ChatSessionRead {
   session_id: string;
-  collection_id: string;
+  collection_id: string | null;
   title: string;
   created_at: string;
 }
@@ -236,6 +283,9 @@ export interface ChatMessageRead {
   agent_trace: NodeStatusEventPayload[];
   cache_hit_tokens: number;
   latency_ms: number;
+  response_provenance?: string;
+  source_message_id?: string | null;
+  segments?: ResponseSegment[];
   created_at: string;
 }
 

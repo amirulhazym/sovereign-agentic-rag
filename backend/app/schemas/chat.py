@@ -5,6 +5,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.agents.validators import CitationItem
+from app.schemas.telemetry import StageTelemetry
 from app.services.parsers.base import SupportedDocType
 
 
@@ -52,6 +53,26 @@ class CitationsEventPayload(BaseModel):
     citation_mode: Literal["inline", "retrieved_reference", "none"] = "inline"
 
 
+class ResponseSegment(BaseModel):
+    """Typed response segment preserving source boundaries across mixed requests."""
+
+    model_config = ConfigDict(frozen=True)
+
+    type: Literal[
+        "social_text",
+        "verified_claim",
+        "retrieved_reference",
+        "product_metadata",
+        "grounded_transform",
+        "partial_refusal",
+        "insufficient_evidence",
+        "budget_exhausted",
+        "technical_error",
+    ]
+    text: str
+    citations: list[str] = Field(default_factory=list)
+
+
 class DoneEventPayload(BaseModel):
     """Payload for SSE `event: done`."""
 
@@ -80,6 +101,8 @@ class DoneEventPayload(BaseModel):
     attempts: list[dict[str, Any]] = Field(default_factory=list)
     conversation_action: str | None = None
     refusal_reason: str | None = None
+    telemetry: StageTelemetry | None = None
+    segments: list[ResponseSegment] | None = None
 
 
 class ErrorEventPayload(BaseModel):

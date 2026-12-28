@@ -129,6 +129,9 @@ class AgenticRAGWorkflow:
         doc_type_filter: str | None = None,
         can_upload_documents: bool = True,
         social_intro: str = "",
+        reasoning_mode: Literal["auto", "disabled", "enabled"] = "disabled",
+        reasoning_effort: Literal["none", "low", "high", "max"] = "none",
+        max_output_tokens: int = 768,
     ) -> AsyncIterator[WorkflowEvent]:
         """Execute LangGraph workflow and yield live node_status, token, citations, and done."""
         start_time = time.perf_counter()
@@ -183,6 +186,11 @@ class AgenticRAGWorkflow:
             "prompt_tokens": 0,
             "completion_tokens": 0,
             "ttft_ms": 0,
+            "reasoning_mode": reasoning_mode,
+            "reasoning_effort": reasoning_effort,
+            "max_output_tokens": max_output_tokens,
+            "provider_call_count": 0,
+            "truncated": False,
         }
 
         final_holder: dict[str, RAGGraphState] = {}
@@ -235,6 +243,10 @@ class AgenticRAGWorkflow:
                 fallback_applied=bool(final_state.get("fallback_applied", False)),
                 rewritten_queries=list(final_state.get("previous_queries", [])),
                 attempt_traces=final_state.get("attempt_traces", []),
+                provider_call_count=int(final_state.get("provider_call_count", 0) or 0),
+                effective_reasoning_mode=final_state.get("reasoning_mode", reasoning_mode),
+                effective_reasoning_effort=final_state.get("reasoning_effort", reasoning_effort),
+                truncated=bool(final_state.get("truncated", False)),
             )
         finally:
             if not runner.done():

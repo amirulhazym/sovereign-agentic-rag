@@ -98,16 +98,23 @@ async def stream_chat(
         and settings.rate_limit_exempt_local_mode
         and not settings.public_demo_mode
     )
-    is_deterministic_exempt = (
-        not prepared.decision.needs_evidence
+    # Decouple billing from `needs_evidence`: use validated backend policy decision!
+    is_zero_llm_policy = (
+        prepared.policy is not None
+        and prepared.policy.billing_responsibility == "zero_deterministic"
         and settings.rate_limit_exempt_deterministic_replies
     )
-    if is_deterministic_exempt:
+    if is_zero_llm_policy:
         quota = await rate_limiter.ainspect(client_ip, has_byok_key=bool(byok_key))
     else:
+        # F11: derive spend reservation from effective validated policy, not raw rag_mode
+        is_effective_agentic = (
+            prepared.policy is not None
+            and prepared.policy.inference_requirement == "agentic_tools"
+        )
         reserve_cost = (
             DEFAULT_AGENTIC_RESERVE_USD
-            if payload.rag_mode == "agentic"
+            if is_effective_agentic
             else DEFAULT_FAST_RAG_RESERVE_USD
         )
         quota = await rate_limiter.aconsume(
@@ -156,6 +163,14 @@ async def stream_chat(
             decision=prepared.decision,
             capabilities=capabilities,
             persist_session=prepared.persist_session,
+            router_ms=prepared.router_ms,
+            workspace_probe_ms=prepared.workspace_probe_ms,
+            quota_consumed=(
+                False
+                if is_zero_llm_policy
+                else (effective_mode == "CLOUD_API" and not bool(byok_key))
+            ),
+            policy=prepared.policy,
         ),
         media_type="text/event-stream",
         headers=response_headers,
