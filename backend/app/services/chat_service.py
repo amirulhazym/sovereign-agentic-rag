@@ -353,6 +353,14 @@ class ChatService:
         mode: Literal["LOCAL_ONPREM", "CLOUD_API"] = (
             request.inference_mode or self._default_mode
         )
+        # Always validate BYOK outbound URLs immediately (fail-closed 403 SSRF protection)
+        if byok_override is not None and self._security is not None:
+            override_cfg_pre = self._llm_registry.resolve_override_config(byok_override)
+            validate_byok_mode_compatibility(override_cfg_pre, mode)
+            self._security.validate_outbound_provider_url(
+                override_cfg_pre.base_url,
+                provider_type=override_cfg_pre.provider_type,
+            )
         requested_session_id = request.session_id
         explicit_scope = request.collection_id not in {"auto", "all"}
 

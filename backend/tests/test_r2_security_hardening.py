@@ -303,7 +303,7 @@ def test_r2_ssrf_guard_and_provider_test_rate_limit_and_ip_spoof_resistance(
             headers={"X-Forwarded-For": "198.51.100.99"},
             json={
                 "collection_id": "auto",
-                "question": "Spoofed IP bypass attempt",
+                "question": "What is the hotel cap? (2)",
                 "inference_mode": "CLOUD_API",
             },
         )
