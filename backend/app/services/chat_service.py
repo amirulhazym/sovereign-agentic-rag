@@ -180,6 +180,44 @@ def compress_chat_history(
     return [summary_msg, *recent]
 
 
+def _inference_question(text: str) -> str:
+    """Reapply scope policy to persisted questions, including pre-upgrade sessions."""
+    decision = decide_conversation_action(text)
+    if decision.action in {"out_of_scope", "security_refusal"}:
+        return ""
+    if decision.action == "mixed":
+        return decision.factual_subquery.strip()
+    return text.strip()
+
+
+def _inference_answer(record: ChatMessageRead) -> str:
+    if record.segments:
+        return "\n\n".join(
+            str(segment.get("text", "")).strip()
+            for segment in record.segments
+            if segment.get("type") != "partial_refusal"
+        )
+    return record.content.strip()
+
+
+def _inference_history(records: list[ChatMessageRead]) -> list[ChatMessage]:
+    """Project complete pairs before compression. Keep the display transcript intact."""
+    history: list[ChatMessage] = []
+    for user, reply in zip(records, records[1:], strict=False):
+        if user.role != "user" or reply.role != "assistant":
+            continue
+        if reply.response_provenance in {"out_of_scope", "security_refusal"}:
+            continue
+        question = _inference_question(user.content)
+        answer = _inference_answer(reply)
+        if question and answer:
+            history.extend([
+                ChatMessage(role="user", content=question),
+                ChatMessage(role="assistant", content=answer),
+            ])
+    return history
+
+
 def _is_refusal_record(msg: ChatMessageRead) -> bool:
     if msg.role != "assistant":
         return False
@@ -251,6 +289,7 @@ class ChatService:
         )
         prior_was_oos = (
             last_record.role == "assistant"
+            and not last_record.citations
             and (
                 last_record.response_provenance in {"out_of_scope", "security_refusal"}
                 or "outside my scope" in last_record.content.lower()
@@ -264,7 +303,7 @@ class ChatService:
         for rec in reversed(prior_records):
             if rec.role != "user":
                 continue
-            text = rec.content.strip()
+            text = _inference_question(rec.content)
             if not text:
                 continue
             if is_greeting_only(text) or is_retry_cue(text) or is_explain_previous_cue(text):
@@ -300,7 +339,7 @@ class ChatService:
 
         if grounded_rec is None or not hydrate_parents:
             return PriorTurnContext(
-                prior_grounded_answer=grounded_rec.content.strip() if grounded_rec else "",
+                prior_grounded_answer=_inference_answer(grounded_rec) if grounded_rec else "",
                 prior_grounded_message_id=grounded_rec.message_id if grounded_rec else None,
                 prior_grounded_citations=list(grounded_rec.citations) if grounded_rec else [],
                 prior_last_assistant_provenance=last_asst_prov,
@@ -364,7 +403,7 @@ class ChatService:
             )
 
         return PriorTurnContext(
-            prior_grounded_answer=grounded_rec.content.strip(),
+            prior_grounded_answer=_inference_answer(grounded_rec),
             prior_grounded_parents=scored_parents,
             prior_grounded_message_id=grounded_rec.message_id,
             prior_grounded_citations=list(grounded_rec.citations),
@@ -433,10 +472,7 @@ class ChatService:
         light_ctx = await self._build_prior_turn_context(
             prior_records, fallback_cid, hydrate_parents=False
         )
-        raw_history = [
-            ChatMessage(role=msg.role, content=msg.content) for msg in prior_records
-        ]
-        sanitized_history = sanitize_chat_history(raw_history)
+        sanitized_history = _inference_history(prior_records)
         chat_history = compress_chat_history(sanitized_history)
 
         has_grounded_prior = bool(light_ctx.prior_grounded_answer)
@@ -1288,8 +1324,9 @@ class ChatService:
                         and not event.refusal_triggered
                     )
                     has_any_evidence = has_inline_citations or has_retrieved_refs
+                    budget_stop = (event.refusal_reason or "").startswith("execution_budget_")
                     computed_provenance = (
-                        "insufficient_evidence"
+                        ("budget_exhausted" if budget_stop else "insufficient_evidence")
                         if (event.refusal_triggered or not has_any_evidence)
                         else (
                             "grounded_transform"
@@ -1352,7 +1389,7 @@ class ChatService:
                         # F07/R2-05: never mark non-refusal text as verified_claim without evidence!
                         segments.append(
                             ResponseSegment(
-                                type="partial_refusal",
+                                type="budget_exhausted" if budget_stop else "insufficient_evidence",
                                 text=body_text,
                                 citations=[],
                             )
