@@ -12,11 +12,17 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.agents.routing.language import InputScriptClass, detect_language, inspect_input_script
+from app.agents.routing.language import (
+    InputScriptClass,
+    detect_language,
+    inspect_input_script,
+    normalize_unicode_text,
+)
 from app.agents.routing.scope import (
     build_non_supported_script_reply,
     build_out_of_scope_refusal,
     classify_scope,
+    is_provenance_query,
 )
 from app.agents.routing.social import (
     SocialSubtype,
@@ -32,6 +38,7 @@ ConversationAction = Literal[
     "identity",
     "product_help",
     "workspace_metadata",
+    "provenance",
     "mixed",
     "retrieve",
     "followup",
@@ -114,13 +121,18 @@ class ConversationDecision(BaseModel):
     script_class: InputScriptClass = "supported"
     original_text: str = ""
     partial_oos_refusal: bool = False
+    needs_workspace_probe: bool = False
+    has_prior_turn: bool = False
+    has_prior_grounded: bool = False
 
 
 _IDENTITY_RE = re.compile(
     r"\b(?:"
-    r"who\s+are\s+you|what\s+are\s+you|tell\s+me\s+about\s+(?:you|yourself)|"
+    r"who\s+are\s+you|what\s+are\s+you|what(?:'s|\s+is)\s+your\s+name|"
+    r"tell\s+me\s+about\s+(?:you|yourself)|"
     r"introduce\s+yourself|about\s+yourself|"
-    r"siapa\s+(?:anda|awak|kamu)|apa\s+(?:anda|awak)|"
+    r"siapa\s+(?:anda|awak|kamu|nama\s+(?:anda|awak|kamu|kau))|"
+    r"apa\s+(?:anda|awak|nama\s+(?:anda|awak|kamu|kau))|"
     r"ceritakan\s+tentang\s+(?:anda|awak|diri)|kenalkan\s+diri"
     r")\b",
     flags=re.IGNORECASE,
@@ -156,7 +168,11 @@ _PRODUCT_HELP_GENERAL_RE = re.compile(
     r"apa(?:kah)?\s+(?:yang\s+)?boleh\s+(?:saya|aku|kami)\s+tanya|"
     r"boleh(?:kah)?\s+(?:bantu|tolong)(?:\s+(?:saya|aku|kami))?|"
     r"apa(?:kah)?\s+(?:fungsi|keupayaan|kelebihan|ciri(?:\s+ciri)?)(?:\s+(?:anda|awak|kamu|kau))?|"
-    r"(?:boleh\s+)?(?:explain|terangkan|jelaskan|ceritakan)\s+(?:apa(?:\s+yang)?\s+)?(?:anda|awak|kamu|kau)\s+boleh\s+(?:bantu|buat|tolong)(?:\s+apa)?|"
+    r"(?:boleh\s+|tolong\s+|can\s+you\s+)?(?:explain|terangkan|jelaskan|ceritakan)\s+"
+    r"(?:apa(?:\s+yang)?\s+)?(?:(?:fungsi|keupayaan|cara\s+guna)\s+(?:rara|anda|awak|kamu|aplikasi\s+ni|sistem\s+ni)|"
+    r"(?:anda|awak|kamu|kau|rara)\s+boleh\s+(?:bantu|buat|tolong)(?:\s+apa)?)|"
+    r"(?:i\s+just\s+(?:found|opened|started|discovered)\s+this\s+(?:app|tool|site|workspace)[\s,.!?]*)?"
+    r"how\s+does\s+(?:it|this(?:\s+app|\s+tool|\s+system)?)\s+work|"
     r"macam\s+mana\s+(?:nak|cara)\s+guna|"
     r"bagaimana\s+(?:anda|awak|kamu|kau)\s+berfungsi|"
     r"boleh\s+tolong\s+apa|"
@@ -310,7 +326,7 @@ def _split_mixed_supported_and_oos(text: str) -> tuple[str, bool] | None:
 
 
 def _normalize_text(text: str) -> str:
-    cleaned = re.sub(r"[^a-zA-Z0-9_\s]", " ", text.lower())
+    cleaned = re.sub(r"[^a-zA-Z0-9_\s]", " ", normalize_unicode_text(text).lower())
     return re.sub(r"\s+", " ", cleaned).strip()
 
 
@@ -402,9 +418,19 @@ def decide_conversation_action(
         is_retry_cue,
     )
 
-    original = question.strip()
+    original = normalize_unicode_text(question).strip()
     script_class = inspect_input_script(original)
     lang = detect_language(original)
+    history = chat_history or []
+    has_prior_user = any(m.role == "user" and m.content.strip() for m in history)
+    if has_prior_grounded_answer is None:
+        has_prior_grounded_answer = any(
+            m.role == "assistant"
+            and m.content.strip()
+            and not _looks_like_refusal(m.content)
+            for m in history
+        )
+    has_any_prior = has_prior_user or bool(has_prior_grounded_answer)
 
     # 0. Safe handling for empty, punctuation-only, emoji-only, and unsupported scripts
     #    (never blindly treat non-ASCII inputs as greetings!)
@@ -440,6 +466,8 @@ def decide_conversation_action(
             user_name=social.user_name,
             script_class=script_class,
             original_text=original,
+            has_prior_turn=has_any_prior,
+            has_prior_grounded=bool(has_prior_grounded_answer),
         )
 
     # Strip leading greeting wrapper strictly for non-social mixed/factual messages
@@ -464,14 +492,37 @@ def decide_conversation_action(
     lang = detect_language(remainder if remainder.strip() else original)
     cleaned_rem = _normalize_text(remainder)
 
-    history = chat_history or []
-    has_prior_user = any(m.role == "user" and m.content.strip() for m in history)
-    if has_prior_grounded_answer is None:
-        has_prior_grounded_answer = any(
-            m.role == "assistant"
-            and m.content.strip()
-            and not _looks_like_refusal(m.content)
-            for m in history
+    # 1.5 Provenance query ("Where did you get that?", "Dari mana dapat jawapan tu?")
+    #     Uses persisted citation provenance directly instead of running KB retrieval!
+    if is_provenance_query(remainder):
+        if has_prior_grounded_answer:
+            return ConversationDecision(
+                action="provenance",
+                intent_route="direct",
+                language=lang,
+                factual_subquery="",
+                scope=scope,
+                needs_evidence=False,
+                reason_code="provenance_lookup",
+                greeting_prefix_stripped=greeting_stripped,
+                script_class=script_class,
+                original_text=original,
+                has_prior_turn=has_any_prior,
+                has_prior_grounded=True,
+            )
+        return ConversationDecision(
+            action="clarify",
+            intent_route="direct",
+            language=lang,
+            factual_subquery="",
+            scope=scope,
+            needs_evidence=False,
+            reason_code="provenance_no_prior_source",
+            greeting_prefix_stripped=greeting_stripped,
+            script_class=script_class,
+            original_text=original,
+            has_prior_turn=has_any_prior,
+            has_prior_grounded=False,
         )
 
     # 2. Check identity / product help / workspace metadata (and detect mixed prompts!)
@@ -836,18 +887,49 @@ def decide_conversation_action(
                     original_text=original,
                 )
 
-    # 9. Default: factual retrieval
+    # 9. Do NOT unconditionally route every unknown utterance into expensive RAG!
+    #    Strong enterprise/policy cues retrieve immediately; genuinely uncertain queries
+    #    flag `needs_workspace_probe=True` so ChatService consults authorized FTS5 first
+    #    and falls back to concise clarification when no workspace signal exists (F02/F03).
+    has_domain_cue = bool(_FACTUAL_DOMAIN_WORD_RE.search(cleaned_rem))
+    has_explicit_org_anchor = bool(
+        re.search(
+            r"\b(?:our|company|enterprise|internal|workspace|document|doc|docs|file|policy|"
+            r"polisi|dasar|dokumen|syarikat|sop|runbook|handbook|guideline|manual|collection|"
+            r"koleksi|according\s+to|mengikut|dalam\s+dokumen|di\s+sini)\b",
+            cleaned_rem,
+        )
+    )
+    if has_domain_cue or has_explicit_org_anchor:
+        return ConversationDecision(
+            action="retrieve",
+            intent_route="single_collection",
+            language=lang,
+            factual_subquery=remainder,
+            scope=scope,
+            needs_evidence=True,
+            reason_code="factual_retrieval",
+            greeting_prefix_stripped=greeting_stripped,
+            script_class=script_class,
+            original_text=original,
+            has_prior_turn=has_any_prior,
+            has_prior_grounded=bool(has_prior_grounded_answer),
+        )
+
     return ConversationDecision(
-        action="retrieve",
-        intent_route="single_collection",
+        action="clarify",
+        intent_route="direct",
         language=lang,
         factual_subquery=remainder,
         scope=scope,
-        needs_evidence=True,
-        reason_code="factual_retrieval",
+        needs_evidence=False,
+        reason_code="uncertain_scope_needs_probe",
         greeting_prefix_stripped=greeting_stripped,
         script_class=script_class,
         original_text=original,
+        needs_workspace_probe=True,
+        has_prior_turn=has_any_prior,
+        has_prior_grounded=bool(has_prior_grounded_answer),
     )
 
 
@@ -945,6 +1027,19 @@ def build_deterministic_reply(
             match,
             language=lang,
             original_text=decision.original_text,
+            has_prior_turn=decision.has_prior_turn,
+            has_prior_grounded=decision.has_prior_grounded,
+        )
+
+    if decision.action == "clarify" and decision.reason_code == "uncertain_scope_needs_probe":
+        if lang == "ms":
+            return (
+                "Boleh jelaskan sedikit? Adakah anda ingin bertanya tentang topik dalam "
+                "dokumen ruang kerja anda?"
+            )
+        return (
+            "Could you clarify a bit? Are you asking about a topic or policy inside your "
+            "workspace documents?"
         )
 
     if decision.action == "workspace_metadata":

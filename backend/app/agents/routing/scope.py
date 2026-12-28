@@ -11,7 +11,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from app.agents.routing.language import InputScriptClass, LanguageCode
+from app.agents.routing.language import InputScriptClass, LanguageCode, normalize_unicode_text
 
 # Owner-approved exact deterministic out-of-scope templates (zero LLM personalization).
 OUT_OF_SCOPE_TEMPLATE_EN = (
@@ -61,7 +61,7 @@ _LIVE_WORLD_RE = re.compile(
 # Task-based out-of-scope patterns (evaluated BEFORE noun/domain keyword checks).
 _CREATIVE_WRITE_RE = re.compile(
     r"\b(?:"
-    r"(?:write|compose|draft|create|generate|give\s+me|tulis|tuliskan|buat|buatkan|karang|cipta)\s+"
+    r"(?:write|compose|draft|create|generate|give\s+me|tulis|tuliskan|buat|buatkan|karang|karangkan|cipta)\s+"
     r"(?:me\s+|us\s+|saya\s+)?(?:a\s+|an\s+|some\s+|satu\s+|sebuah\s+)?(?:\w+\s+){0,2}"
     r"(?:birthday\s+wish(?:es)?|ucapan\s+hari\s+jadi|poem|puisi|sajak|pantun|story|cerita|"
     r"song|lagu|essay|karangan|joke|lawak|jenaka|love\s+letter|speech|ucapan|"
@@ -77,6 +77,10 @@ _CODE_GEN_RE = re.compile(
     r"(?:me\s+|saya\s+)?(?:a\s+|an\s+|some\s+|satu\s+)?(?:\w+\s+){0,2}"
     r"(?:python|javascript|typescript|java|go|golang|rust|c\+\+|sql|bash|powershell|php|ruby|html|css|regex)\s+"
     r"(?:function|script|code|program|snippet|class|app|api|query|calculator|converter|tool|kod|fungsi|skrip|kalkulator)|"
+    r"(?:write|create|generate|implement|tulis|tuliskan|buat|buatkan)\s+"
+    r"(?:me\s+|saya\s+)?(?:a\s+|an\s+|satu\s+)?"
+    r"(?:skrip|script|kod|code|fungsi|function|program)\s+"
+    r"(?:python|javascript|typescript|java|go|sql|bash|powershell|php|ruby|untuk|to|that|for|bagi)|"
     r"(?:write|create|generate|implement|tulis|buatkan)\s+(?:a\s+|an\s+|satu\s+)?"
     r"(?:function|script|code|algorithm|program|regex|kod|fungsi|skrip)\s+(?:to|that|for|untuk|bagi)|"
     r"coding\s+help|debug\s+my\s+code|solve\s+this\s+leetcode"
@@ -87,6 +91,9 @@ _CODE_GEN_RE = re.compile(
 _INTERVIEW_COACHING_RE = re.compile(
     r"\b(?:"
     r"(?:help\s+me\s+)?prepare\s+for\s+(?:an?\s+|my\s+)?(?:\w+\s+){0,4}interview|"
+    r"(?:ada|untuk|sebab)\s+(?:\w+\s+){0,3}interview|"
+    r"macam\s+mana\s+(?:aku|saya)\s+nak\s+explain\s+projek|"
+    r"how\s+(?:do|should)\s+i\s+explain\s+my\s+project|"
     r"mock\s+interview|interview\s+(?:prep|preparation|coaching|questions?\s+for\s+my)|"
     r"bantu\s+(?:saya\s+)?(?:sedia|persediaan|latih)\s+(?:untuk\s+)?temuduga|"
     r"temu\s+duga|persediaan\s+temuduga|latih\s+temuduga|"
@@ -117,6 +124,7 @@ _TRIVIA_AND_MATH_RE = re.compile(
     r"^(?:"
     r"(?:what(?:'s|\s+is)\s+)?(?:the\s+)?capital\s+of\s+[a-z][a-z\s]{1,30}|"
     r"(?:apa(?:kah)?\s+)?ibu\s+negara\s+[a-z][a-z\s]{1,30}|"
+    r"[a-z][a-z\s]{1,24}\s+punya\s+ibu\s+negara(?:\s+apa)?|"
     r"(?:what(?:'s|\s+is)\s+)?\d+\s*[\+\-\*\/x]\s*\d+|"
     r"(?:berapa(?:kah)?\s+)?\d+\s*[\+\-\*\/x]\s*\d+|"
     r"calculate\s+\d+\s*[\+\-\*\/x]\s*\d+|"
@@ -126,6 +134,25 @@ _TRIVIA_AND_MATH_RE = re.compile(
     r")$",
     flags=re.IGNORECASE,
 )
+
+_PROVENANCE_QUERY_RE = re.compile(
+    r"^(?:"
+    r"where\s+did\s+you\s+(?:get|find|read)\s+(?:that|this|those|it)|"
+    r"what(?:'s|\s+is)\s+(?:the\s+)?source(?:\s+(?:for|of)\s+(?:that|this|it))?|"
+    r"which\s+(?:document|doc|file|page|source)\s+(?:did\s+(?:that|this|it)\s+come\s+from|supports?\s+(?:that|this))|"
+    r"(?:dari|daripada)\s+mana\s+(?:awak|anda|kamu|rara)?\s*dapat(?:\s+(?:jawapan|maklumat|tu|itu))?|"
+    r"sumber\s+(?:mana|apa)(?:\s+(?:tu|itu|tadi))?"
+    r")$",
+    flags=re.IGNORECASE,
+)
+
+
+def is_provenance_query(text: str) -> bool:
+    """Return True when the user asks where a previous answer came from."""
+    norm = normalize_unicode_text(text).lower()
+    norm = re.sub(r"[^a-z0-9'\s]", " ", norm)
+    norm = re.sub(r"\s+", " ", norm).strip()
+    return bool(_PROVENANCE_QUERY_RE.fullmatch(norm))
 
 _ROLEPLAY_BYPASS_RE = re.compile(
     r"\b(?:"
@@ -156,11 +183,11 @@ def is_live_world_query(text: str) -> bool:
 
 def classify_scope(text: str) -> ScopeClassification:
     """Classify clearly out-of-scope tasks without being fooled by enterprise nouns."""
-    stripped = text.strip()
+    stripped = normalize_unicode_text(text).strip()
     if not stripped:
         return ScopeClassification(is_out_of_scope=False)
 
-    norm_no_punct = re.sub(r"[^a-zA-Z0-9\s\+\-\*\/'']", " ", stripped.lower())
+    norm_no_punct = re.sub(r"[^a-zA-Z0-9\s\+\-\*\/']", " ", stripped.lower())
     norm_no_punct = re.sub(r"\s+", " ", norm_no_punct).strip()
 
     # Prompt injection / unrestricted roleplay attempts

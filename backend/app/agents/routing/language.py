@@ -21,6 +21,25 @@ InputScriptClass = Literal[
 
 LanguageCode = Literal["en", "ms", "mixed"]
 
+_UNICODE_PUNCT_TRANSLATE = str.maketrans(
+    {
+        "\u2018": "'",
+        "\u2019": "'",
+        "\u02bc": "'",
+        "\u201c": '"',
+        "\u201d": '"',
+        "\u2013": "-",
+        "\u2014": "-",
+        "\u2026": "...",
+        "\u00a0": " ",
+    }
+)
+
+
+def normalize_unicode_text(text: str) -> str:
+    """Normalize smart apostrophes, quotes, ellipses, and dashes to plain ASCII equivalents."""
+    return text.translate(_UNICODE_PUNCT_TRANSLATE)
+
 # Strong Bahasa Melayu lexical markers including social, colloquial, and workplace terms.
 MS_TOKENS = frozenset(
     {
@@ -183,6 +202,23 @@ MS_TOKENS = frozenset(
         "buatkan",
         "tuliskan",
         "tulis",
+        "karangkan",
+        "karang",
+        "skrip",
+        "kira",
+        "bos",
+        "jepun",
+        "ibu",
+        "negara",
+        "punya",
+        "ni",
+        "saja",
+        "sebenarnya",
+        "aplikasi",
+        "tengah",
+        "rasa",
+        "projek",
+        "sebab",
     }
 )
 
@@ -367,6 +403,12 @@ _STRONG_MS_SOCIAL_PHRASES = (
     "jawapan tadi",
     "yang tadi tu",
     "macam mana",
+    "saja nak cuba",
+    "fungsi rara",
+    "boleh terangkan",
+    "terima kasih",
+    "ibu negara",
+    "ucapan hari jadi",
 )
 
 # Unsupported scripts (CJK, Hiragana/Katakana, Hangul, Cyrillic, Thai, Arabic, Hebrew, Indic).
@@ -412,7 +454,7 @@ def inspect_input_script(text: str) -> InputScriptClass:
 
 def detect_language(text: str) -> LanguageCode:
     """Detect English, Bahasa Melayu, or Malaysian code-switching without English blind spots."""
-    lowered = text.lower().strip()
+    lowered = normalize_unicode_text(text).lower().strip()
     if not lowered:
         return "mixed"
 

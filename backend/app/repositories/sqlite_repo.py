@@ -171,6 +171,7 @@ class ChatMessageORM(Base):
         String(32), default="legacy_unknown", nullable=False
     )
     source_message_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    segments_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utc_now)
 
 
@@ -319,6 +320,13 @@ class SQLiteRepository:
                         "VARCHAR(128) NULL"
                     )
                 )
+            if "segments_json" not in msg_cols:
+                await conn.execute(
+                    text(
+                        "ALTER TABLE chat_messages ADD COLUMN segments_json "
+                        "TEXT NOT NULL DEFAULT '[]'"
+                    )
+                )
 
             # v3.3.0: inspect whether chat_sessions.collection_id is still NOT NULL
             col_info = next((r for r in sess_rows if str(r[1]) == "collection_id"), None)
@@ -396,6 +404,21 @@ class SQLiteRepository:
                 finally:
                     await ac_conn.execute(text("PRAGMA legacy_alter_table=OFF"))
                     await ac_conn.execute(text("PRAGMA foreign_keys=ON"))
+
+        # Safe automatic FTS5 backfill when upgrading an existing DB with indexed documents
+        if self.fts5_enabled:
+            async with self._engine.connect() as conn:
+                doc_count = int(
+                    (await conn.execute(text("SELECT COUNT(*) FROM documents"))).scalar() or 0
+                )
+                fts_count = int(
+                    (
+                        await conn.execute(text("SELECT COUNT(*) FROM workspace_docs_fts"))
+                    ).scalar()
+                    or 0
+                )
+            if doc_count > 0 and fts_count == 0:
+                await self.backfill_workspace_fts()
 
     async def ping(self) -> bool:
         """Verify SQLite database responsiveness for /ready probes."""
@@ -786,6 +809,7 @@ class SQLiteRepository:
         message_id: str | None = None,
         response_provenance: str = "legacy_unknown",
         source_message_id: str | None = None,
+        segments: list[dict[str, Any]] | None = None,
     ) -> ChatMessageRead:
         resolved_id = message_id or f"msg_{uuid4().hex[:12]}"
         row = ChatMessageORM(
@@ -800,6 +824,7 @@ class SQLiteRepository:
             latency_ms=latency_ms,
             response_provenance=response_provenance,
             source_message_id=source_message_id,
+            segments_json=json.dumps(segments or []),
         )
         async with self._session_factory() as session:
             session.add(row)
@@ -1457,5 +1482,6 @@ class SQLiteRepository:
             latency_ms=row.latency_ms,
             response_provenance=getattr(row, "response_provenance", "legacy_unknown"),
             source_message_id=getattr(row, "source_message_id", None),
+            segments=json.loads(getattr(row, "segments_json", "[]") or "[]"),
             created_at=row.created_at,
         )

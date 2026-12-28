@@ -13,7 +13,7 @@ import re
 from dataclasses import dataclass
 from typing import Literal
 
-from app.agents.routing.language import LanguageCode
+from app.agents.routing.language import LanguageCode, normalize_unicode_text
 
 SocialSubtype = Literal[
     "none",
@@ -52,8 +52,8 @@ _SEGMENT_RULES: tuple[tuple[SocialSubtype, re.Pattern[str]], ...] = (
             r"(?:salam\s+(?:perkenalan|kenal)|gembira\s+berkenalan|seronok\s+berkenalan|"
             r"selamat\s+berkenalan)|"
             r"(?:nice|pleased|great|good)\s+to\s+meet\s+you(?:\s+(?:too|rara))?|"
-            r"(?:my\s+name\s+is|i\s+am|i\s+m|call\s+me)\s+[a-z][a-z'\-]{0,30}(?:\s+[a-z][a-z'\-]{0,30})?|"
-            r"(?:nama\s+saya|saya\s+(?:ialah|adalah))\s+[a-z][a-z'\-]{0,30}(?:\s+[a-z][a-z'\-]{0,30})?"
+            r"(?:my\s+name\s+is|i\s+am|i'?m|call\s+me)\s+[a-z][a-z'\-]{0,30}(?:\s+[a-z][a-z'\-]{0,30})?|"
+            r"(?:nama\s+saya|saya\s+(?:ialah|adalah)|saya|aku)\s+[a-z][a-z'\-]{0,30}"
             r")$",
             flags=re.IGNORECASE,
         ),
@@ -86,9 +86,11 @@ _SEGMENT_RULES: tuple[tuple[SocialSubtype, re.Pattern[str]], ...] = (
         "gratitude",
         re.compile(
             r"^(?:"
-            r"(?:oh\s+|okay\s+|ok\s+)?thanks?(?:\s+(?:a\s+lot|so\s+much|very\s+much|again|bot|assistant|rara|ya))?|"
-            r"(?:oh\s+|okay\s+|ok\s+)?thank\s+you(?:\s+(?:so\s+much|very\s+much|again|bot|assistant|rara|ya))?|"
-            r"(?:oh\s+|okay\s+|ok\s+)?terima\s+kasih(?:\s+(?:banyak(?:\s+banyak)?|ya|awak|anda|rara))?|"
+            r"(?:oh\s+|okay\s+|ok\s+)?thanks?(?:\s+(?:for\s+(?:your\s+|the\s+)?(?:help|info|answer|reply|time)|"
+            r"a\s+lot|so\s+much|very\s+much|again|bot|assistant|rara|ya))?|"
+            r"(?:oh\s+|okay\s+|ok\s+)?thank\s+you(?:\s+(?:for\s+(?:your\s+|the\s+)?(?:help|info|answer|reply|time)|"
+            r"so\s+much|very\s+much|again|bot|assistant|rara|ya))?|"
+            r"(?:oh\s+|okay\s+|ok\s+)?terima\s+kasih(?:\s+(?:banyak(?:\s+banyak)?|atas\s+bantuan|ya|awak|anda|rara))?|"
             r"tq(?:vm)?|ty(?:sm)?|appreciate\s+it|much\s+appreciated"
             r")$",
             flags=re.IGNORECASE,
@@ -98,7 +100,10 @@ _SEGMENT_RULES: tuple[tuple[SocialSubtype, re.Pattern[str]], ...] = (
         "conversation_opener",
         re.compile(
             r"^(?:"
-            r"(?:saya\s+)?(?:nak|mahu|ingin)\s+(?:tanya|bertanya)(?:\s+(?:sikit|satu\s+soalan|soalan|sesuatu|kejap))?|"
+            r"(?:saya\s+|aku\s+)?(?:saja\s+|just\s+)?(?:nak|mahu|ingin)\s+"
+            r"(?:tanya|bertanya|cuba(?:\s+(?:aplikasi|app|sistem|ni|ini)(?:\s+(?:ni|ini))?)?)"
+            r"(?:\s+(?:sikit|satu\s+soalan|soalan|sesuatu|kejap|sebenarnya))?|"
+            r"(?:just\s+(?:trying|testing|checking)(?:\s+(?:this|the))?(?:\s+(?:app|out|things\s+out))?)|"
             r"boleh\s+(?:saya\s+)?tanya(?:\s+(?:sikit|satu\s+soalan|soalan|sesuatu|kejap))?|"
             r"i\s+(?:have|got)\s+a\s+question|"
             r"(?:may|can|could)\s+i\s+ask(?:\s+(?:something|a\s+question))?|"
@@ -166,16 +171,34 @@ def _normalize_segment(seg: str) -> str:
 
 
 def _extract_user_name(text: str) -> str:
+    norm = normalize_unicode_text(text)
     m = re.search(
-        r"\b(?:my\s+name\s+is|i\s+am|i'm|call\s+me|nama\s+saya|saya\s+ialah|saya\s+adalah)\s+"
-        r"([A-Za-z][A-Za-z'\-]{1,24})\b",
-        text,
+        r"\b(?:my\s+name\s+is|i\s+am|i'm|call\s+me|nama\s+saya|saya\s+ialah|saya\s+adalah|"
+        r"saya|aku)\s+([A-Za-z][A-Za-z'\-]{1,24})\b",
+        norm,
         flags=re.IGNORECASE,
     )
     if not m:
         return ""
     candidate = m.group(1).strip()
-    if candidate.lower() in {"good", "fine", "okay", "ok", "new", "here", "sorry", "asking"}:
+    if candidate.lower() in {
+        "good",
+        "fine",
+        "okay",
+        "ok",
+        "new",
+        "here",
+        "sorry",
+        "asking",
+        "nak",
+        "just",
+        "trying",
+        "baik",
+        "sebenarnya",
+        "saja",
+        "tengah",
+        "rara",
+    }:
         return ""
     return candidate[0].upper() + candidate[1:]
 
@@ -197,7 +220,7 @@ def _split_social_clauses(text: str) -> list[str]:
 
 def classify_social_utterance(text: str) -> SocialMatch:
     """Classify the complete utterance as social ONLY when every clause is social."""
-    stripped = text.strip()
+    stripped = normalize_unicode_text(text).strip()
     if not stripped:
         return SocialMatch(is_social=False)
 
@@ -330,9 +353,11 @@ def build_social_reply(
     *,
     language: LanguageCode,
     original_text: str = "",
+    has_prior_turn: bool = False,
+    has_prior_grounded: bool = False,
 ) -> str:
-    """Compose a brief, natural, subtype-accurate localized reply with zero LLM calls."""
-    lowered = original_text.lower()
+    """Compose a brief, context-aware localized reply without repetitive doc advertising."""
+    lowered = normalize_unicode_text(original_text).lower()
     use_ms = _is_malay_like(language, original_text)
     subtypes = set(match.detected_subtypes) or {match.subtype}
     name_suffix = f" {match.user_name}" if match.user_name else ""
@@ -342,10 +367,9 @@ def build_social_reply(
         if "farewell" in subtypes:
             return "Waalaikumussalam, selamat tinggal! Semoga hari anda dipermudahkan."
         if "wellbeing" in subtypes:
-            return (
-                "Waalaikumussalam! Alhamdulillah, saya baik. "
-                "Ada soalan tentang dokumen ruang kerja yang boleh saya bantu?"
-            )
+            return "Waalaikumussalam! Alhamdulillah, saya baik. Apa yang boleh saya bantu?"
+        if has_prior_turn:
+            return "Waalaikumussalam! Ada perkara lain yang ingin disemak?"
         return (
             "Waalaikumussalam! Saya Rara, pembantu dokumen ruang kerja anda. "
             "Apa yang boleh saya bantu semak hari ini?"
@@ -354,45 +378,31 @@ def build_social_reply(
     # Compound farewell + gratitude (e.g., "Thanks, bye.")
     if "farewell" in subtypes and "gratitude" in subtypes:
         if use_ms:
-            return (
-                "Sama-sama! Jumpa lagi, dan sila kembali bila ada soalan tentang dokumen anda."
-            )
-        return (
-            "You're welcome! Goodbye, and feel free to come back anytime "
-            "you need help with your documents."
-        )
+            return "Sama-sama! Jumpa lagi."
+        return "You're welcome! Goodbye, see you next time."
 
     # Compound acknowledgement + gratitude (e.g., "Okay faham, terima kasih.")
     if "gratitude" in subtypes and "acknowledgement" in subtypes:
         if use_ms:
-            return (
-                "Baik, sama-sama! Jika ada perkara lain tentang dokumen ruang kerja "
-                "yang ingin disemak, beritahu sahaja."
-            )
-        return (
-            "Glad that helped! Feel free to ask anytime if you'd like to check "
-            "anything else in your workspace documents."
-        )
+            return "Baik, sama-sama! Beritahu sahaja jika ada soalan lain."
+        return "Glad that helped! Let me know if anything else comes up."
 
-    # Resolve primary subtype for focused natural replies
+    # Primary subtype replies (keep subsequent turns crisp without repeating product pitches)
     if match.subtype == "farewell" or "farewell" in subtypes:
         if use_ms:
-            return (
-                "Selamat tinggal! Jumpa lagi apabila anda memerlukan bantuan "
-                "dengan dokumen ruang kerja."
-            )
-        return "Goodbye! Feel free to return anytime you need help with your workspace documents."
+            return "Selamat tinggal! Jumpa lagi."
+        return "Goodbye! Feel free to come back anytime."
 
     if match.subtype == "introduction" or "introduction" in subtypes:
         if use_ms:
             if name_suffix:
                 return (
                     f"Salam perkenalan,{name_suffix}! Saya Rara, pembantu dokumen dwibahasa anda. "
-                    "Boleh beritahu saya topik atau dokumen yang ingin anda terokai?"
+                    "Boleh terus tanya jika ada topik yang ingin disemak."
                 )
             return (
                 "Salam perkenalan! Saya Rara, pembantu dokumen ruang kerja dwibahasa anda. "
-                "Saya sedia membantu anda mencari dan memahami maklumat dalam dokumen tersedia."
+                "Ada topik yang ingin anda terokai?"
             )
         if name_suffix:
             return (
@@ -401,45 +411,54 @@ def build_social_reply(
             )
         return (
             "Nice to meet you! I'm Rara, your bilingual workspace document assistant. "
-            "I'm here to help you explore and understand your workspace documents."
+            "What would you like to check?"
         )
 
     if match.subtype == "wellbeing" or "wellbeing" in subtypes:
+        if has_prior_turn:
+            if use_ms:
+                return "Saya baik, terima kasih! Apa khabar anda?"
+            return "I'm doing well, thanks! How are you?"
         if use_ms:
             return (
                 "Saya baik, terima kasih kerana bertanya! "
-                "Ada soalan tentang dokumen ruang kerja yang boleh saya bantu?"
+                "Ada soalan tentang dokumen yang boleh saya bantu?"
             )
         return (
             "I'm doing well, thanks for asking! "
-            "What can I help you check in your workspace documents?"
+            "What can I help you check in your documents?"
         )
 
     if match.subtype == "conversation_opener" or "conversation_opener" in subtypes:
         if use_ms:
-            return (
-                "Boleh, silakan tanya! Beritahu saya soalan anda "
-                "tentang dokumen ruang kerja yang tersedia."
-            )
-        return "Of course, go ahead! What would you like to ask about your workspace documents?"
+            return "Boleh, silakan! Beritahu sahaja apa yang ingin anda cuba atau tanya."
+        return "Of course, go ahead! Let me know what you'd like to ask."
 
     if match.subtype == "gratitude" or "gratitude" in subtypes:
+        if has_prior_grounded:
+            if use_ms:
+                return "Sama-sama! Gembira dapat membantu."
+            return "You're welcome! Happy to help."
         if use_ms:
-            return "Sama-sama! Teruskan bertanya jika ada perkara lain tentang dokumen ruang kerja."
-        return "You're welcome! Let me know if there's anything else I can check in your documents."
+            return "Sama-sama! Beritahu sahaja jika ada perkara lain."
+        return "You're welcome! Let me know if you need anything else."
 
     if match.subtype == "acknowledgement" or "acknowledgement" in subtypes:
         if use_ms:
-            return "Baik! Beritahu saya bila anda ingin menyemak perkara lain dalam dokumen."
-        return "Got it! Let me know whenever you'd like to check anything else in your documents."
+            return "Baik! Beritahu sahaja bila perlu."
+        return "Got it! Let me know whenever you need anything."
 
-    # Pure greeting fallback
+    # Pure greeting (skip repeated self-introduction if conversation already started)
+    if has_prior_turn:
+        if use_ms:
+            return "Hai semula! Ada apa yang boleh saya bantu?"
+        return "Hi again! How can I help?"
     if use_ms:
         return (
             "Hai! Saya Rara, pembantu dokumen dwibahasa anda. "
-            "Apa yang boleh saya bantu semak dalam dokumen ruang kerja anda?"
+            "Apa yang boleh saya bantu semak hari ini?"
         )
     return (
         "Hi! I'm Rara, your bilingual workspace document assistant. "
-        "What can I help you explore in your workspace documents?"
+        "What can I help you with today?"
     )
