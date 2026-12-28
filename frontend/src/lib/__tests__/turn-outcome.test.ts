@@ -88,3 +88,20 @@ describe("turn-outcome (R4 F05)", () => {
     ).toBe("verified_answer");
   });
 });
+
+it("keeps persisted budget stops distinct from failed searches", () => {
+  expect(resolveTurnOutcome({
+    citations: [], refusalTriggered: true,
+    segments: [{type: "budget_exhausted", text: "Stopped", citations: []}],
+    agentTrace: [{node: "HybridRetriever", status: "completed", attempt: 1, latency_ms: 2, detail: ""}],
+  })).toBe("budget_exhausted");
+});
+
+it("does not claim a search on skipped retrieval or refusal alone", () => {
+  for (const node of ["HybridRetriever", "GracefulRefusal"]) {
+    expect(shouldShowNoVerifiedMatchesCard({
+      citations: [], refusalTriggered: true,
+      agentTrace: [{node, status: "skipped", attempt: 1, latency_ms: 0, detail: ""}],
+    })).toBe(false);
+  }
+});
