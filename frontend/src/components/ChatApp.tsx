@@ -85,6 +85,7 @@ import type {
   NodeStatusEventPayload,
   RagMode,
   RateLimitQuotaStatus,
+  ResponseSegment,
   RuntimeCapabilities,
   SessionBYOKConfig,
   StreamTurnStatus,
@@ -108,6 +109,8 @@ interface ChatTurn {
   intentRoute?: IntentRoute;
   conversationAction?: string | null;
   refusalReason?: string | null;
+  responseProvenance?: string;
+  segments?: ResponseSegment[];
   detectedLanguage?: LanguageCode;
   attempts?: AttemptTraceRecord[];
   agentTrace?: NodeStatusEventPayload[];
@@ -588,6 +591,8 @@ export function ChatApp() {
           detectedLanguage,
           agentTrace: m.agent_trace ?? [],
           totalLatencyMs: m.latency_ms,
+          responseProvenance: m.response_provenance,
+          segments: m.segments && m.segments.length > 0 ? m.segments : undefined,
           streamStatus: "completed",
           refusalTriggered: m.citations.length === 0 && Boolean(refusalEvent),
         });
@@ -1204,6 +1209,12 @@ export function ChatApp() {
                       totalLatencyMs: event.payload.total_latency_ms,
                       retriesUsed: event.payload.retries_used,
                       citationMode: event.payload.citation_mode ?? m.citationMode,
+                      responseProvenance:
+                        event.payload.telemetry?.response_provenance ?? m.responseProvenance,
+                      segments:
+                        event.payload.segments && event.payload.segments.length > 0
+                          ? event.payload.segments
+                          : undefined,
                     }
                   : m,
               ),
@@ -2015,7 +2026,41 @@ export function ChatApp() {
 
                       {/* Assistant Answer Body */}
                       <div className="rounded-2xl border border-borderSubtle/70 bg-surface/60 px-5 py-4">
-                        {turn.content ? (
+                        {turn.segments && turn.segments.length > 1 ? (
+                          <div className="space-y-3" data-testid="response-segments">
+                            {turn.segments.map((seg, segIdx) => {
+                              const allowedKeys = new Set(seg.citations ?? []);
+                              const segCitations =
+                                seg.type === "verified_claim" || seg.type === "grounded_transform"
+                                  ? turn.citations.filter((c) => allowedKeys.has(c.citation_key))
+                                  : [];
+                              if (seg.type === "partial_refusal") {
+                                return (
+                                  <div
+                                    key={`seg_${segIdx}`}
+                                    data-segment-type="partial_refusal"
+                                    className="rounded-xl border border-amber-200 bg-amber-50/70 px-3.5 py-2.5 text-sm text-amber-900"
+                                  >
+                                    <p className="text-[11px] font-semibold uppercase tracking-wide text-amber-700 mb-1">
+                                      Outside workspace scope
+                                    </p>
+                                    <p>{seg.text}</p>
+                                  </div>
+                                );
+                              }
+                              return (
+                                <div key={`seg_${segIdx}`} data-segment-type={seg.type}>
+                                  <MarkdownAnswer
+                                    content={seg.text}
+                                    citations={segCitations}
+                                    onSelectCitation={setSelectedCitation}
+                                    friendlyCitations={true}
+                                  />
+                                </div>
+                              );
+                            })}
+                          </div>
+                        ) : turn.content ? (
                           <MarkdownAnswer
                             content={turn.content}
                             citations={turn.citations}

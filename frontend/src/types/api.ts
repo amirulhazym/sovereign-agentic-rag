@@ -282,6 +282,7 @@ export interface ChatMessageRead {
   latency_ms: number;
   response_provenance?: string;
   source_message_id?: string | null;
+  segments?: ResponseSegment[];
   created_at: string;
 }
 

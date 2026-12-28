@@ -529,10 +529,29 @@ async def test_agentic_runner_appends_truncation_notice_without_leaking_reasonin
         llm_provider=TruncatingLLM(),
         max_steps=2,
     )
+    from app.providers.embeddings import ScoredParent
+
+    grounded_parent = ScoredParent(
+        parent=ParentChunkRecord(
+            parent_id="p_trunc_1",
+            doc_id="doc_trunc",
+            collection_id="col_a",
+            filename="policy.md",
+            page_number=1,
+            section_header="Rule",
+            breadcrumb="Policy | Page 1",
+            content="Sample verified policy content.",
+            token_count=6,
+        ),
+        score=0.9,
+    )
     events = [
         ev
         async for ev in runner.astream_run(
-            question="Explain policy", collection_id="col_a", requested_scope="col_a"
+            question="Explain policy",
+            collection_id="col_a",
+            requested_scope="col_a",
+            prior_grounded_parents=[grounded_parent],
         )
     ]
     raw_dump = json.dumps([ev.model_dump() for ev in events])
