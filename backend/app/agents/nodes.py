@@ -27,6 +27,7 @@ from langchain_core.runnables import RunnableConfig
 
 from app.agents.conversation_router import decide_conversation_action
 from app.agents.retrieval_query import expand_retrieval_query
+from app.agents.routing.language import detect_language
 from app.agents.state import (
     AttemptTraceRecord,
     GraderOutput,
@@ -531,21 +532,7 @@ def friendly_collection_name(collection_id: str, raw_name: str = "") -> str:
 
 def detect_query_language(question: str) -> Literal["en", "ms", "mixed"]:
     """Fast deterministic EN / BM / BM-EN code-switching language classifier."""
-    tokens = re.findall(r"[a-z]+", question.lower())
-    if not tokens:
-        return "mixed"
-    ms_hits = sum(1 for tok in tokens if tok in _MS_QUERY_TOKENS)
-    en_hits = sum(1 for tok in tokens if tok in _EN_QUERY_TOKENS)
-    total = ms_hits + en_hits
-    if total == 0:
-        return "mixed"
-    if ms_hits >= 1 and en_hits >= 1 and min(ms_hits, en_hits) / total >= 0.2:
-        return "mixed"
-    if ms_hits > en_hits:
-        return "ms"
-    if en_hits > ms_hits:
-        return "en"
-    return "mixed"
+    return detect_language(question)
 
 
 def _looks_like_refusal(answer: str) -> bool:
@@ -565,6 +552,12 @@ def is_retry_cue(question: str) -> bool:
     cleaned = _normalize_for_intent(question)
     if not cleaned:
         return False
+    # Never hijack explicit explain/transform-previous cues as retry
+    if any(
+        tok in cleaned
+        for tok in ("jawapan tadi", "previous answer", "earlier answer", "terangkan semula")
+    ):
+        return False
     words = cleaned.split()
     if cleaned in _RETRY_EXACT:
         return True
@@ -576,12 +569,62 @@ def is_retry_cue(question: str) -> bool:
     return False
 
 
+_STYLE_ONLY_EXPLAIN_CUES = frozenset(
+    {
+        "simple terms",
+        "plain english",
+        "plain language",
+        "layman",
+        "eli5",
+        "lebih mudah",
+        "secara mudah",
+        "secara ringkas",
+        "mudah faham",
+        "in bm",
+        "in malay",
+        "dalam bm",
+        "dalam bahasa melayu",
+        "in english",
+        "dalam bahasa inggeris",
+    }
+)
+_EXPLAIN_PREV_ANAPHORA_RE = re.compile(
+    r"\b(?:that|this|it|those|these|them|previous|earlier|above|last|answer|reply|"
+    r"tadi|itu|ini|tersebut|jawapan|sebelumnya|maksudnya)\b",
+    flags=re.IGNORECASE,
+)
+
+
 def is_explain_previous_cue(question: str) -> bool:
-    """Return True if the user is asking to clarify/simplify/translate the prior answer."""
+    """Return True iff the user asks to clarify/simplify/translate a PREVIOUS answer.
+
+    Guards against B3 false positives such as `"Explain HTTP 429 in simple terms."`
+    where `"in simple terms"` modifies a brand-new standalone subject rather than
+    the previous turn.
+    """
     cleaned = _normalize_for_intent(question)
     if not cleaned:
         return False
-    if any(cue in cleaned for cue in _EXPLAIN_PREVIOUS_CUES):
+    if "terangkan semula jawapan tadi" in cleaned or "jawapan tadi" in cleaned:
+        return True
+    for cue in _EXPLAIN_PREVIOUS_CUES:
+        if cue not in cleaned:
+            continue
+        if cue in _STYLE_ONLY_EXPLAIN_CUES:
+            # Style-only cues require either an anaphoric marker ("that", "it", "tadi")
+            # OR being the entire short utterance (e.g., "in BM please", "ringkaskan").
+            if _EXPLAIN_PREV_ANAPHORA_RE.search(cleaned):
+                return True
+            if re.match(
+                r"^(?:explain|terangkan|jelaskan|huraikan|define|describe)"
+                r"\s+(?!(?:in|dalam|secara|lagi|semula|this|that|it|the\s+previous|previous|earlier)\b)\w+",
+                cleaned,
+            ):
+                continue
+            words = cleaned.split()
+            if len(words) <= 5:
+                return True
+            continue
         return True
     words = cleaned.split()
     if "apa maksud" in cleaned and len(words) <= 5:

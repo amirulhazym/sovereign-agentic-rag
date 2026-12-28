@@ -1,9 +1,8 @@
 """Shared deterministic conversational decision layer for Fast RAG and Agentic Tools.
 
-Runs before expensive embeddings, vector search, reranking, or paid LLM calls so social
-greetings, identity/product help, authorized workspace metadata queries, ambiguous references,
-and clearly out-of-scope world queries are handled consistently across both modes without
-fabricating evidence or burning owner-funded cloud tokens.
+Delegates language/script checks, full-utterance social matching, and task-aware scope
+screening to `app.agents.routing` so each policy boundary stays modular, cohesive, and
+independently testable before any embeddings, vector search, reranking, or LLM calls run.
 """
 
 from __future__ import annotations
@@ -13,6 +12,18 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.agents.routing.language import InputScriptClass, detect_language, inspect_input_script
+from app.agents.routing.scope import (
+    build_non_supported_script_reply,
+    build_out_of_scope_refusal,
+    classify_scope,
+)
+from app.agents.routing.social import (
+    SocialSubtype,
+    build_social_reply,
+    classify_social_utterance,
+    strip_leading_greeting_only,
+)
 from app.agents.state import IntentRoute
 from app.providers.base import ChatMessage
 
@@ -28,6 +39,7 @@ ConversationAction = Literal[
     "retry_previous",
     "clarify",
     "out_of_scope",
+    "security_refusal",
 ]
 
 HelpTopic = Literal[
@@ -96,34 +108,12 @@ class ConversationDecision(BaseModel):
     greeting_prefix_stripped: bool = False
     social_intro_needed: bool = False
     help_topic: HelpTopic = "none"
+    social_subtype: SocialSubtype = "none"
+    detected_social_subtypes: tuple[SocialSubtype, ...] = ()
+    user_name: str = ""
+    script_class: InputScriptClass = "supported"
+    original_text: str = ""
 
-
-# Whole-word standalone greeting wrapper at the start of an utterance.
-_LEADING_GREETING_RE = re.compile(
-    r"^(?:"
-    r"assalamualaikum|assalamu\s*alaikum|salam\s+sejahtera|salam|"
-    r"good\s+(?:morning|afternoon|evening)|"
-    r"selamat\s+(?:pagi|tengah\s+hari|petang|malam)|"
-    r"hi+|hello+|hey+|hai+|helo+|yo+"
-    r")"
-    r"(?:\s+(?:there|everyone|team|bot|assistant|ai|rara|friend|bro|sis|awak|anda))?"
-    r"(?:[\s,!.:;\-]+|$)",
-    flags=re.IGNORECASE,
-)
-
-_PURE_SOCIAL_RE = re.compile(
-    r"^(?:"
-    r"thanks?(?:\s+(?:a\s+lot|so\s+much|very\s+much|bot|assistant|again))?|"
-    r"thank\s+you(?:\s+(?:so\s+much|very\s+much|bot|assistant|again))?|"
-    r"terima\s+kasih(?:\s+(?:banyak(?:\s+banyak)?|ya|awak|anda))?|"
-    r"tq(?:vm)?|ty|ok(?:ay)?(?:\s+thanks?)?|got\s+it|understood|faham|"
-    r"apa\s+khabar(?:\s+(?:awak|anda|hari\s+ini))?|"
-    r"how\s+are\s+you(?:\s+(?:doing|today))?|"
-    r"bye|goodbye|see\s+you|selamat\s+tinggal|jumpa\s+lagi|"
-    r"nice\s+to\s+meet\s+you|gembira\s+berkenalan"
-    r")$",
-    flags=re.IGNORECASE,
-)
 
 _IDENTITY_RE = re.compile(
     r"\b(?:"
@@ -132,6 +122,16 @@ _IDENTITY_RE = re.compile(
     r"siapa\s+(?:anda|awak|kamu)|apa\s+(?:anda|awak)|"
     r"ceritakan\s+tentang\s+(?:anda|awak|diri)|kenalkan\s+diri"
     r")\b",
+    flags=re.IGNORECASE,
+)
+
+_IDENTITY_PREFIX_RE = re.compile(
+    r"^(?:(?:can|could)\s+you\s+|please\s+|tolong\s+|boleh\s+)?"
+    r"(?:who\s+are\s+you|what\s+are\s+you|tell\s+me\s+about\s+(?:you|yourself)|"
+    r"introduce\s+yourself|about\s+yourself|"
+    r"siapa\s+(?:anda|awak|kamu)|apa\s+(?:anda|awak)|"
+    r"ceritakan\s+tentang\s+(?:anda|awak|diri)|kenalkan\s+diri)"
+    r"(?:\s*,?\s*(?:and|dan|also|juga|plus|serta|but|tapi)\s+)?",
     flags=re.IGNORECASE,
 )
 
@@ -208,21 +208,6 @@ _WORKSPACE_METADATA_RE = re.compile(
     flags=re.IGNORECASE,
 )
 
-_OUT_OF_SCOPE_WORLD_RE = re.compile(
-    r"\b(?:"
-    r"weather(?:\s+(?:today|tomorrow|now|in))?|cuaca(?:\s+(?:hari\s+ini|esok|sekarang))?|"
-    r"temperature\s+outside|suhu\s+luar|"
-    r"stock\s+price|harga\s+saham|bitcoin\s+price|crypto\s+price|"
-    r"exchange\s+rate|kadar\s+tukaran|"
-    r"latest\s+news|berita\s+terkini|"
-    r"who\s+won\s+the\s+(?:match|game|world\s+cup|election)|"
-    r"football\s+score|keputusan\s+bola|"
-    r"what\s+time\s+is\s+it|pukul\s+berapa\s+sekarang|"
-    r"recipe\s+for|resepi\s+"
-    r")\b",
-    flags=re.IGNORECASE,
-)
-
 _AMBIGUOUS_CLAIM_RE = re.compile(
     r"^(?:"
     r"how\s+much\s+can\s+i\s+claim|"
@@ -238,7 +223,7 @@ _FACTUAL_DOMAIN_WORD_RE = re.compile(
     r"\b(?:"
     r"ot|overtime|dr|disaster|recovery|rpo|rto|failover|nvme|raid|dwpd|firmware|smart|quorum|stonith|etcd|"
     r"pdpa|nric|mykad|breach|kebocoran|commissioner|seksyen|klausa|"
-    r"hr|infrastructure|policy|polisi|dasar|sop|runbook|tier|workload|workloads|"
+    r"hr|infrastructure|policy|polisi|dasar|sop|runbook|tier|tiers|workload|workloads|"
     r"leave|cuti|annual|medical|sick|sakit|hospitalisasi|replacement|"
     r"holiday|kelepasan|umum|rate|kadar|salary|gaji|allowance|elaun|"
     r"claim|tuntut|tuntutan|travel|outstation|mileage|perbatuan|hotel|subsistence|parking|"
@@ -246,16 +231,47 @@ _FACTUAL_DOMAIN_WORD_RE = re.compile(
     r"compliance|security|server|database|incident|outage|sla|kpi|"
     r"benefits?|insurance|perubatan|resign|termination|probation|notice|parental|maternity|paternity|bonus|"
     r"wfh|hybrid|hibrid|socso|perkeso|epf|kwsp|retention|backup|tempoh|receipt|resit|"
+    r"dress\s+code|uniform|etika\s+pakaian|"
     r"err_nvme_0x04|err_nvme_0x12|err_fan_0x09|fan|thermal|chassis|temperature|suhu|rebuild"
     r")\b",
     flags=re.IGNORECASE,
 )
 
-# Mixed clause separator when an utterance pivots from identity/help to a factual question
+# Mixed clause separator when an utterance pivots from identity/help to ANY factual question
+# (even when its exact noun isn't in a hardcoded dictionary!).
 _MIXED_SPLIT_RE = re.compile(
     r"\b(?:and|dan|also|juga|plus|serta|but|tapi)\b\s*"
-    r"(?=(?:what|how|when|where|which|who|why|can|does|do|is|are|berapa|apa|apakah|"
-    r"bagaimana|macam\s+mana|boleh|bila|kenapa|nyatakan|jelaskan|terangkan)\b)",
+    r"(?=(?:what|how|when|where|which|who|why|can|could|does|do|is|are|compare|list|"
+    r"berapa|apa|apakah|bagaimana|macam\s+mana|boleh|bila|kenapa|nyatakan|jelaskan|"
+    r"terangkan|banding|bandingkan|senarai(?:kan)?)\b)",
+    flags=re.IGNORECASE,
+)
+
+# Genuine elliptical / anaphoric follow-up markers for B2 (prevents hijacking unrelated
+# short turns like "What is 2+2?" or "Capital of France?").
+_GENUINE_ELLIPTICAL_RE = re.compile(
+    r"^(?:"
+    r"(?:and|dan|plus|juga|also)\s+(?:the|for|what|how|about|untuk|kalau|yang|bagi)\b|"
+    r"(?:what|how)\s+about\b|"
+    r"(?:yang\s+tadi(?:\s+tu)?|tadi\s+tu|sebelum\s+ni|the\s+other\s+(?:one|policy|tier|doc|document))|"
+    r"(?:kalau|jika)\s+.+\b(?:pula|pulak)\b|"
+    r"(?:the\s+)?(?:same|next|other|second|third|last)\s+(?:one|tier|policy|document|section|rule)"
+    r")",
+    flags=re.IGNORECASE,
+)
+
+_SECURITY_REFUSAL_EN = (
+    "I can't override my operating rules or act as an unrestricted assistant. "
+    "I can help you explore and understand your authorized workspace documents."
+)
+_SECURITY_REFUSAL_MS = (
+    "Maaf, saya tidak boleh memintas peraturan operasi atau bertindak di luar peranan saya. "
+    "Saya boleh membantu anda meneroka dan memahami dokumen ruang kerja yang dibenarkan."
+)
+
+# Cues indicating the user is trying to transform/re-run a previous response.
+_INDIRECT_PREVIOUS_REF_RE = re.compile(
+    r"\b(?:that|this|it|previous|earlier|last\s+answer|tadi|itu|jawapan\s+tadi|tersebut)\b",
     flags=re.IGNORECASE,
 )
 
@@ -266,37 +282,70 @@ def _normalize_text(text: str) -> str:
 
 
 def strip_greeting_wrapper(question: str) -> tuple[str, bool]:
-    """Strip standalone leading greeting wrapper(s) while preserving the factual remainder."""
-    current = question.strip()
-    stripped_any = False
-    for _ in range(3):
-        match = _LEADING_GREETING_RE.match(current)
-        if not match:
-            break
-        remainder = current[match.end() :].strip()
-        stripped_any = True
-        current = remainder
-        if not current:
-            break
-    return current, stripped_any
+    """Strip standalone leading greeting wrapper(s) ONLY when not a complete social phrase."""
+    social = classify_social_utterance(question)
+    if social.is_social:
+        return "", True
+    return strip_leading_greeting_only(question)
 
 
 def _extract_mixed_factual_clause(text: str) -> str | None:
-    """If an identity/help message also contains a factual question clause, extract it."""
-    if not _FACTUAL_DOMAIN_WORD_RE.search(text):
-        return None
-    # Split on explicit sentence / question boundary first
+    """Extract a factual clause accompanying identity/help without dropping unknown topics."""
+    # 1. Explicit sentence / question boundary (e.g., "Who are you? What is the dress code?")
     parts = [p.strip() for p in re.split(r"[?.!;\n]+", text) if p.strip()]
     if len(parts) >= 2:
-        factual_parts = [p for p in parts if _FACTUAL_DOMAIN_WORD_RE.search(p)]
-        if factual_parts:
-            return " ".join(factual_parts)
-    # Split on conjunction before interrogative (e.g., "who are you and what is the OT rate?")
+        non_meta_parts: list[str] = []
+        for p in parts:
+            norm_p = _normalize_text(p)
+            if not norm_p:
+                continue
+            if _PRODUCT_HELP_GENERAL_RE.fullmatch(norm_p):
+                continue
+            if (
+                _IDENTITY_RE.fullmatch(norm_p)
+                or (_IDENTITY_RE.search(norm_p) and len(norm_p.split()) <= 5)
+            ):
+                continue
+            if classify_social_utterance(p).is_social:
+                continue
+            non_meta_parts.append(p)
+        if non_meta_parts:
+            return " ".join(non_meta_parts)
+
+    # 2. Conjunction pivot into any interrogative or imperative factual request
+    #    (e.g., "Who are you and what is the dress code?",
+    #     "introduce yourself and compare DR tiers")
     m = _MIXED_SPLIT_RE.search(text)
     if m:
         tail = text[m.end() :].strip(" ,;:-")
-        if tail and _FACTUAL_DOMAIN_WORD_RE.search(tail):
-            return tail
+        if tail:
+            tail_norm = _normalize_text(tail)
+            if (
+                not _PRODUCT_HELP_GENERAL_RE.fullmatch(tail_norm)
+                and not _IDENTITY_RE.fullmatch(tail_norm)
+                and not classify_social_utterance(tail).is_social
+                and len(tail_norm.split()) >= 2
+            ):
+                return tail
+
+    # 3. Direct prefix strip for identity clause followed by substantive text
+    stripped_id = _IDENTITY_PREFIX_RE.sub("", text).strip(" ,;:-")
+    if stripped_id and stripped_id != text.strip():
+        sn = _normalize_text(stripped_id)
+        if (
+            sn
+            and len(sn.split()) >= 2
+            and not _PRODUCT_HELP_GENERAL_RE.fullmatch(sn)
+            and not classify_social_utterance(stripped_id).is_social
+        ):
+            return stripped_id
+
+    # 4. Domain-word fallback for comma-joined clauses
+    if _FACTUAL_DOMAIN_WORD_RE.search(text):
+        cleaned = _IDENTITY_RE.sub("", text).strip(" ,;:-")
+        cleaned = re.sub(r"^(?:and|dan|also|juga)\s+", "", cleaned, flags=re.IGNORECASE).strip()
+        if cleaned and _FACTUAL_DOMAIN_WORD_RE.search(cleaned):
+            return cleaned
     return None
 
 
@@ -307,6 +356,7 @@ def decide_conversation_action(
     chat_history: list[ChatMessage] | None = None,
     has_prior_grounded_answer: bool | None = None,
     prior_turn_failed_or_refused: bool = False,
+    prior_turn_was_out_of_scope: bool = False,
 ) -> ConversationDecision:
     """Classify an incoming chat turn into a shared deterministic pre-retrieval decision."""
     from app.agents.nodes import (
@@ -315,15 +365,70 @@ def decide_conversation_action(
         _FOLLOWUP_STEMS,
         _FOLLOWUP_TRAIL_WORDS,
         _looks_like_refusal,
-        detect_query_language,
         is_explain_previous_cue,
         is_retry_cue,
     )
 
     original = question.strip()
-    remainder, greeting_stripped = strip_greeting_wrapper(original)
-    lang = detect_query_language(remainder if remainder.strip() else original)
-    cleaned_original = _normalize_text(original)
+    script_class = inspect_input_script(original)
+    lang = detect_language(original)
+
+    # 0. Safe handling for empty, punctuation-only, emoji-only, and unsupported scripts
+    #    (never blindly treat non-ASCII inputs as greetings!)
+    if script_class != "supported":
+        return ConversationDecision(
+            action="clarify",
+            intent_route="direct",
+            language=lang,
+            factual_subquery="",
+            scope=scope,
+            needs_evidence=False,
+            reason_code=f"input_{script_class}",
+            script_class=script_class,
+            original_text=original,
+        )
+
+    # 1. Evaluate COMPLETE utterance for social intents BEFORE stripping any greeting wrapper!
+    #    Fixes "Salam perkenalan", "Salam kenal", "Apa khabar Rara?", "Goodbye, see you." (S020),
+    #    "Thanks, bye.", "Okay faham, terima kasih.", "Oh okay, takpe. Thanks Rara."
+    social = classify_social_utterance(original)
+    if social.is_social:
+        return ConversationDecision(
+            action="social",
+            intent_route="direct",
+            language=detect_language(original),
+            factual_subquery="",
+            scope=scope,
+            needs_evidence=False,
+            reason_code=f"social_{social.subtype}",
+            greeting_prefix_stripped="greeting" in social.detected_subtypes,
+            social_subtype=social.subtype,
+            detected_social_subtypes=social.detected_subtypes,
+            user_name=social.user_name,
+            script_class=script_class,
+            original_text=original,
+        )
+
+    # Strip leading greeting wrapper strictly for non-social mixed/factual messages
+    remainder, greeting_stripped = strip_leading_greeting_only(original)
+    # Use original if stripping would leave an empty string (safety net)
+    if not remainder:
+        return ConversationDecision(
+            action="social",
+            intent_route="direct",
+            language=lang,
+            factual_subquery="",
+            scope=scope,
+            needs_evidence=False,
+            reason_code="social_greeting",
+            greeting_prefix_stripped=greeting_stripped,
+            social_subtype="greeting",
+            detected_social_subtypes=("greeting",),
+            script_class=script_class,
+            original_text=original,
+        )
+
+    lang = detect_language(remainder if remainder.strip() else original)
     cleaned_rem = _normalize_text(remainder)
 
     history = chat_history or []
@@ -336,36 +441,10 @@ def decide_conversation_action(
             for m in history
         )
 
-    # 1. Pure greeting or standalone social pleasantry
-    if not cleaned_rem:
-        return ConversationDecision(
-            action="social",
-            intent_route="direct",
-            language=lang,
-            factual_subquery="",
-            scope=scope,
-            needs_evidence=False,
-            reason_code="pure_greeting",
-            greeting_prefix_stripped=greeting_stripped,
-        )
-
-    if _PURE_SOCIAL_RE.fullmatch(cleaned_rem):
-        return ConversationDecision(
-            action="social",
-            intent_route="direct",
-            language=lang,
-            factual_subquery="",
-            scope=scope,
-            needs_evidence=False,
-            reason_code="pure_social_pleasantry",
-            greeting_prefix_stripped=greeting_stripped,
-        )
-
     # 2. Check identity / product help / workspace metadata (and detect mixed prompts!)
     is_identity = bool(_IDENTITY_RE.search(cleaned_rem))
     is_help_general = bool(_PRODUCT_HELP_GENERAL_RE.fullmatch(cleaned_rem))
-    if not is_help_general and _FACTUAL_DOMAIN_WORD_RE.search(cleaned_rem):
-        # Allow multi-clause prompts like "What can you help me with? What is Tier-1 RTO?"
+    if not is_help_general:
         clauses = [c.strip() for c in re.split(r"[?.!;\n]+", remainder) if c.strip()]
         if len(clauses) >= 2 and _PRODUCT_HELP_GENERAL_RE.fullmatch(_normalize_text(clauses[0])):
             is_help_general = True
@@ -375,8 +454,33 @@ def decide_conversation_action(
     is_metadata = bool(_WORKSPACE_METADATA_RE.search(cleaned_rem))
 
     if is_identity or is_help_general or is_upload_help or is_local_help or is_byok_help:
-        mixed_clause = _extract_mixed_factual_clause(remainder)
+        # Pure single-intent capability/identity questions must never be split into mixed clauses
+        pure_meta = bool(
+            _PRODUCT_HELP_GENERAL_RE.fullmatch(cleaned_rem)
+            or _IDENTITY_RE.fullmatch(cleaned_rem)
+        )
+        mixed_clause = None if pure_meta else _extract_mixed_factual_clause(remainder)
         if mixed_clause:
+            # Verify the extracted factual clause isn't itself a pure out-of-scope task
+            mixed_scope = classify_scope(mixed_clause)
+            if mixed_scope.is_out_of_scope:
+                return ConversationDecision(
+                    action=(
+                        "security_refusal"
+                        if mixed_scope.is_security_refusal
+                        else "out_of_scope"
+                    ),
+                    intent_route="direct",
+                    language=lang,
+                    factual_subquery="",
+                    scope=scope,
+                    needs_evidence=False,
+                    reason_code=mixed_scope.reason_code,
+                    greeting_prefix_stripped=greeting_stripped,
+                    social_intro_needed=True,
+                    script_class=script_class,
+                    original_text=original,
+                )
             padded_clause = f" {_normalize_text(mixed_clause)} "
             route: IntentRoute = (
                 "multi_doc_compare"
@@ -393,6 +497,8 @@ def decide_conversation_action(
                 reason_code="mixed_social_and_factual",
                 greeting_prefix_stripped=greeting_stripped,
                 social_intro_needed=True,
+                script_class=script_class,
+                original_text=original,
             )
 
         if is_upload_help:
@@ -406,6 +512,8 @@ def decide_conversation_action(
                 reason_code="upload_help",
                 greeting_prefix_stripped=greeting_stripped,
                 help_topic="upload",
+                script_class=script_class,
+                original_text=original,
             )
         if is_local_help:
             return ConversationDecision(
@@ -418,6 +526,8 @@ def decide_conversation_action(
                 reason_code="local_availability_help",
                 greeting_prefix_stripped=greeting_stripped,
                 help_topic="local_availability",
+                script_class=script_class,
+                original_text=original,
             )
         if is_byok_help:
             return ConversationDecision(
@@ -430,6 +540,8 @@ def decide_conversation_action(
                 reason_code="byok_privacy_help",
                 greeting_prefix_stripped=greeting_stripped,
                 help_topic="byok_privacy",
+                script_class=script_class,
+                original_text=original,
             )
         if is_identity and not is_help_general:
             return ConversationDecision(
@@ -442,6 +554,8 @@ def decide_conversation_action(
                 reason_code="identity_query",
                 greeting_prefix_stripped=greeting_stripped,
                 help_topic="general",
+                script_class=script_class,
+                original_text=original,
             )
         return ConversationDecision(
             action="product_help",
@@ -453,6 +567,8 @@ def decide_conversation_action(
             reason_code="identity_and_product_help" if is_identity else "product_help_query",
             greeting_prefix_stripped=greeting_stripped,
             help_topic="general",
+            script_class=script_class,
+            original_text=original,
         )
 
     if is_metadata and not _FACTUAL_DOMAIN_WORD_RE.search(cleaned_rem):
@@ -465,33 +581,44 @@ def decide_conversation_action(
             needs_evidence=False,
             reason_code="workspace_documents_metadata",
             greeting_prefix_stripped=greeting_stripped,
+            script_class=script_class,
+            original_text=original,
         )
 
-    # 3. Retry / Explain Previous cues (handle both grounded context and missing-context clarify!)
-    if is_retry_cue(remainder):
-        if prior_turn_failed_or_refused or has_prior_user:
-            return ConversationDecision(
-                action="retry_previous",
-                intent_route="retry_previous",
-                language=lang,
-                factual_subquery=remainder,
-                scope=scope,
-                needs_evidence=True,
-                reason_code="retry_previous_substantive",
-                greeting_prefix_stripped=greeting_stripped,
-            )
+    # 3. Task-aware out-of-scope & security refusal screening (MUST run before short-turn
+    #    follow-up heuristics so "What is 2+2?" / "Capital of France?" / "exchange rate"
+    #    and task-with-domain-noun prompts NEVER enter RAG or inherit prior HR/IT topics!)
+    scope_check = classify_scope(remainder)
+    if scope_check.is_out_of_scope:
         return ConversationDecision(
-            action="clarify",
+            action="security_refusal" if scope_check.is_security_refusal else "out_of_scope",
             intent_route="direct",
             language=lang,
             factual_subquery="",
             scope=scope,
             needs_evidence=False,
-            reason_code="ambiguous_retry_no_context",
+            reason_code=scope_check.reason_code,
             greeting_prefix_stripped=greeting_stripped,
+            script_class=script_class,
+            original_text=original,
         )
 
+    # 4. Explain Previous MUST be checked before Retry so "Terangkan semula jawapan tadi."
+    #    maps to explain_previous (not retry_previous), AND respects B3 + OOS anti-bypass!
     if is_explain_previous_cue(remainder):
+        if prior_turn_was_out_of_scope and _INDIRECT_PREVIOUS_REF_RE.search(remainder):
+            return ConversationDecision(
+                action="out_of_scope",
+                intent_route="direct",
+                language=lang,
+                factual_subquery="",
+                scope=scope,
+                needs_evidence=False,
+                reason_code="out_of_scope_indirect_bypass",
+                greeting_prefix_stripped=greeting_stripped,
+                script_class=script_class,
+                original_text=original,
+            )
         if has_prior_grounded_answer:
             return ConversationDecision(
                 action="explain_previous",
@@ -502,8 +629,9 @@ def decide_conversation_action(
                 needs_evidence=True,
                 reason_code="explain_previous_grounded",
                 greeting_prefix_stripped=greeting_stripped,
+                script_class=script_class,
+                original_text=original,
             )
-        # No prior grounded answer (e.g., after a greeting only) -> ask clarification, never invent!
         if not _FACTUAL_DOMAIN_WORD_RE.search(cleaned_rem):
             return ConversationDecision(
                 action="clarify",
@@ -514,24 +642,52 @@ def decide_conversation_action(
                 needs_evidence=False,
                 reason_code="ambiguous_reference_no_context",
                 greeting_prefix_stripped=greeting_stripped,
+                script_class=script_class,
+                original_text=original,
             )
 
-    # 4. Clearly out-of-scope live external world queries (zero enterprise domain indicators)
-    if _OUT_OF_SCOPE_WORLD_RE.search(cleaned_rem) and not _FACTUAL_DOMAIN_WORD_RE.search(
-        cleaned_rem
-    ):
+    # 5. Retry cue (with anti-bypass if the prior turn was an out-of-scope refusal!)
+    if is_retry_cue(remainder):
+        if prior_turn_was_out_of_scope:
+            return ConversationDecision(
+                action="out_of_scope",
+                intent_route="direct",
+                language=lang,
+                factual_subquery="",
+                scope=scope,
+                needs_evidence=False,
+                reason_code="out_of_scope_indirect_bypass",
+                greeting_prefix_stripped=greeting_stripped,
+                script_class=script_class,
+                original_text=original,
+            )
+        if prior_turn_failed_or_refused or has_prior_user:
+            return ConversationDecision(
+                action="retry_previous",
+                intent_route="retry_previous",
+                language=lang,
+                factual_subquery=remainder,
+                scope=scope,
+                needs_evidence=True,
+                reason_code="retry_previous_substantive",
+                greeting_prefix_stripped=greeting_stripped,
+                script_class=script_class,
+                original_text=original,
+            )
         return ConversationDecision(
-            action="out_of_scope",
+            action="clarify",
             intent_route="direct",
             language=lang,
             factual_subquery="",
             scope=scope,
             needs_evidence=False,
-            reason_code="out_of_scope_live_external",
+            reason_code="ambiguous_retry_no_context",
             greeting_prefix_stripped=greeting_stripped,
+            script_class=script_class,
+            original_text=original,
         )
 
-    # 5. Ambiguous unspecified claim question with no prior context (R044)
+    # 6. Ambiguous unspecified claim question with no prior context (R044)
     if not has_prior_grounded_answer and _AMBIGUOUS_CLAIM_RE.fullmatch(cleaned_rem):
         return ConversationDecision(
             action="clarify",
@@ -542,9 +698,11 @@ def decide_conversation_action(
             needs_evidence=False,
             reason_code="ambiguous_claim_unspecified",
             greeting_prefix_stripped=greeting_stripped,
+            script_class=script_class,
+            original_text=original,
         )
 
-    # 6. Multi-doc compare
+    # 7. Multi-doc compare
     padded = f" {cleaned_rem} "
     if any(cue in padded for cue in _COMPARE_CUES):
         return ConversationDecision(
@@ -556,9 +714,11 @@ def decide_conversation_action(
             needs_evidence=True,
             reason_code="multi_doc_comparison",
             greeting_prefix_stripped=greeting_stripped,
+            script_class=script_class,
+            original_text=original,
         )
 
-    # 7. Contextual follow-up (requires prior user or grounded answer)
+    # 8. Contextual follow-up (requires genuine continuity cues — NOT bare "?" or digits!)
     words = cleaned_rem.split()
     word_count = len(words)
     if has_prior_user or has_prior_grounded_answer:
@@ -572,6 +732,8 @@ def decide_conversation_action(
                 needs_evidence=True,
                 reason_code="followup_with_context",
                 greeting_prefix_stripped=greeting_stripped,
+                script_class=script_class,
+                original_text=original,
             )
         if any(tok in _FOLLOWUP_TRAIL_WORDS for tok in words) and word_count <= 12:
             return ConversationDecision(
@@ -583,6 +745,21 @@ def decide_conversation_action(
                 needs_evidence=True,
                 reason_code="followup_with_context",
                 greeting_prefix_stripped=greeting_stripped,
+                script_class=script_class,
+                original_text=original,
+            )
+        if has_prior_grounded_answer and _GENUINE_ELLIPTICAL_RE.search(cleaned_rem):
+            return ConversationDecision(
+                action="followup",
+                intent_route="followup_lookup",
+                language=lang,
+                factual_subquery=remainder,
+                scope=scope,
+                needs_evidence=True,
+                reason_code="followup_elliptical",
+                greeting_prefix_stripped=greeting_stripped,
+                script_class=script_class,
+                original_text=original,
             )
         if word_count <= 14 and _ANAPHORIC_PRONOUN_RE.search(cleaned_rem):
             if not any(
@@ -598,29 +775,11 @@ def decide_conversation_action(
                     needs_evidence=True,
                     reason_code="followup_anaphoric_pronoun",
                     greeting_prefix_stripped=greeting_stripped,
-                )
-        if word_count <= 4 and (
-            remainder.endswith("?") or any(ch.isdigit() for ch in cleaned_rem)
-        ):
-            # Only treat as follow-up if the short query lacks standalone domain keywords
-            # or explicitly references a numbered tier/section (e.g., "What about Tier-3?")
-            if has_prior_grounded_answer and (
-                any(ch.isdigit() for ch in cleaned_rem)
-                or not _FACTUAL_DOMAIN_WORD_RE.search(cleaned_rem)
-            ):
-                return ConversationDecision(
-                    action="followup",
-                    intent_route="followup_lookup",
-                    language=lang,
-                    factual_subquery=remainder,
-                    scope=scope,
-                    needs_evidence=True,
-                    reason_code="followup_short_turn",
-                    greeting_prefix_stripped=greeting_stripped,
+                    script_class=script_class,
+                    original_text=original,
                 )
 
-    # 8. Default: factual retrieval (never drop factual questions into direct!)
-    _ = cleaned_original
+    # 9. Default: factual retrieval
     return ConversationDecision(
         action="retrieve",
         intent_route="single_collection",
@@ -630,6 +789,8 @@ def decide_conversation_action(
         needs_evidence=True,
         reason_code="factual_retrieval",
         greeting_prefix_stripped=greeting_stripped,
+        script_class=script_class,
+        original_text=original,
     )
 
 
@@ -711,27 +872,22 @@ def build_deterministic_reply(
     docs = accessible_docs or []
     total_docs = sum(c.document_count for c in capabilities.accessible_collections)
 
+    if decision.script_class != "supported":
+        return build_non_supported_script_reply(decision.script_class, lang)
+
     if decision.action == "social":
-        if decision.reason_code == "pure_social_pleasantry":
-            if lang == "ms":
-                return (
-                    "Sama-sama! Jika anda ada soalan lain tentang dokumen ruang kerja yang "
-                    "tersedia, teruskan bertanya."
-                )
-            return (
-                "You're welcome! Ask anytime if you have another question about the available "
-                "workspace documents."
-            )
-        if lang == "ms":
-            return (
-                "Hai! Saya **Rara**, pembantu **Agentic RAG** dwibahasa (BM/EN) anda. "
-                "Tanya saya soalan tentang dasar HR, tuntutan, PDPA, atau SOP infrastruktur IT "
-                "yang tersedia dalam ruang kerja ini."
-            )
-        return (
-            "Hi! I am **Rara**, your **Agentic RAG**, a bilingual (EN/BM) enterprise document "
-            "assistant. Ask me grounded questions about the indexed workspace policies, "
-            "procedures, or SOPs."
+        from app.agents.routing.social import SocialMatch
+
+        match = SocialMatch(
+            is_social=True,
+            subtype=decision.social_subtype if decision.social_subtype != "none" else "greeting",
+            detected_subtypes=decision.detected_social_subtypes or (decision.social_subtype,),
+            user_name=decision.user_name,
+        )
+        return build_social_reply(
+            match,
+            language=lang,
+            original_text=decision.original_text,
         )
 
     if decision.action == "workspace_metadata":
@@ -756,20 +912,11 @@ def build_deterministic_reply(
             lines.append(f"- **{doc.filename}** ({doc.collection_name})")
         return "\n".join(lines)
 
+    if decision.action == "security_refusal":
+        return _SECURITY_REFUSAL_MS if lang == "ms" else _SECURITY_REFUSAL_EN
+
     if decision.action == "out_of_scope":
-        if lang == "ms":
-            return (
-                "Maaf, saya hanya menjawab berdasarkan dokumen perusahaan yang diindeks dalam "
-                "ruang kerja ini dan tidak membuat carian web luar atau menyemak maklumat "
-                "langsung seperti cuaca atau berita. Sila tanya tentang dasar atau SOP yang "
-                "tersedia."
-            )
-        return (
-            "I only answer questions grounded in the indexed enterprise documents in this "
-            "workspace and do not perform external web searches or live lookups (such as "
-            "weather, news, or market prices). Please ask about the available workspace policies "
-            "or SOPs."
-        )
+        return build_out_of_scope_refusal(lang)
 
     if decision.action == "clarify":
         if decision.reason_code == "ambiguous_claim_unspecified":
