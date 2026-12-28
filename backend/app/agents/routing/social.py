@@ -62,10 +62,17 @@ _SEGMENT_RULES: tuple[tuple[SocialSubtype, re.Pattern[str]], ...] = (
         "wellbeing",
         re.compile(
             r"^(?:"
-            r"apa\s+khabar(?:\s+(?:awak|anda|kamu|rara|hari\s+ini|semua))?|"
-            r"khabar\s+baik(?:\s+(?:ke|awak|anda))?|"
-            r"how\s+(?:are\s+you(?:\s+(?:doing|today|rara))?|is\s+it\s+going|r\s+u)|"
-            r"hope\s+you\s+(?:are|re)\s+(?:doing\s+)?well"
+            r"apa\s+khabar(?:\s+(?:awak|anda|kamu|kau|rara|bot|semua))?"
+            r"(?:\s+(?:hari\s+(?:ini|ni)|sekarang|skrg|harini|tadi))?"
+            r"(?:\s+(?:awak|anda|kamu|rara|semua))?|"
+            r"khabar\s+(?:baik|macam\s+mana)(?:\s+(?:ke|awak|anda|kamu|rara|hari\s+(?:ini|ni)))?|"
+            r"how(?:'re|\s+are)\s+(?:you|u)(?:\s+(?:rara|bot))?"
+            r"(?:\s+(?:doing|holding\s+up|getting\s+on))?"
+            r"(?:\s+(?:today|tonight|this\s+(?:morning|afternoon|evening)|right\s+now|now))?"
+            r"(?:\s+(?:rara|bot))?|"
+            r"how\s+(?:is\s+it\s+going(?:\s+(?:today|rara))?|(?:r|are)\s+u(?:\s+doing)?(?:\s+today)?)|"
+            r"how'?s\s+(?:it\s+going|everything|your\s+day)(?:\s+(?:today|rara))?|"
+            r"hope\s+(?:you|u)\s+(?:are|'re|re)\s+(?:doing\s+)?well(?:\s+today)?"
             r")$",
             flags=re.IGNORECASE,
         ),
@@ -129,6 +136,8 @@ _SEGMENT_RULES: tuple[tuple[SocialSubtype, re.Pattern[str]], ...] = (
             flags=re.IGNORECASE,
         ),
     ),
+    # Match `hari ni` / `harini` only as trailing/modifier forms inside social clauses above.
+    # For `greeting` also allow repeated whitespace, casual spelling, and optional modifier.
     (
         "greeting",
         re.compile(
@@ -137,9 +146,10 @@ _SEGMENT_RULES: tuple[tuple[SocialSubtype, re.Pattern[str]], ...] = (
             r"assalamu\s*alaikum|waalaikumussalam|"
             r"salam\s+sejahtera|salam|salam\s+mesra|"
             r"good\s+(?:morning|afternoon|evening|day)|"
-            r"selamat\s+(?:pagi|tengah\s+hari|petang|malam)|"
+            r"selamat\s+(?:pagi|tengah\s+hari|tengahari|petang|malam)|"
             r"hi+|hello+|hey+|hai+|helo+|yo+"
-            r")(?:\s+(?:there|everyone|team|bot|assistant|ai|rara|friend|bro|sis|awak|anda|semua))?$",
+            r")(?:\s+(?:there|everyone|team|bot|assistant|ai|rara|friend|bro|sis|awak|anda|kamu|semua))?"
+            r"(?:\s+(?:today|rara|again|semua))?$",
             flags=re.IGNORECASE,
         ),
     ),
