@@ -113,6 +113,7 @@ class ConversationDecision(BaseModel):
     user_name: str = ""
     script_class: InputScriptClass = "supported"
     original_text: str = ""
+    partial_oos_refusal: bool = False
 
 
 _IDENTITY_RE = re.compile(
@@ -274,6 +275,38 @@ _INDIRECT_PREVIOUS_REF_RE = re.compile(
     r"\b(?:that|this|it|previous|earlier|last\s+answer|tadi|itu|jawapan\s+tadi|tersebut)\b",
     flags=re.IGNORECASE,
 )
+
+
+_PARTIAL_MIXED_OOS_SPLIT_RE = re.compile(
+    r"\s+(?:and|dan|also|juga|serta|plus)\s+(?=(?:write|compose|draft|create|generate|code|build|"
+    r"tell\s+me\s+a\s+joke|help\s+me\s+prepare|tulis|tuliskan|buat|buatkan)\b)",
+    flags=re.IGNORECASE,
+)
+
+
+def _split_mixed_supported_and_oos(text: str) -> tuple[str, bool] | None:
+    """Split requests combining an in-scope KB question with an out-of-scope task.
+
+    Example: "Explain the OT rules and write a Python calculator."
+    Returns `("Explain the OT rules", True)` so Rara answers only the policy portion
+    and appends the approved deterministic refusal template for the coding task.
+    """
+    m = _PARTIAL_MIXED_OOS_SPLIT_RE.search(text)
+    if not m:
+        return None
+    left = text[: m.start()].strip(" ,;:-")
+    right = text[m.end() :].strip(" ,;:-")
+    if not left or not right:
+        return None
+    left_scope = classify_scope(left)
+    right_scope = classify_scope(right)
+    if not left_scope.is_out_of_scope and right_scope.is_out_of_scope:
+        if _FACTUAL_DOMAIN_WORD_RE.search(left):
+            return left, True
+    if left_scope.is_out_of_scope and not right_scope.is_out_of_scope:
+        if _FACTUAL_DOMAIN_WORD_RE.search(right):
+            return right, True
+    return None
 
 
 def _normalize_text(text: str) -> str:
@@ -588,6 +621,30 @@ def decide_conversation_action(
     # 3. Task-aware out-of-scope & security refusal screening (MUST run before short-turn
     #    follow-up heuristics so "What is 2+2?" / "Capital of France?" / "exchange rate"
     #    and task-with-domain-noun prompts NEVER enter RAG or inherit prior HR/IT topics!)
+    partial_mixed = _split_mixed_supported_and_oos(remainder)
+    if partial_mixed is not None:
+        supported_part, _ = partial_mixed
+        padded_part = f" {_normalize_text(supported_part)} "
+        part_route: IntentRoute = (
+            "multi_doc_compare"
+            if any(cue in padded_part for cue in _COMPARE_CUES)
+            else "single_collection"
+        )
+        return ConversationDecision(
+            action="mixed",
+            intent_route=part_route,
+            language=lang,
+            factual_subquery=supported_part,
+            scope=scope,
+            needs_evidence=True,
+            reason_code="mixed_supported_and_oos",
+            greeting_prefix_stripped=greeting_stripped,
+            social_intro_needed=False,
+            script_class=script_class,
+            original_text=original,
+            partial_oos_refusal=True,
+        )
+
     scope_check = classify_scope(remainder)
     if scope_check.is_out_of_scope:
         return ConversationDecision(

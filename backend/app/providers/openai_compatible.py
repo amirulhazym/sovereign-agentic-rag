@@ -304,10 +304,17 @@ class OpenAICompatibleLLMAdapter:
             prior_missing_rc = any(
                 m.role == "assistant" and m.reasoning_content is None for m in messages
             )
-            effective_mode = reasoning_mode or self._deepseek_thinking
-            effective_effort: EffortLevel = reasoning_effort or (
-                "none" if effective_mode == "disabled" else "low"
-            )
+            if reasoning_mode is None and self._deepseek_thinking == "auto" and (
+                tools or _has_tool_history(messages)
+            ):
+                # Preserve v3.2.3 conservative default when callers do not opt in explicitly.
+                effective_mode: Literal["auto", "disabled", "enabled"] = "disabled"
+                effective_effort: EffortLevel = "none"
+            else:
+                effective_mode = reasoning_mode or self._deepseek_thinking
+                effective_effort = reasoning_effort or (
+                    "none" if effective_mode == "disabled" else "low"
+                )
             ds_params = build_deepseek_reasoning_params(
                 mode=effective_mode,
                 effort=effective_effort,

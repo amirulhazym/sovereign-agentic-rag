@@ -76,7 +76,7 @@ _CODE_GEN_RE = re.compile(
     r"(?:write|create|build|generate|implement|code|fix|debug|refactor|tulis|tuliskan|buat|buatkan)\s+"
     r"(?:me\s+|saya\s+)?(?:a\s+|an\s+|some\s+|satu\s+)?(?:\w+\s+){0,2}"
     r"(?:python|javascript|typescript|java|go|golang|rust|c\+\+|sql|bash|powershell|php|ruby|html|css|regex)\s+"
-    r"(?:function|script|code|program|snippet|class|app|api|query|kod|fungsi|skrip)|"
+    r"(?:function|script|code|program|snippet|class|app|api|query|calculator|converter|tool|kod|fungsi|skrip|kalkulator)|"
     r"(?:write|create|generate|implement|tulis|buatkan)\s+(?:a\s+|an\s+|satu\s+)?"
     r"(?:function|script|code|algorithm|program|regex|kod|fungsi|skrip)\s+(?:to|that|for|untuk|bagi)|"
     r"coding\s+help|debug\s+my\s+code|solve\s+this\s+leetcode"

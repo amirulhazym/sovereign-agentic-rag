@@ -32,6 +32,7 @@ from app.agents.routing.decision_contract import (
     ConversationPolicyDecision,
     build_policy_decision,
 )
+from app.agents.routing.scope import build_out_of_scope_refusal
 from app.core.exceptions import (
     AppError,
     CollectionNotFoundError,
@@ -56,6 +57,7 @@ from app.schemas.chat import (
     DoneEventPayload,
     ErrorEventPayload,
     NodeStatusEventPayload,
+    ResponseSegment,
     TokenEventPayload,
 )
 from app.schemas.telemetry import StageTelemetry
@@ -776,6 +778,21 @@ class ChatService:
                         visitor_id=visitor_id or "",
                     )
 
+            det_segment_type: Literal[
+                "social_text",
+                "product_metadata",
+                "partial_refusal",
+                "technical_error",
+            ] = (
+                "product_metadata"
+                if resolved_decision.action in {"workspace_metadata", "identity", "product_help"}
+                else (
+                    "partial_refusal"
+                    if resolved_decision.action in {"out_of_scope", "security_refusal"}
+                    else "social_text"
+                )
+            )
+            det_segments = [ResponseSegment(type=det_segment_type, text=reply_text, citations=[])]
             yield format_sse(
                 "done",
                 DoneEventPayload(
@@ -812,6 +829,7 @@ class ChatService:
                         else None
                     ),
                     telemetry=det_telemetry,
+                    segments=det_segments,
                 ),
             )
             return
@@ -1044,11 +1062,56 @@ class ChatService:
                         if resolved_decision.action == "explain_previous"
                         else None
                     )
+                    final_answer_text = event.answer
+                    cite_keys = [c.citation_key for c in event.citations]
+                    segments: list[ResponseSegment] = []
+                    if resolved_decision.social_intro_needed and social_intro:
+                        segments.append(
+                            ResponseSegment(
+                                type="social_text",
+                                text=social_intro.strip(),
+                                citations=[],
+                            )
+                        )
+                        body_text = final_answer_text.removeprefix(social_intro).strip()
+                    else:
+                        body_text = final_answer_text
+                    if resolved_decision.action == "explain_previous":
+                        segments.append(
+                            ResponseSegment(
+                                type="grounded_transform",
+                                text=body_text,
+                                citations=cite_keys,
+                            )
+                        )
+                    else:
+                        segments.append(
+                            ResponseSegment(
+                                type="partial_refusal"
+                                if event.refusal_triggered
+                                else "verified_claim",
+                                text=body_text,
+                                citations=[] if event.refusal_triggered else cite_keys,
+                            )
+                        )
+                    if resolved_decision.partial_oos_refusal:
+                        oos_tail = build_out_of_scope_refusal(resolved_decision.language)
+                        tail_block = f"\n\n{oos_tail}"
+                        yield format_sse("token", TokenEventPayload(delta=tail_block))
+                        final_answer_text = f"{final_answer_text}{tail_block}"
+                        segments.append(
+                            ResponseSegment(
+                                type="partial_refusal",
+                                text=oos_tail,
+                                citations=[],
+                            )
+                        )
+
                     await self._sqlite.append_chat_message(
                         message_id=message_id,
                         session_id=session_id,
                         role="assistant",
-                        content=event.answer,
+                        content=final_answer_text,
                         inference_mode=mode,
                         citations=[c.model_dump() for c in event.citations],
                         agent_trace=agent_trace,
@@ -1206,6 +1269,7 @@ class ChatService:
                             conversation_action=resolved_decision.action,
                             refusal_reason=event.refusal_reason or None,
                             telemetry=rag_telemetry,
+                            segments=segments,
                         ),
                     )
         except AppError as exc:
