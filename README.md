@@ -15,6 +15,14 @@
   <a href="#run-locally">Quickstart</a> · <a href="#explore-the-repository">Docs</a>
 </p>
 
+## v3.3.0 release notes
+
+Rara handles greetings and workspace help locally in English and Bahasa Melayu. When a request mixes a document question with an unrelated task, the supported question goes to retrieval. The conversation still displays the original request. Follow-up inference uses the supported context.
+
+Agentic Tools reserves estimated input and capped output before each model call, including final synthesis. When a provider omits part of its usage report, the corresponding estimate stays charged to the request budget. The UI distinguishes a scope decision from insufficient evidence and budget exhaustion.
+
+Check the deployed backend version via `/health` and `/api/v1/capabilities`. The v3.2.3 evidence below describes the earlier release. Before upgrading an existing database, back up the entire persistent volume, including SQLite and Qdrant. Verify the new schema, document counts and session isolation before accepting traffic.
+
 ## Overview
 
 **How much data can we afford to lose, and how quickly must service return?** The disaster recovery runbook gives two different time limits. Ask in English, Bahasa Melayu or both, then open the citation to see which limit applies. A follow-up like “What about Tier-3?” tests whether the assistant keeps the right context.
@@ -269,7 +277,7 @@ This checks the CLI and reporting path using two examples. The lexical scorer di
 
 ## Verification and open work
 
-**Version scope** · This page describes **v3.2.3** (focused reliability hotfix for `A1` Agentic Tools protocol parity and `R4` capability-intent routing on top of merged **v3.2.2** [PR #1](https://github.com/amirulhazym/sovereign-agentic-rag/pull/1); `v3.2.3` merged in [PR #5](https://github.com/amirulhazym/sovereign-agentic-rag/pull/5) at `b573c0e` and live-verified on Altare Singapore at `sha256:c0f433c9e651`). Historical benchmark results above preserve their original evaluated revisions (`cba6ae6` for the Dec 2026 decision-judge pilot). Check the live demo backend version independently at [`/health`](https://agentic-rag-api.go.altare.global/health).
+**Version scope** · This historical verification describes **v3.2.3** (focused reliability hotfix for `A1` Agentic Tools protocol parity and `R4` capability-intent routing on top of merged **v3.2.2** [PR #1](https://github.com/amirulhazym/sovereign-agentic-rag/pull/1); `v3.2.3` merged in [PR #5](https://github.com/amirulhazym/sovereign-agentic-rag/pull/5) at `b573c0e` and live-verified on Altare Singapore at `sha256:c0f433c9e651`). Historical benchmark results above preserve their original evaluated revisions (`cba6ae6` for the Dec 2026 decision-judge pilot). Check the live demo backend version independently at [`/health`](https://agentic-rag-api.go.altare.global/health).
 
 The **v3.2.3** branch verifies **277 automated tests** across the backend (190, including 48 new `A1` + `R4` regressions), evaluation suite (53, including L1-L6 regressions), and frontend (34). The separate 300-scenario dataset spans 14 categories. These counts describe different checks.
 
