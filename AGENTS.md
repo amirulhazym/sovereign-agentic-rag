@@ -25,7 +25,10 @@ Authoritative engineering guide for AI coding agents working in this repository.
 4. **Fast Control Nodes & Cache-Friendly Generation:**
    - Run the shared deterministic `decide_conversation_action()` (`backend/app/agents/conversation_router.py`, backed by `backend/app/agents/routing/{language,social,scope,decision_contract}.py`) before embeddings, vector search, reranking, or LLM calls in BOTH `Fast RAG` and `Agentic Tools`. Evaluate full utterances before stripping greeting wrappers, enforce task-aware out-of-scope refusals with exact EN/BM templates (zero `direct_general` route), serve live runtime facts from `GET /api/v1/capabilities`, and keep `QueryRouter` deterministic Python (zero LLM call).
    - Apply application-level adaptive reasoning (`FAST_RAG_REASONING_MODE=auto`, `AGENTIC_REASONING_MODE=auto`, max effort `high`) strictly per provider (`reasoning_policy.py`), keeping DeepSeek `reasoning_content` transient only (never persisted or exposed in SSE/UI/SQLite/logs).
-   - Enforce projected spend reservations (`current_spend + reserve_cost_usd <= cap`) and nullable `chat_sessions.collection_id` (`ON DELETE SET NULL`) with `response_provenance` tracking.
+   - Keep historical user and assistant turns strictly inside lower-privilege `role="user"` `<untrusted_conversation_history>` data blocks with closing-tag sanitization; `role="system"` remains exclusively server-controlled. Filter prior mixed-scope turns before inference so excluded clauses are not reintroduced via compressed history.
+   - Enforce cumulative input-aware `TokenBudgetLedger` preflight checks (`backend/app/agents/token_budget.py`) before every Agentic Tools provider call including forced final synthesis, retaining conservative reservations for missing or partial usage components.
+   - Enforce projected spend reservations (`current_spend + reserve_cost_usd <= cap`), nullable `chat_sessions.collection_id` (`ON DELETE SET NULL`), `response_provenance`, `source_message_id`, and `segments_json` (9 `ResponseSegment` variants). Use `resolveTurnOutcome()` (`frontend/src/lib/turn-outcome.ts`) across live SSE, final events, and reloaded history.
+   - Move BYOK outbound URL SSRF validation to the start of `ChatService.prepare_turn()` so invalid URLs fail closed (`403`) regardless of conversation intent.
    - Expand domain acronyms safely (`backend/app/agents/retrieval_query.py`) for hybrid search and reranker recovery when raw query scores fall below `tau_high`, keeping default `0.25`/`0.65` gates and explicit collection scope strictly intact.
    - Strip `<think>...</think>` spans on `empero-ai/Qwen3.8-*-Distill-GGUF` outputs and enforce `temperature=0.0` + `"think": false` / JSON mode on `QueryRewriter` and `RelevanceGrader`.
    - Order `GroundedGenerator` messages strictly static-to-dynamic (Static System Prompt + Rules `>= 1,024` tokens for cloud -> Collection Descriptor -> Prior History -> Sorted `ParentChunk` blocks -> Current Question) for DeepSeek Prefix Context Caching (`deepseek-flash`, resolving to `DeepSeek-V4.1-Flash-1214`).
@@ -40,9 +43,12 @@ Authoritative engineering guide for AI coding agents working in this repository.
 8. **Locked UI Design & Writing Standards:**
    - Preserve the approved warm white / soft gray / `#f5611b` orange UI design, `Inter` + `Lora` typography, and exact user-facing labels (`Private local`, `Fast cloud`, `Fast RAG`, `Agentic Tools`).
    - Keep documentation free of em-dashes, everyday analogies, employer-specific names, and reserve "harness" strictly for agent runtimes (always say **evaluation pipeline** or **evaluation suite** for `eval/`).
-9. **Standalone Evaluation Pipeline & Rara Persona (`v3.2.2` Extension):**
-   - `eval/` is packaging-ready (`eval/pyproject.toml`, `rag-eval` CLI, optional `[local]` extra) with zero `backend/` imports. Both `google/gemini-decision-2` and `typesafe/jev-1.16` route through native OpenRouter Decisions API v1 (`POST https://openrouter.ai/api/v1/decisions`, `OPENROUTER_API_KEY`) strictly as **evaluation-only** System-1 judges (never production chat routing).
-   - Deterministic identity and introduction turns introduce the assistant as **`Rara`** (`"I am Rara, your Agentic RAG, ..."` / BM `"Saya Rara, pembantu Agentic RAG ..."`).
+9. **Standalone Evaluation Pipeline & Rara Persona (`eval/` `v0.2.0`):**
+   - `eval/` is independently versioned (`0.2.0` in `eval/pyproject.toml`, `rag-eval` CLI, optional `[local]` extra) with zero `backend/` imports. Both `google/gemini-decision-2` and `typesafe/jev-1.16` route through native OpenRouter Decisions API v1 (`POST https://openrouter.ai/api/v1/decisions`, `OPENROUTER_API_KEY`) strictly as **evaluation-only** System-1 judges (never production chat routing).
+   - Deterministic identity and introduction turns introduce the assistant as **`Rara`**, bilingual (`en`/`ms`/code-switching) and concise.
+10. **Worktree & Public-Demo Separation:**
+    - Use isolated Git worktrees for feature or documentation branches; never mutate unrelated worktrees or production `/data` volumes.
+    - Keep public-demo quotas (`10/hr`, `25/day`, `60/hr` abuse, `500/day` & `$0.70/day` global) documented strictly as configurable owner demo safeguards, not universal enterprise requirements.
 
 ---
 
@@ -65,10 +71,10 @@ Every code change follows **Red -> Verify Red -> Green -> Verify Green -> Refact
 
 ---
 
-## 5. Verification Commands
+## 5. Verification Commands (`v3.3.0` Baseline: `428` Tests on `main @ 0d0f860`)
 
 ```bash
-# Backend unit, contract, v3.2.2 routing/quota & R2 security tests (142 tests, run inside backend/)
+# Backend unit, contract, v3.2.2-v3.3.0 routing/budget/provenance/security tests (335 tests, run inside backend/)
 ruff check app tests
 pytest tests -q
 
@@ -77,7 +83,7 @@ ruff check eval_harness tests
 pytest tests -q
 python -m eval_harness.runner --dataset datasets/golden_dataset.jsonl --runs 3
 
-# Frontend typecheck, lint, Vitest (34 tests) & production build (run inside frontend/)
+# Frontend typecheck, lint, Vitest (40 tests across 10 files) & production build (run inside frontend/)
 npm run typecheck
 npm run lint
 npm test -- --run
@@ -86,3 +92,20 @@ npm run build
 # Full containerized stack
 docker compose up --build -d
 ```
+
+---
+
+## 6. Release Documentation Checklist
+
+Before closing any application release PR, confirm every item below is reconciled:
+
+- [ ] **Application version:** `backend/app/core/config.py`, `/health`, and `/api/v1/capabilities` match; standalone `eval/pyproject.toml` stays independently versioned unless `eval/` changed.
+- [ ] **README.md:** Main H1 remains `Sovereign Agentic RAG` (no version suffix); release notes stay in `## What's changed`, not above `## Overview`.
+- [ ] **CHANGELOG.md:** Newest release added under Keep a Changelog categories with verified Git dates/PR links; `## [Unreleased]` clean.
+- [ ] **Architecture & Glossary:** `docs/Architecture.md` and `GLOSSARY.md` match current code paths, migrations, and contracts (remove stale `RC` labels).
+- [ ] **Diagrams:** `docs/diagrams/architecture.svg` updated and visually inspected (no clipping, overlap, or stale release label).
+- [ ] **PRD & Design System:** `docs/PRD.md`, `docs/Design-System.md`, and `frontend/README.md` reflect current scope, test counts, and UI outcome contracts.
+- [ ] **Deployment & Rollback:** `docs/Deployment-Altare.md` and `docs/Deployment-Zero-Cost.md` list active digest, preserved rollback digests, backup restore status, and SQLite migration rollback cautions (zero private snapshot names/secrets).
+- [ ] **Test & Benchmark Honesty:** Separate automated software test totals from historical benchmarks, targeted live checks, and formal evaluation; never reuse older benchmark numbers as new release results.
+- [ ] **Screenshot Provenance:** Preserve original release labels on historical images in `docs/Visual-Evidence.md`; never relabel older screenshots.
+- [ ] **Known Limitations:** Document open defects, latency observations, and untested hardware/provider paths honestly.
