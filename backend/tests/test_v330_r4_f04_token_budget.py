@@ -299,3 +299,17 @@ async def test_f04_unsupported_cap_fails_closed(tmp_path: Path) -> None:
     assert llm.calls == 0
     assert done.refusal_reason == "execution_budget_cap_unsupported"
     await repo.close()
+
+
+@pytest.mark.parametrize("prompt,output,remaining", [(0, 100, 300), (500, 0, 100), (0, 0, 0)])
+def test_partial_usage_retains_missing_component(
+    prompt: int, output: int, remaining: int
+) -> None:
+    ledger = TokenBudgetLedger(request_budget=1000)
+    call = ledger.preflight_and_reserve(
+        stage="tool", messages=[], tools=None, policy_output_cap=400, explicit_input_bound=600
+    )
+    for _ in range(2):
+        ledger.settle(call.reservation_id, prompt_tokens=prompt,
+                      completion_tokens=output, usage_reported=True)
+    assert ledger.remaining == remaining
