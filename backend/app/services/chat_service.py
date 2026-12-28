@@ -28,6 +28,10 @@ from app.agents.nodes import (
     is_greeting_only,
     is_retry_cue,
 )
+from app.agents.routing.decision_contract import (
+    ConversationPolicyDecision,
+    build_policy_decision,
+)
 from app.core.exceptions import (
     AppError,
     CollectionNotFoundError,
@@ -66,6 +70,7 @@ class PriorTurnContext:
 
     prior_grounded_answer: str = ""
     prior_grounded_parents: list[ScoredParent] = field(default_factory=list)
+    prior_grounded_message_id: str | None = None
     prior_substantive_question: str = ""
     prior_turn_failed_or_refused: bool = False
     prior_turn_was_out_of_scope: bool = False
@@ -73,7 +78,7 @@ class PriorTurnContext:
 
 @dataclass(slots=True)
 class PreparedChatTurn:
-    """Validated pre-stream turn state including shared ConversationDecision."""
+    """Validated pre-stream turn state including shared ConversationDecision & policy."""
 
     collection: CollectionRead | None
     session_id: str
@@ -83,6 +88,7 @@ class PreparedChatTurn:
     decision: ConversationDecision
     persist_session: bool = True
     router_ms: int | None = None
+    policy: ConversationPolicyDecision | None = None
 
 
 def format_sse(event_name: str, payload: BaseModel) -> str:
@@ -191,6 +197,10 @@ class ChatService:
         max_retries: int = 2,
         reranker_tau_high: float = 0.65,
         reranker_tau_low: float = 0.25,
+        fast_rag_reasoning_mode: Literal["auto", "disabled", "enabled"] = "auto",
+        agentic_reasoning_mode: Literal["auto", "disabled", "enabled"] = "auto",
+        fast_rag_reasoning_max_effort: Literal["low", "high", "max"] = "high",
+        agentic_reasoning_max_effort: Literal["low", "high", "max"] = "high",
     ) -> None:
         self._sqlite = sqlite_repo
         self._vectors = vector_repo
@@ -205,11 +215,17 @@ class ChatService:
         self._max_retries = max_retries
         self._tau_high = reranker_tau_high
         self._tau_low = reranker_tau_low
+        self._fast_reasoning_mode = fast_rag_reasoning_mode
+        self._agentic_reasoning_mode = agentic_reasoning_mode
+        self._fast_reasoning_max_effort = fast_rag_reasoning_max_effort
+        self._agentic_reasoning_max_effort = agentic_reasoning_max_effort
 
     async def _build_prior_turn_context(
         self,
         prior_records: list[ChatMessageRead],
         fallback_collection_id: str,
+        *,
+        hydrate_parents: bool = True,
     ) -> PriorTurnContext:
         if not prior_records:
             return PriorTurnContext()
@@ -221,7 +237,8 @@ class ChatService:
         prior_was_oos = (
             last_record.role == "assistant"
             and (
-                "outside my scope" in last_record.content.lower()
+                last_record.response_provenance in {"out_of_scope", "security_refusal"}
+                or "outside my scope" in last_record.content.lower()
                 or "di luar skop saya" in last_record.content.lower()
                 or "override my operating rules" in last_record.content.lower()
                 or "memintas peraturan operasi" in last_record.content.lower()
@@ -246,8 +263,10 @@ class ChatService:
                 grounded_rec = rec
                 break
 
-        if grounded_rec is None:
+        if grounded_rec is None or not hydrate_parents:
             return PriorTurnContext(
+                prior_grounded_answer=grounded_rec.content.strip() if grounded_rec else "",
+                prior_grounded_message_id=grounded_rec.message_id if grounded_rec else None,
                 prior_substantive_question=prior_substantive,
                 prior_turn_failed_or_refused=prior_failed_or_refused,
                 prior_turn_was_out_of_scope=prior_was_oos,
@@ -308,6 +327,7 @@ class ChatService:
         return PriorTurnContext(
             prior_grounded_answer=grounded_rec.content.strip(),
             prior_grounded_parents=scored_parents,
+            prior_grounded_message_id=grounded_rec.message_id,
             prior_substantive_question=prior_substantive,
             prior_turn_failed_or_refused=prior_failed_or_refused,
             prior_turn_was_out_of_scope=prior_was_oos,
@@ -361,24 +381,49 @@ class ChatService:
             )
 
         fallback_cid = request.collection_id if explicit_scope else (prior_collection_id or "auto")
-        prior_ctx = await self._build_prior_turn_context(prior_records, fallback_cid)
+        # Lazy evidence hydration: do NOT load ParentChunks before intent classification!
+        light_ctx = await self._build_prior_turn_context(
+            prior_records, fallback_cid, hydrate_parents=False
+        )
         raw_history = [
             ChatMessage(role=msg.role, content=msg.content) for msg in prior_records
         ]
         sanitized_history = sanitize_chat_history(raw_history)
         chat_history = compress_chat_history(sanitized_history)
 
-        has_grounded_prior = bool(prior_ctx.prior_grounded_answer)
+        has_grounded_prior = bool(light_ctx.prior_grounded_answer)
         router_t0 = time.perf_counter()
         decision = decide_conversation_action(
             request.question,
             scope="auto" if not explicit_scope else request.collection_id,
             chat_history=chat_history,
             has_prior_grounded_answer=has_grounded_prior,
-            prior_turn_failed_or_refused=prior_ctx.prior_turn_failed_or_refused,
-            prior_turn_was_out_of_scope=prior_ctx.prior_turn_was_out_of_scope,
+            prior_turn_failed_or_refused=light_ctx.prior_turn_failed_or_refused,
+            prior_turn_was_out_of_scope=light_ctx.prior_turn_was_out_of_scope,
         )
         router_ms = max(int((time.perf_counter() - router_t0) * 1000), 0)
+        policy = build_policy_decision(
+            action=decision.action,
+            intent_route=decision.intent_route,
+            language=decision.language,
+            reason_code=decision.reason_code,
+            needs_evidence=decision.needs_evidence,
+            social_subtype=decision.social_subtype,
+            rag_mode=request.rag_mode,
+            inference_mode=mode,
+            has_byok_key=bool(byok_override and byok_override.api_key),
+            fast_reasoning_mode=self._fast_reasoning_mode,
+            agentic_reasoning_mode=self._agentic_reasoning_mode,
+            fast_reasoning_max_effort=self._fast_reasoning_max_effort,
+            agentic_reasoning_max_effort=self._agentic_reasoning_max_effort,
+        )
+        prior_ctx = (
+            await self._build_prior_turn_context(
+                prior_records, fallback_cid, hydrate_parents=True
+            )
+            if decision.action == "explain_previous"
+            else light_ctx
+        )
 
         # 2. Deterministic zero-LLM turns skip provider checks & embedding auto-selection
         if not decision.needs_evidence:
@@ -396,11 +441,12 @@ class ChatService:
                         collection = all_cols[0]
 
             session_id = requested_session_id or f"sess_{uuid4().hex[:12]}"
-            persist_session = collection is not None
-            if persist_session and persist_user_message and collection is not None:
+            # Empty-KB threads can now persist cleanly with collection_id=NULL!
+            persist_session = True
+            if persist_session and persist_user_message:
                 await self._sqlite.ensure_chat_session(
                     session_id=session_id,
-                    collection_id=collection.id,
+                    collection_id=collection.id if collection is not None else None,
                     title=request.question[:60],
                     visitor_id=visitor_id or "",
                 )
@@ -419,6 +465,7 @@ class ChatService:
                 decision=decision,
                 persist_session=persist_session,
                 router_ms=router_ms,
+                policy=policy,
             )
 
         # 3. Evidence/LLM turns validate collection & provider strictly
@@ -483,6 +530,7 @@ class ChatService:
             decision=decision,
             persist_session=True,
             router_ms=router_ms,
+            policy=policy,
         )
 
     async def commit_user_turn(
@@ -493,11 +541,11 @@ class ChatService:
         visitor_id: str | None = None,
     ) -> None:
         """Persist session and user turn after rate-limit admission succeeds."""
-        if not prepared.persist_session or prepared.collection is None:
+        if not prepared.persist_session:
             return
         await self._sqlite.ensure_chat_session(
             session_id=prepared.session_id,
-            collection_id=prepared.collection.id,
+            collection_id=prepared.collection.id if prepared.collection is not None else None,
             title=question[:60],
             visitor_id=visitor_id or "",
         )
@@ -592,6 +640,7 @@ class ChatService:
         persist_session: bool = True,
         router_ms: int | None = None,
         quota_consumed: bool | None = None,
+        policy: ConversationPolicyDecision | None = None,
     ) -> AsyncIterator[str]:
         """Execute deterministic reply or bounded RAG workflow and yield typed SSE frames."""
         stream_t0 = time.perf_counter()
@@ -686,7 +735,7 @@ class ChatService:
                 cold_start=None,
             )
 
-            if persist_session and collection is not None:
+            if persist_session:
                 await self._sqlite.append_chat_message(
                     message_id=message_id,
                     session_id=session_id,
@@ -697,31 +746,35 @@ class ChatService:
                     agent_trace=[],
                     cache_hit_tokens=0,
                     latency_ms=det_total_ms,
+                    response_provenance=(
+                        det_telemetry.response_provenance or resolved_decision.action
+                    ),
                 )
-                await self._sqlite.save_execution_trace(
-                    trace_id=trace_id,
-                    message_id=message_id,
-                    session_id=session_id,
-                    collection_id=collection.id,
-                    question=request.question,
-                    inference_mode=mode,
-                    attempts=[],
-                    rewritten_queries=[],
-                    reranker_candidates=[],
-                    grader_verdict=f"deterministic:{resolved_decision.action}",
-                    ttft_ms=user_visible_ttft_ms,
-                    total_latency_ms=det_total_ms,
-                    prompt_tokens=0,
-                    completion_tokens=0,
-                    cache_hit_tokens=0,
-                    refusal_triggered=resolved_decision.action
-                    in {"out_of_scope", "security_refusal"},
-                    citation_count=0,
-                    intent_route=resolved_decision.intent_route,
-                    searched_collections=[],
-                    fallback_applied=False,
-                    visitor_id=visitor_id or "",
-                )
+                if collection is not None:
+                    await self._sqlite.save_execution_trace(
+                        trace_id=trace_id,
+                        message_id=message_id,
+                        session_id=session_id,
+                        collection_id=collection.id,
+                        question=request.question,
+                        inference_mode=mode,
+                        attempts=[],
+                        rewritten_queries=[],
+                        reranker_candidates=[],
+                        grader_verdict=f"deterministic:{resolved_decision.action}",
+                        ttft_ms=user_visible_ttft_ms,
+                        total_latency_ms=det_total_ms,
+                        prompt_tokens=0,
+                        completion_tokens=0,
+                        cache_hit_tokens=0,
+                        refusal_triggered=resolved_decision.action
+                        in {"out_of_scope", "security_refusal"},
+                        citation_count=0,
+                        intent_route=resolved_decision.intent_route,
+                        searched_collections=[],
+                        fallback_applied=False,
+                        visitor_id=visitor_id or "",
+                    )
 
             yield format_sse(
                 "done",
@@ -808,6 +861,21 @@ class ChatService:
             else ""
         )
 
+        resolved_policy = policy or build_policy_decision(
+            action=resolved_decision.action,
+            intent_route=resolved_decision.intent_route,
+            language=resolved_decision.language,
+            reason_code=resolved_decision.reason_code,
+            needs_evidence=resolved_decision.needs_evidence,
+            social_subtype=resolved_decision.social_subtype,
+            rag_mode=request.rag_mode,
+            inference_mode=mode,
+            has_byok_key=bool(byok_override and byok_override.api_key),
+            fast_reasoning_mode=self._fast_reasoning_mode,
+            agentic_reasoning_mode=self._agentic_reasoning_mode,
+            fast_reasoning_max_effort=self._fast_reasoning_max_effort,
+            agentic_reasoning_max_effort=self._agentic_reasoning_max_effort,
+        )
         try:
             if request.rag_mode == "agentic":
                 runner = AgenticToolRunner(
@@ -817,6 +885,11 @@ class ChatService:
                     reranker_provider=self._reranker,
                     llm_provider=llm_provider,
                     max_steps=5,
+                )
+                pol_rmode = (
+                    "disabled"
+                    if resolved_policy.reasoning_policy.mode in {"none", "disabled"}
+                    else "enabled"
                 )
                 event_stream = runner.astream_run(
                     question=effective_question,
@@ -835,6 +908,9 @@ class ChatService:
                         if resolved_decision.action == "explain_previous"
                         else None
                     ),
+                    reasoning_mode=pol_rmode,
+                    reasoning_effort=resolved_policy.reasoning_policy.effort,
+                    max_output_tokens=resolved_policy.response_budget,
                 )
             else:
                 event_stream = workflow.astream_run(
@@ -950,6 +1026,24 @@ class ChatService:
                         [final_collection_name] if final_collection_name else []
                     )
 
+                    computed_provenance = (
+                        "insufficient_evidence"
+                        if event.refusal_triggered
+                        else (
+                            "grounded_transform"
+                            if resolved_decision.action == "explain_previous"
+                            else (
+                                "mixed"
+                                if resolved_decision.action == "mixed"
+                                else "workspace_grounded"
+                            )
+                        )
+                    )
+                    source_msg_id = (
+                        prior_ctx.prior_grounded_message_id
+                        if resolved_decision.action == "explain_previous"
+                        else None
+                    )
                     await self._sqlite.append_chat_message(
                         message_id=message_id,
                         session_id=session_id,
@@ -960,6 +1054,8 @@ class ChatService:
                         agent_trace=agent_trace,
                         cache_hit_tokens=event.cache_hit_tokens,
                         latency_ms=event.latency_ms,
+                        response_provenance=computed_provenance,
+                        source_message_id=source_msg_id,
                     )
                     await self._sqlite.save_execution_trace(
                         trace_id=trace_id,
@@ -1069,8 +1165,8 @@ class ChatService:
                             event.completion_tokens if event.completion_tokens > 0 else None
                         ),
                         cached_tokens=event.cache_hit_tokens,
-                        reasoning_mode=None,
-                        reasoning_effort=None,
+                        reasoning_mode=resolved_policy.reasoning_policy.mode,
+                        reasoning_effort=resolved_policy.reasoning_policy.effort,
                         estimated_cost_usd=turn_cost,
                         cost_source=cost_source,
                         quota_consumed=(

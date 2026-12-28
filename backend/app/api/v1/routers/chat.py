@@ -98,11 +98,13 @@ async def stream_chat(
         and settings.rate_limit_exempt_local_mode
         and not settings.public_demo_mode
     )
-    is_deterministic_exempt = (
-        not prepared.decision.needs_evidence
+    # Decouple billing from `needs_evidence`: use validated backend policy decision!
+    is_zero_llm_policy = (
+        prepared.policy is not None
+        and prepared.policy.billing_responsibility == "zero_deterministic"
         and settings.rate_limit_exempt_deterministic_replies
     )
-    if is_deterministic_exempt:
+    if is_zero_llm_policy:
         quota = await rate_limiter.ainspect(client_ip, has_byok_key=bool(byok_key))
     else:
         reserve_cost = (
@@ -159,9 +161,10 @@ async def stream_chat(
             router_ms=prepared.router_ms,
             quota_consumed=(
                 False
-                if is_deterministic_exempt
+                if is_zero_llm_policy
                 else (effective_mode == "CLOUD_API" and not bool(byok_key))
             ),
+            policy=prepared.policy,
         ),
         media_type="text/event-stream",
         headers=response_headers,

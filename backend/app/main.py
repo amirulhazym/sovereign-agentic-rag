@@ -233,6 +233,10 @@ def create_app(
             max_retries=resolved_settings.max_retries,
             reranker_tau_high=resolved_settings.reranker_tau_high,
             reranker_tau_low=resolved_settings.reranker_tau_low,
+            fast_rag_reasoning_mode=resolved_settings.fast_rag_reasoning_mode,
+            agentic_reasoning_mode=resolved_settings.agentic_reasoning_mode,
+            fast_rag_reasoning_max_effort=resolved_settings.fast_rag_reasoning_max_effort,
+            agentic_reasoning_max_effort=resolved_settings.agentic_reasoning_max_effort,
         )
 
         try:
