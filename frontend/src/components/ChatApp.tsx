@@ -2053,6 +2053,13 @@ export function ChatApp() {
                                 seg.type === "retrieved_reference"
                                   ? turn.citations.filter((c) => allowedKeys.has(c.citation_key))
                                   : [];
+                              // Older mixed turns stored both an evidence failure and
+                              // the final scope refusal as partial_refusal.
+                              const legacyMiss = seg.type === "partial_refusal" &&
+                                turn.segments?.slice(segIdx + 1).some(s => s.type === "partial_refusal");
+                              if (seg.type === "insufficient_evidence" || legacyMiss) {
+                                return <p key={segIdx} data-segment-type="insufficient_evidence">{seg.text}</p>;
+                              }
                               if (seg.type === "partial_refusal") {
                                 return (
                                   <div
@@ -2061,7 +2068,7 @@ export function ChatApp() {
                                     className="rounded-xl border border-amber-200 bg-amber-50/70 px-3.5 py-2.5 text-sm text-amber-900"
                                   >
                                     <p className="text-[11px] font-semibold uppercase tracking-wide text-amber-700 mb-1">
-                                      Outside workspace scope
+                                      {turn.detectedLanguage === "ms" ? "Di luar skop ruang kerja" : "Outside workspace scope"}
                                     </p>
                                     <p>{seg.text}</p>
                                   </div>
@@ -2123,13 +2130,14 @@ export function ChatApp() {
                         {/* Localized Honest Refusal Callout + Actionable Recovery Buttons */}
                         {isRefusalCard && (
                           <div className="mt-3 space-y-2.5 rounded-xl border border-warning/35 bg-warning/10 px-3.5 py-3 text-xs text-amber-200">
+                            {!(turn.segments?.some(seg => seg.type === "partial_refusal")) && (
                             <div className="flex items-start gap-2">
                               <AlertTriangle
                                 className="mt-0.5 h-4 w-4 shrink-0 text-warning"
                                 aria-hidden="true"
                               />
                               <span>{buildLocalizedRefusalWarning(turn)}</span>
-                            </div>
+                            </div>)}
                             <div className="flex flex-wrap items-center gap-2 pl-6">
                               {canSearchAll && (
                                 <button
