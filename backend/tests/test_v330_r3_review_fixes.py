@@ -478,8 +478,8 @@ async def test_r2_06_last_iteration_exhaustion_skips_final_synthesis(tmp_path: P
             (
                 [],
                 [ToolCallChunk(id="tc1", name="list_kb_documents", arguments_json="{}")],
-                800,
-                300,
+                1500,
+                700,
                 "enabled",
             ),
         ]
@@ -499,11 +499,14 @@ async def test_r2_06_last_iteration_exhaustion_skips_final_synthesis(tmp_path: P
             collection_id="hr_col",
             requested_scope="hr_col",
             max_output_tokens=2000,
-            total_token_budget=1000,
+            # Budget allows step-1 serialized system+tool schemas while blocking synthesis after
+            # step 1 settles 2200 tokens (R4 F04 input-aware preflight).
+            total_token_budget=2200,
         )
     ]
-    # Clamped per-call output ceiling to remaining budget (1000 < 2000)
-    assert llm.calls[0]["max_output_tokens"] == 1000
+    # Clamped per-call output ceiling strictly below requested 2000 and below total budget 2200
+    assert llm.calls[0]["max_output_tokens"] < 2000
+    assert llm.calls[0]["max_output_tokens"] > 0
     # Final synthesis MUST be skipped after last allowed iteration hit total_token_budget!
     assert len(llm.calls) == 1
     done = next(ev for ev in events if ev.event_type == "done")

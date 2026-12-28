@@ -14,6 +14,7 @@ from app.agents.state import (
     RerankerCandidateTrace,
     WorkflowEvent,
 )
+from app.agents.token_budget import TokenBudgetLedger
 from app.agents.tools import AGENTIC_TOOL_DEFINITIONS, AgenticToolBox
 from app.agents.validators import (
     build_graceful_refusal,
@@ -147,6 +148,12 @@ class AgenticToolRunner:
         max_output_tokens: int = 768,
         total_token_budget: int = 16000,
         allowed_tools: tuple[str, ...] | None = None,
+        min_viable_output_tokens: int = 32,
+        provider_output_limit: int = 8192,
+        model_context_limit: int = 64000,
+        initial_settled_tokens: int = 0,
+        require_output_cap_support: bool = False,
+        budget_ledger: TokenBudgetLedger | None = None,
     ) -> AsyncIterator[WorkflowEvent]:
         """Run bounded ReAct / native tool-calling loop and stream typed WorkflowEvents."""
         start_time = time.perf_counter()
@@ -245,10 +252,29 @@ class AgenticToolRunner:
         effective_reasoning_effort: str = reasoning_effort
         reasoning_downgrade_reason: str | None = None
 
+        ledger = budget_ledger or TokenBudgetLedger(
+            request_budget=total_token_budget,
+            settled_usage=max(0, int(initial_settled_tokens)),
+            provider_output_limit=provider_output_limit,
+            model_context_limit=model_context_limit,
+            min_viable_output=min_viable_output_tokens,
+        )
+        budget_stop_reason = ""
         for step in range(1, self._max_steps + 1):
-            remaining_budget = total_token_budget - (total_prompt_tokens + total_completion_tokens)
-            if remaining_budget <= 0:
+            active_step_tools = active_tool_defs if (supports_tools and active_tool_defs) else None
+            if require_output_cap_support and not supports_max_tokens:
                 budget_exhausted = True
+                budget_stop_reason = "execution_budget_cap_unsupported"
+                break
+            preflight = ledger.preflight_and_reserve(
+                stage=f"agent_step_{step}",
+                messages=messages,
+                tools=active_step_tools,
+                policy_output_cap=max_output_tokens,
+            )
+            if not preflight.allowed:
+                budget_exhausted = True
+                budget_stop_reason = preflight.reason
                 break
             step_start = time.perf_counter()
             yield WorkflowEvent(
@@ -266,34 +292,58 @@ class AgenticToolRunner:
             step_reasoning_parts: list[str] = []
 
             call_kwargs: dict[str, Any] = {}
-            if supports_tools and active_tool_defs:
-                call_kwargs["tools"] = active_tool_defs
+            if active_step_tools:
+                call_kwargs["tools"] = active_step_tools
             if supports_reasoning:
                 call_kwargs["reasoning_mode"] = reasoning_mode
                 call_kwargs["reasoning_effort"] = reasoning_effort
             if supports_max_tokens:
-                call_kwargs["max_output_tokens"] = min(max_output_tokens, max(1, remaining_budget))
+                call_kwargs["max_output_tokens"] = preflight.output_cap
             provider_call_count += 1
-            stream = self._llm.stream_answer(messages, **call_kwargs)
-            async for chunk in stream:
-                if chunk.tool_calls:
-                    step_tool_calls.extend(chunk.tool_calls)
-                if chunk.reasoning_content:
-                    step_reasoning_parts.append(chunk.reasoning_content)
-                if chunk.delta:
-                    step_text_parts.append(chunk.delta)
-                if chunk.is_final:
-                    total_prompt_tokens += chunk.prompt_tokens
-                    total_completion_tokens += chunk.completion_tokens
-                    total_cache_hits += chunk.cache_hit_tokens
-                    if chunk.truncated:
-                        truncated = True
-                    if chunk.effective_reasoning_mode is not None:
-                        effective_reasoning_mode = chunk.effective_reasoning_mode
-                    if chunk.effective_reasoning_effort is not None:
-                        effective_reasoning_effort = chunk.effective_reasoning_effort
-                    if chunk.reasoning_downgrade_reason is not None:
-                        reasoning_downgrade_reason = chunk.reasoning_downgrade_reason
+            step_pt = 0
+            step_ct = 0
+            step_cached = 0
+            step_usage_reported = False
+            step_outcome = "interrupted"
+            try:
+                stream = self._llm.stream_answer(messages, **call_kwargs)
+                async for chunk in stream:
+                    if chunk.tool_calls:
+                        step_tool_calls.extend(chunk.tool_calls)
+                    if chunk.reasoning_content:
+                        step_reasoning_parts.append(chunk.reasoning_content)
+                    if chunk.delta:
+                        step_text_parts.append(chunk.delta)
+                    if chunk.is_final:
+                        step_pt += chunk.prompt_tokens
+                        step_ct += chunk.completion_tokens
+                        step_cached += chunk.cache_hit_tokens
+                        step_usage_reported = bool(
+                            getattr(chunk, "usage_reported", False)
+                            or chunk.prompt_tokens > 0
+                            or chunk.completion_tokens > 0
+                        )
+                        total_prompt_tokens += chunk.prompt_tokens
+                        total_completion_tokens += chunk.completion_tokens
+                        total_cache_hits += chunk.cache_hit_tokens
+                        if chunk.truncated:
+                            truncated = True
+                        if chunk.effective_reasoning_mode is not None:
+                            effective_reasoning_mode = chunk.effective_reasoning_mode
+                        if chunk.effective_reasoning_effort is not None:
+                            effective_reasoning_effort = chunk.effective_reasoning_effort
+                        if chunk.reasoning_downgrade_reason is not None:
+                            reasoning_downgrade_reason = chunk.reasoning_downgrade_reason
+                step_outcome = "completed"
+            finally:
+                ledger.settle(
+                    preflight.reservation_id,
+                    prompt_tokens=step_pt,
+                    completion_tokens=step_ct,
+                    cached_input_tokens=step_cached,
+                    usage_reported=step_usage_reported,
+                    outcome=step_outcome,
+                )
 
             if step_tool_calls:
                 steps_used = step
@@ -427,15 +477,10 @@ class AgenticToolRunner:
                 )
             break
 
-        # R2-06: Recalculate remaining execution budget BEFORE final synthesis too!
-        remaining_after_loop = total_token_budget - (total_prompt_tokens + total_completion_tokens)
-        if remaining_after_loop <= 0:
-            budget_exhausted = True
-
-        # If max_steps exhausted while model was still invoking tools (and budget remains),
-        # force ONE bounded final synthesis call. NEVER exceed total_token_budget (F11/R2-06)!
+        # R4 F04: Build exact final-synthesis messages FIRST, then run full preflight
+        # including input_bound + min_viable_output BEFORE dispatching final synthesis!
         if not final_text and not budget_exhausted:
-            messages.append(
+            synth_messages = list(messages) + [
                 ChatMessage(
                     role="user",
                     content=(
@@ -444,38 +489,74 @@ class AgenticToolRunner:
                         "evidence above, citing [S1], [S2], etc."
                     ),
                 )
-            )
-            synth_parts: list[str] = []
-            synth_kwargs: dict[str, Any] = {}
-            if supports_tools:
-                synth_kwargs["tools"] = None
-            if supports_reasoning:
-                synth_kwargs["reasoning_mode"] = reasoning_mode
-                synth_kwargs["reasoning_effort"] = reasoning_effort
-            if supports_max_tokens:
-                synth_kwargs["max_output_tokens"] = min(
-                    max_output_tokens, max(1, remaining_after_loop)
+            ]
+            if require_output_cap_support and not supports_max_tokens:
+                budget_exhausted = True
+                budget_stop_reason = "execution_budget_cap_unsupported"
+            else:
+                synth_pre = ledger.preflight_and_reserve(
+                    stage="final_synthesis",
+                    messages=synth_messages,
+                    tools=None,
+                    policy_output_cap=max_output_tokens,
                 )
-            provider_call_count += 1
-            synth_stream = self._llm.stream_answer(messages, **synth_kwargs)
-            async for chunk in synth_stream:
-                if chunk.delta:
-                    if ttft_ms == 0:
-                        ttft_ms = int((time.perf_counter() - start_time) * 1000)
-                    synth_parts.append(chunk.delta)
-                if chunk.is_final:
-                    total_prompt_tokens += chunk.prompt_tokens
-                    total_completion_tokens += chunk.completion_tokens
-                    total_cache_hits += chunk.cache_hit_tokens
-                    if chunk.truncated:
-                        truncated = True
-                    if chunk.effective_reasoning_mode is not None:
-                        effective_reasoning_mode = chunk.effective_reasoning_mode
-                    if chunk.effective_reasoning_effort is not None:
-                        effective_reasoning_effort = chunk.effective_reasoning_effort
-                    if chunk.reasoning_downgrade_reason is not None:
-                        reasoning_downgrade_reason = chunk.reasoning_downgrade_reason
-            final_text = "".join(synth_parts).strip()
+                if not synth_pre.allowed:
+                    budget_exhausted = True
+                    budget_stop_reason = synth_pre.reason
+                else:
+                    synth_parts: list[str] = []
+                    synth_kwargs: dict[str, Any] = {}
+                    if supports_tools:
+                        synth_kwargs["tools"] = None
+                    if supports_reasoning:
+                        synth_kwargs["reasoning_mode"] = reasoning_mode
+                        synth_kwargs["reasoning_effort"] = reasoning_effort
+                    if supports_max_tokens:
+                        synth_kwargs["max_output_tokens"] = synth_pre.output_cap
+                    provider_call_count += 1
+                    s_pt = 0
+                    s_ct = 0
+                    s_cached = 0
+                    s_reported = False
+                    s_outcome = "interrupted"
+                    try:
+                        synth_stream = self._llm.stream_answer(synth_messages, **synth_kwargs)
+                        async for chunk in synth_stream:
+                            if chunk.delta:
+                                if ttft_ms == 0:
+                                    ttft_ms = int((time.perf_counter() - start_time) * 1000)
+                                synth_parts.append(chunk.delta)
+                            if chunk.is_final:
+                                s_pt += chunk.prompt_tokens
+                                s_ct += chunk.completion_tokens
+                                s_cached += chunk.cache_hit_tokens
+                                s_reported = bool(
+                                    getattr(chunk, "usage_reported", False)
+                                    or chunk.prompt_tokens > 0
+                                    or chunk.completion_tokens > 0
+                                )
+                                total_prompt_tokens += chunk.prompt_tokens
+                                total_completion_tokens += chunk.completion_tokens
+                                total_cache_hits += chunk.cache_hit_tokens
+                                if chunk.truncated:
+                                    truncated = True
+                                if chunk.effective_reasoning_mode is not None:
+                                    effective_reasoning_mode = chunk.effective_reasoning_mode
+                                if chunk.effective_reasoning_effort is not None:
+                                    effective_reasoning_effort = chunk.effective_reasoning_effort
+                                if chunk.reasoning_downgrade_reason is not None:
+                                    reasoning_downgrade_reason = chunk.reasoning_downgrade_reason
+                        s_outcome = "completed"
+                    finally:
+                        ledger.settle(
+                            synth_pre.reservation_id,
+                            prompt_tokens=s_pt,
+                            completion_tokens=s_ct,
+                            cached_input_tokens=s_cached,
+                            usage_reported=s_reported,
+                            outcome=s_outcome,
+                        )
+                    final_text = "".join(synth_parts).strip()
 
         collected_parents = toolbox.collected_parents or list(prior_grounded_parents or [])
         refusal_triggered = False
@@ -483,12 +564,25 @@ class AgenticToolRunner:
         citation_mode: Literal["inline", "retrieved_reference", "none"] = "none"
         citations = []
 
-        if budget_exhausted and not collected_parents:
-            refusal_reason = "execution_budget_exhausted"
-            final_text = (
-                "Execution stopped because the total token budget for this request was reached "
-                "before gathering sufficient verified document evidence."
-            )
+        # R4 F04: When budget exhaustion prevents synthesis, NEVER mislabel as `no_evidence`
+        # even if tool calls already collected document parents!
+        if budget_exhausted and not final_text:
+            refusal_reason = budget_stop_reason or "execution_budget_exhausted"
+            if refusal_reason == "execution_budget_cap_unsupported":
+                final_text = (
+                    "Execution stopped because the active provider cannot enforce the required "
+                    "output token limit for this bounded request."
+                )
+            elif collected_parents:
+                final_text = (
+                    "Execution stopped because the total token budget for this request was reached "
+                    "after gathering document evidence, before a final answer could be generated."
+                )
+            else:
+                final_text = (
+                    "Execution stopped because the total token budget for this request was reached "
+                    "before gathering sufficient verified document evidence."
+                )
             refusal_triggered = True
         elif not final_text or not collected_parents:
             # F07: Never treat non-empty text as verified enterprise evidence when ZERO

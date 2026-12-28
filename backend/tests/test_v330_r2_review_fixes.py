@@ -419,7 +419,9 @@ async def test_f11_budget_exhaustion_skips_extra_synthesis(tmp_path: Path) -> No
             question="Find lanyard rules",
             collection_id="hr_col",
             requested_scope="hr_col",
-            total_token_budget=1000,
+            # Realistic budget allowing step-1 serialized prompt + tool schemas (R4 F04);
+            # step 1 returns 18,000 tokens so subsequent calls/synthesis are skipped.
+            total_token_budget=2200,
         )
     ]
     # Only 1 LLM call occurred; extra final synthesis was SKIPPED once budget was exceeded!
