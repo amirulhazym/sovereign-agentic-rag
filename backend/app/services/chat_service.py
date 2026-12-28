@@ -1075,7 +1075,21 @@ class ChatService:
                 persisted_records, collection.id
             )
 
-        effective_question = resolved_decision.factual_subquery or request.question
+        # R4 F02 invariant: a mixed decision MUST have a non-empty supported subquery and
+        # MUST NEVER fall back to sending the full excluded original message downstream!
+        if resolved_decision.action == "mixed" and not resolved_decision.factual_subquery.strip():
+            raise AppError(
+                code="INVALID_MIXED_DECISION",
+                message=(
+                    "Mixed decision lacked supported subquery; refused fallback to full message."
+                ),
+                status_code=400,
+            )
+        effective_question = (
+            resolved_decision.factual_subquery
+            if resolved_decision.action == "mixed"
+            else (resolved_decision.factual_subquery or request.question)
+        )
         can_upload = capabilities.can_upload_documents if capabilities is not None else True
         social_intro = (
             build_mixed_social_intro(resolved_decision.language)

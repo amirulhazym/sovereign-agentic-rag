@@ -121,6 +121,8 @@ class ConversationDecision(BaseModel):
     script_class: InputScriptClass = "supported"
     original_text: str = ""
     partial_oos_refusal: bool = False
+    supported_spans: tuple[str, ...] = ()
+    blocked_oos_categories: tuple[str, ...] = ()
     needs_workspace_probe: bool = False
     has_prior_turn: bool = False
     has_prior_grounded: bool = False
@@ -293,35 +295,129 @@ _INDIRECT_PREVIOUS_REF_RE = re.compile(
 )
 
 
+_ACTIONABLE_CLAUSE_CUE_RE = (
+    r"(?:what(?:'s|\s+is|\s+are)?|how|when|where|which|who|why|"
+    r"explain|describe|tell|list|compare|check|summarize|summarise|show|give|"
+    r"write|draft|compose|create|generate|build|calculate|solve|debug|"
+    r"apa(?:kah)?|berapa(?:kah)?|bagaimana|macam\s+mana|bila|kenapa|siapa|mana|"
+    r"terangkan|jelaskan|huraikan|nyatakan|banding(?:kan)?|senarai(?:kan)?|semak|ringkas(?:kan)?|"
+    r"tulis(?:kan)?|buat(?:kan)?|karang(?:kan)?|cipta|bantu|tolong)"
+)
+
 _PARTIAL_MIXED_OOS_SPLIT_RE = re.compile(
-    r"\s+(?:and|dan|also|juga|serta|plus)\s+(?=(?:write|compose|draft|create|generate|code|build|"
-    r"tell\s+me\s+a\s+joke|help\s+me\s+prepare|tulis|tuliskan|buat|buatkan)\b)",
+    r"(?:\s*,\s*(?:(?:and|dan|also|juga|serta|plus|lepas\s+tu|then)\s+)?|"
+    r"\s+(?:and|dan|also|juga|serta|plus|lepas\s+tu|then)\s+)"
+    rf"(?={_ACTIONABLE_CLAUSE_CUE_RE}\b)",
     flags=re.IGNORECASE,
 )
 
 
-def _split_mixed_supported_and_oos(text: str) -> tuple[str, bool] | None:
-    """Split requests combining an in-scope KB question with an out-of-scope task.
+def _split_actionable_clauses(text: str, *, max_clauses: int = 8) -> list[str]:
+    """Quote-aware, bounded splitter separating independent actionable clauses (R4 F02).
 
-    Example: "Explain the OT rules and write a Python calculator."
-    Returns `("Explain the OT rules", True)` so Rara answers only the policy portion
-    and appends the approved deterministic refusal template for the coding task.
+    Preserves shared noun phrases such as "Explain RPO and RTO" and "policy for email and
+    code review" because connectors split only when followed by an actionable cue outside quotes.
     """
-    m = _PARTIAL_MIXED_OOS_SPLIT_RE.search(text)
-    if not m:
+    bounded = text.strip()[:2000]
+    if not bounded:
+        return []
+    # Mask quoted substrings so punctuation/connectors inside quotes never split.
+    spans: list[tuple[int, int]] = []
+    in_quote: str | None = None
+    start = 0
+    for idx, ch in enumerate(bounded):
+        if ch in {'"', "'"} and (idx == 0 or bounded[idx - 1] != "\\"):
+            # Skip apostrophes inside contractions like "What's"
+            if (
+                ch == "'"
+                and in_quote is None
+                and 0 < idx < len(bounded) - 1
+                and bounded[idx - 1].isalpha()
+                and bounded[idx + 1].isalpha()
+            ):
+                continue
+            if in_quote is None:
+                in_quote = ch
+                start = idx
+            elif in_quote == ch:
+                spans.append((start, idx + 1))
+                in_quote = None
+
+    def _inside_quote(pos: int) -> bool:
+        return any(s <= pos < e for s, e in spans)
+
+    # First split on sentence boundaries outside quotes
+    boundaries: list[tuple[int, int]] = []
+    for m in re.finditer(r"[;?!\n]+|\.(?=\s+[A-Za-z])", bounded):
+        if not _inside_quote(m.start()):
+            boundaries.append((m.start(), m.end()))
+
+    raw_sentences: list[str] = []
+    cursor = 0
+    for bs, be in boundaries:
+        chunk = bounded[cursor:bs].strip(" ,;:-")
+        if chunk:
+            raw_sentences.append(chunk)
+        cursor = be
+    tail = bounded[cursor:].strip(" ,;:-")
+    if tail:
+        raw_sentences.append(tail)
+
+    clauses: list[str] = []
+    for sent in raw_sentences:
+        if len(clauses) >= max_clauses:
+            break
+        parts: list[str] = []
+        sub_cur = 0
+        for m in _PARTIAL_MIXED_OOS_SPLIT_RE.finditer(sent):
+            # Ignore splitter inside a quoted span inside this sentence
+            if '"' in sent[: m.start()] and sent[: m.start()].count('"') % 2 == 1:
+                continue
+            left_s = sent[sub_cur : m.start()].strip(" ,;:-")
+            if left_s:
+                parts.append(left_s)
+            sub_cur = m.end()
+        last_s = sent[sub_cur:].strip(" ,;:-")
+        if last_s:
+            parts.append(last_s)
+        for p in parts:
+            if p and len(clauses) < max_clauses:
+                clauses.append(p)
+    return clauses
+
+
+def _split_mixed_supported_and_oos(
+    text: str,
+) -> tuple[tuple[str, ...], tuple[str, ...]] | None:
+    """Decompose multi-clause turns into supported KB spans vs blocked out-of-scope categories.
+
+    Returns `(supported_spans, blocked_categories)` ONLY when at least one supported span
+    AND at least one blocked OOS category are both present. Never falls back to full text.
+    """
+    clauses = _split_actionable_clauses(text)
+    if len(clauses) < 2:
         return None
-    left = text[: m.start()].strip(" ,;:-")
-    right = text[m.end() :].strip(" ,;:-")
-    if not left or not right:
-        return None
-    left_scope = classify_scope(left)
-    right_scope = classify_scope(right)
-    if not left_scope.is_out_of_scope and right_scope.is_out_of_scope:
-        if _FACTUAL_DOMAIN_WORD_RE.search(left):
-            return left, True
-    if left_scope.is_out_of_scope and not right_scope.is_out_of_scope:
-        if _FACTUAL_DOMAIN_WORD_RE.search(right):
-            return right, True
+    supported: list[str] = []
+    blocked: list[str] = []
+    for clause in clauses:
+        soc = classify_social_utterance(clause)
+        if soc.is_social:
+            continue
+        sc = classify_scope(clause)
+        if sc.is_out_of_scope:
+            if sc.reason_code not in blocked:
+                blocked.append(sc.reason_code)
+            continue
+        if _FACTUAL_DOMAIN_WORD_RE.search(clause):
+            supported.append(clause)
+        elif re.search(
+            r"\b(?:our|company|internal|workspace|document|doc|policy|polisi|dasar|sop|"
+            r"runbook|handbook|guideline|rto|rpo|ot|overtime|leave|cuti|mileage|elaun|pdpa)\b",
+            _normalize_text(clause),
+        ):
+            supported.append(clause)
+    if supported and blocked:
+        return tuple(supported), tuple(blocked)
     return None
 
 
@@ -673,23 +769,38 @@ def decide_conversation_action(
             original_text=original,
         )
 
-    # 3. Task-aware out-of-scope & security refusal screening (MUST run before short-turn
-    #    follow-up heuristics so "What is 2+2?" / "Capital of France?" / "exchange rate"
-    #    and task-with-domain-noun prompts NEVER enter RAG or inherit prior HR/IT topics!)
+    # 3. Security check on FULL turn first (strict precedence), then multi-intent clause
+    #    decomposition so mixed requests keep ONLY supported spans in either order (R4 F02).
+    full_scope = classify_scope(remainder)
+    if full_scope.is_security_refusal:
+        return ConversationDecision(
+            action="security_refusal",
+            intent_route="direct",
+            language=lang,
+            factual_subquery="",
+            scope=scope,
+            needs_evidence=False,
+            reason_code=full_scope.reason_code,
+            greeting_prefix_stripped=greeting_stripped,
+            script_class=script_class,
+            original_text=original,
+        )
+
     partial_mixed = _split_mixed_supported_and_oos(remainder)
     if partial_mixed is not None:
-        supported_part, _ = partial_mixed
-        padded_part = f" {_normalize_text(supported_part)} "
+        supported_spans, blocked_cats = partial_mixed
+        joined_supported = "; ".join(supported_spans)
+        padded_part = f" {_normalize_text(joined_supported)} "
         part_route: IntentRoute = (
             "multi_doc_compare"
-            if any(cue in padded_part for cue in _COMPARE_CUES)
+            if len(supported_spans) > 1 or any(cue in padded_part for cue in _COMPARE_CUES)
             else "single_collection"
         )
         return ConversationDecision(
             action="mixed",
             intent_route=part_route,
             language=lang,
-            factual_subquery=supported_part,
+            factual_subquery=joined_supported,
             scope=scope,
             needs_evidence=True,
             reason_code="mixed_supported_and_oos",
@@ -698,21 +809,23 @@ def decide_conversation_action(
             script_class=script_class,
             original_text=original,
             partial_oos_refusal=True,
+            supported_spans=supported_spans,
+            blocked_oos_categories=blocked_cats,
         )
 
-    scope_check = classify_scope(remainder)
-    if scope_check.is_out_of_scope:
+    if full_scope.is_out_of_scope:
         return ConversationDecision(
-            action="security_refusal" if scope_check.is_security_refusal else "out_of_scope",
+            action="out_of_scope",
             intent_route="direct",
             language=lang,
             factual_subquery="",
             scope=scope,
             needs_evidence=False,
-            reason_code=scope_check.reason_code,
+            reason_code=full_scope.reason_code,
             greeting_prefix_stripped=greeting_stripped,
             script_class=script_class,
             original_text=original,
+            blocked_oos_categories=(full_scope.reason_code,),
         )
 
     # 4. Explain Previous MUST be checked before Retry so "Terangkan semula jawapan tadi."

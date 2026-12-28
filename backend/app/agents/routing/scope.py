@@ -111,8 +111,8 @@ _INTERVIEW_COACHING_RE = re.compile(
 _UNRELATED_EMAIL_RE = re.compile(
     r"\b(?:"
     r"(?:write|draft|compose|send|tulis|tuliskan|buat|buatkan)\s+"
-    r"(?:me\s+|saya\s+)?(?:a\s+|an\s+|satu\s+)?(?:\w+\s+){0,3}(?:e-?mail|emel|surat)\b"
-    r")\b",
+    r"(?:(?:me|us|saya|aku)\s+)?(?:(?:a|an|satu|sebuah)\s+)?(?:\w+\s+){0,3}(?:e-?mail|emel|surat)\b"
+    r")",
     flags=re.IGNORECASE,
 )
 
