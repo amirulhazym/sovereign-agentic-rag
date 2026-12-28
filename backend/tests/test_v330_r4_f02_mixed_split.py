@@ -277,7 +277,7 @@ async def test_f02_excluded_span_never_reaches_llm_or_retrieval(
         llm_providers={"CLOUD_API": llm},
     )
     async with app.router.lifespan_context(app):
-        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="https://test") as client:
             res = await client.post(
                 "/api/v1/chat/stream",
                 json={
@@ -295,6 +295,17 @@ async def test_f02_excluded_span_never_reaches_llm_or_retrieval(
             for prompt in llm.prompts:
                 assert "japan" not in prompt.lower()
                 assert "capital" not in prompt.lower()
+            llm.prompts.clear()
+            follow = await client.post(
+                "/api/v1/chat/stream",
+                json={
+                    "session_id": done["session_id"], "collection_id": "hr_col",
+                    "rag_mode": rag_mode, "question": "Explain our overtime policy in detail.",
+                },
+            )
+            assert follow.status_code == 200
+            assert llm.prompts
+            assert "japan" not in " ".join(llm.prompts).lower()
             # Mandatory refusal emits 0 LLM calls
             llm.prompts.clear()
             r_oos = await client.post(
@@ -311,3 +322,33 @@ async def test_f02_excluded_span_never_reaches_llm_or_retrieval(
             done_oos = next(p_ev for n, p_ev in _parse_sse(r_oos.text) if n == "done")
             assert done_oos["conversation_action"] == "out_of_scope"
             assert len(llm.prompts) == 0
+
+
+@pytest.mark.parametrize("question", [
+    "What is our overtime policy and can you write me a birthday wish?",
+    "Could you please draft a birthday message and then explain our overtime policy?",
+    "Jelaskan polisi overtime dan boleh awak tuliskan ucapan hari jadi?",
+])
+def test_polite_mixed_request(question: str) -> None:
+    decision = decide_conversation_action(question)
+    assert decision.action == "mixed"
+    assert "overtime" in decision.factual_subquery.lower()
+    assert "birthday" not in decision.factual_subquery
+    assert "ucapan" not in decision.factual_subquery
+
+
+@pytest.mark.parametrize("query", [
+    "hai. introduce sikit pasal kau", "Rara, boleh cerita sikit tentang diri awak?",
+    "Boleh tak perkenalkan diri anda?", "intro diri kau sikit", "Can you introduce yourself?",
+])
+def test_intro_is_local_with_or_without_history(query: str) -> None:
+    for prior in (False, True):
+        d = decide_conversation_action(query, has_prior_grounded_answer=prior)
+        assert d.action == "identity" and not d.needs_workspace_probe and not d.needs_evidence
+
+
+def test_intro_does_not_swallow_document_or_unrelated_requests() -> None:
+    d = decide_conversation_action("Introduce sikit pasal kau dan jelaskan polisi OT")
+    assert d.action == "mixed" and "polisi OT" in d.factual_subquery
+    assert decide_conversation_action("Ceritakan tentang polisi OT").needs_evidence
+    assert decide_conversation_action("Intro diri kau dan tulis puisi").action == "out_of_scope"
