@@ -258,6 +258,7 @@ def test_whole_word_matching_prevents_ot_matching_bot() -> None:
         "Hello bot",
         "Who are you?",
         "Terima kasih",
+        "hai. introduce sikit pasal kau",
     ],
 )
 async def test_social_identity_and_help_skip_model_search_and_charge_in_both_modes(
@@ -313,6 +314,9 @@ async def test_social_identity_and_help_skip_model_search_and_charge_in_both_mod
             assert len(done) == 1
             assert done[0]["refusal_triggered"] is False
             assert cites and cites[-1]["sources"] == []
+            if prompt == "hai. introduce sikit pasal kau":
+                assert done[0]["conversation_action"] == "identity"
+                assert "Saya" in tokens and "Rara" in tokens and len(tokens) < 240
             # Zero model calls, zero embeddings, zero vector searches, zero reranks, zero spend!
             assert llm.stream_call_count == 0
             assert llm.structured_call_count == 0
@@ -361,7 +365,7 @@ async def test_empty_workspace_identity_and_capabilities_endpoint(tmp_path: Path
             cap_resp = await client.get("/api/v1/capabilities")
             assert cap_resp.status_code == 200
             caps = cap_resp.json()
-            assert caps["app_version"] == "3.3.0-rc1"
+            assert caps["app_version"] == "3.3.0"
             assert caps["public_demo_mode"] is True
             assert caps["can_upload_documents"] is False
             assert caps["server_local_configured"] is False
