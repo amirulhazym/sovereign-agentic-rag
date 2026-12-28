@@ -397,6 +397,8 @@ class StreamChunk(BaseModel):
     estimated_cost_usd: float = 0.0
     provider: str = ""
     model: str = ""
+    finish_reason: str | None = None
+    truncated: bool = False
 
 
 class LLMProvider(Protocol):

@@ -41,14 +41,18 @@ _AGENTIC_SYSTEM_PROMPT = (
 )
 
 
-def _supports_tools_kwarg(provider: LLMProvider) -> bool:
+def _supports_kwarg(provider: LLMProvider, name: str) -> bool:
     try:
         sig = inspect.signature(provider.stream_answer)
     except (TypeError, ValueError):
         return False
-    return "tools" in sig.parameters or any(
+    return name in sig.parameters or any(
         p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
     )
+
+
+def _supports_tools_kwarg(provider: LLMProvider) -> bool:
+    return _supports_kwarg(provider, "tools")
 
 
 _ALLOWED_TOOL_NAMES = frozenset(
@@ -104,6 +108,10 @@ class AgenticToolRunner:
         can_upload_documents: bool = True,
         social_intro: str = "",
         prior_grounded_parents: list[ScoredParent] | None = None,
+        reasoning_mode: Literal["auto", "disabled", "enabled"] = "auto",
+        reasoning_effort: Literal["none", "low", "high", "max"] = "low",
+        max_output_tokens: int = 768,
+        total_token_budget: int = 16000,
     ) -> AsyncIterator[WorkflowEvent]:
         """Run bounded ReAct / native tool-calling loop and stream typed WorkflowEvents."""
         start_time = time.perf_counter()
@@ -160,6 +168,8 @@ class AgenticToolRunner:
         messages.append(ChatMessage(role="user", content=question))
 
         supports_tools = _supports_tools_kwarg(self._llm)
+        supports_reasoning = _supports_kwarg(self._llm, "reasoning_mode")
+        supports_max_tokens = _supports_kwarg(self._llm, "max_output_tokens")
         total_prompt_tokens = 0
         total_completion_tokens = 0
         total_cache_hits = 0
@@ -167,8 +177,13 @@ class AgenticToolRunner:
         steps_used = 0
         attempt_traces: list[AttemptTraceRecord] = []
         final_text = ""
+        truncated = False
+        budget_exhausted = False
 
         for step in range(1, self._max_steps + 1):
+            if total_prompt_tokens + total_completion_tokens >= total_token_budget:
+                budget_exhausted = True
+                break
             step_start = time.perf_counter()
             yield WorkflowEvent(
                 event_type="node_status",
@@ -184,11 +199,15 @@ class AgenticToolRunner:
             # Transient provider continuation metadata only (never emitted or persisted).
             step_reasoning_parts: list[str] = []
 
-            stream = (
-                self._llm.stream_answer(messages, tools=AGENTIC_TOOL_DEFINITIONS)
-                if supports_tools
-                else self._llm.stream_answer(messages)
-            )
+            call_kwargs: dict[str, Any] = {}
+            if supports_tools:
+                call_kwargs["tools"] = AGENTIC_TOOL_DEFINITIONS
+            if supports_reasoning:
+                call_kwargs["reasoning_mode"] = reasoning_mode
+                call_kwargs["reasoning_effort"] = reasoning_effort
+            if supports_max_tokens:
+                call_kwargs["max_output_tokens"] = max_output_tokens
+            stream = self._llm.stream_answer(messages, **call_kwargs)
             async for chunk in stream:
                 if chunk.tool_calls:
                     step_tool_calls.extend(chunk.tool_calls)
@@ -200,6 +219,8 @@ class AgenticToolRunner:
                     total_prompt_tokens += chunk.prompt_tokens
                     total_completion_tokens += chunk.completion_tokens
                     total_cache_hits += chunk.cache_hit_tokens
+                    if chunk.truncated:
+                        truncated = True
 
             if step_tool_calls:
                 steps_used = step
@@ -319,8 +340,18 @@ class AgenticToolRunner:
                 )
                 continue
 
-            # Model returned a direct final answer without requesting more tools
+            # Model returned a direct final answer without requesting more tools.
+            # Preserve transient reasoning_content on non-tool assistant message if present.
+            step_reasoning = "".join(step_reasoning_parts) or None
             final_text = "".join(step_text_parts).strip()
+            if final_text and step_reasoning is not None:
+                messages.append(
+                    ChatMessage(
+                        role="assistant",
+                        content=final_text,
+                        reasoning_content=step_reasoning,
+                    )
+                )
             break
 
         # If max_steps exhausted while model was still invoking tools, force final synthesis
@@ -336,11 +367,15 @@ class AgenticToolRunner:
                 )
             )
             synth_parts: list[str] = []
-            synth_stream = (
-                self._llm.stream_answer(messages, tools=None)
-                if supports_tools
-                else self._llm.stream_answer(messages)
-            )
+            synth_kwargs: dict[str, Any] = {}
+            if supports_tools:
+                synth_kwargs["tools"] = None
+            if supports_reasoning:
+                synth_kwargs["reasoning_mode"] = reasoning_mode
+                synth_kwargs["reasoning_effort"] = reasoning_effort
+            if supports_max_tokens:
+                synth_kwargs["max_output_tokens"] = max_output_tokens
+            synth_stream = self._llm.stream_answer(messages, **synth_kwargs)
             async for chunk in synth_stream:
                 if chunk.delta:
                     if ttft_ms == 0:
@@ -350,6 +385,8 @@ class AgenticToolRunner:
                     total_prompt_tokens += chunk.prompt_tokens
                     total_completion_tokens += chunk.completion_tokens
                     total_cache_hits += chunk.cache_hit_tokens
+                    if chunk.truncated:
+                        truncated = True
             final_text = "".join(synth_parts).strip()
 
         collected_parents = toolbox.collected_parents or list(prior_grounded_parents or [])
@@ -386,6 +423,13 @@ class AgenticToolRunner:
             else:
                 citations = build_retrieved_reference_citations(collected_parents, max_items=3)
                 citation_mode = "retrieved_reference" if citations else "none"
+
+        if truncated or budget_exhausted:
+            note = (
+                "\n\n*(Note: This response reached the configured output token limit "
+                "and may be incomplete. Ask a narrower follow-up if needed.)*"
+            )
+            final_text = f"{final_text}{note}" if final_text else note.strip()
 
         if social_intro and not refusal_triggered:
             final_text = f"{social_intro}{final_text}"

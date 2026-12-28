@@ -105,5 +105,11 @@ class Settings(BaseSettings):
     # Bounded agent loop invariant
     max_retries: int = 2
 
+    # Adaptive reasoning policies (application-level, translated per provider)
+    fast_rag_reasoning_mode: Literal["auto", "disabled", "enabled"] = "auto"
+    agentic_reasoning_mode: Literal["auto", "disabled", "enabled"] = "auto"
+    fast_rag_reasoning_max_effort: Literal["low", "high", "max"] = "high"
+    agentic_reasoning_max_effort: Literal["low", "high", "max"] = "high"
+
     # CORS origins for Next.js App Router UI
     cors_origins: list[str] = ["http://localhost:3000", "http://127.0.0.1:3000"]
