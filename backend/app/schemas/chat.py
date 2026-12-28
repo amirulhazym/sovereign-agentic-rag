@@ -65,6 +65,8 @@ class ResponseSegment(BaseModel):
         "product_metadata",
         "grounded_transform",
         "partial_refusal",
+        "insufficient_evidence",
+        "budget_exhausted",
         "technical_error",
     ]
     text: str
