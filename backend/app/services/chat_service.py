@@ -73,6 +73,7 @@ class PriorTurnContext:
     prior_grounded_answer: str = ""
     prior_grounded_parents: list[ScoredParent] = field(default_factory=list)
     prior_grounded_message_id: str | None = None
+    prior_grounded_citations: list[dict[str, Any]] = field(default_factory=list)
     prior_substantive_question: str = ""
     prior_turn_failed_or_refused: bool = False
     prior_turn_was_out_of_scope: bool = False
@@ -90,6 +91,7 @@ class PreparedChatTurn:
     decision: ConversationDecision
     persist_session: bool = True
     router_ms: int | None = None
+    workspace_probe_ms: int | None = None
     policy: ConversationPolicyDecision | None = None
 
 
@@ -269,6 +271,7 @@ class ChatService:
             return PriorTurnContext(
                 prior_grounded_answer=grounded_rec.content.strip() if grounded_rec else "",
                 prior_grounded_message_id=grounded_rec.message_id if grounded_rec else None,
+                prior_grounded_citations=list(grounded_rec.citations) if grounded_rec else [],
                 prior_substantive_question=prior_substantive,
                 prior_turn_failed_or_refused=prior_failed_or_refused,
                 prior_turn_was_out_of_scope=prior_was_oos,
@@ -330,6 +333,7 @@ class ChatService:
             prior_grounded_answer=grounded_rec.content.strip(),
             prior_grounded_parents=scored_parents,
             prior_grounded_message_id=grounded_rec.message_id,
+            prior_grounded_citations=list(grounded_rec.citations),
             prior_substantive_question=prior_substantive,
             prior_turn_failed_or_refused=prior_failed_or_refused,
             prior_turn_was_out_of_scope=prior_was_oos,
@@ -404,6 +408,38 @@ class ChatService:
             prior_turn_was_out_of_scope=light_ctx.prior_turn_was_out_of_scope,
         )
         router_ms = max(int((time.perf_counter() - router_t0) * 1000), 0)
+        workspace_probe_ms: int | None = None
+
+        # F02/F03: Run lightweight authorized SQLite FTS5 probe ONLY on genuinely uncertain
+        # inputs (never on obvious greetings or confidently refused out-of-scope requests).
+        if decision.needs_workspace_probe:
+            allowed_probe_cols: list[str] | None = (
+                [request.collection_id] if explicit_scope else None
+            )
+            probe = await self._sqlite.probe_workspace_relevance(
+                query=decision.factual_subquery or request.question,
+                allowed_collection_ids=allowed_probe_cols,
+                limit=5,
+            )
+            workspace_probe_ms = probe.latency_ms
+            if probe.hits:
+                decision = decision.model_copy(
+                    update={
+                        "action": "retrieve",
+                        "intent_route": "single_collection",
+                        "needs_evidence": True,
+                        "reason_code": f"{probe.backend}_workspace_match",
+                        "needs_workspace_probe": False,
+                    }
+                )
+            else:
+                decision = decision.model_copy(
+                    update={
+                        "reason_code": "uncertain_scope_clarification",
+                        "needs_workspace_probe": False,
+                    }
+                )
+
         policy = build_policy_decision(
             action=decision.action,
             intent_route=decision.intent_route,
@@ -432,15 +468,13 @@ class ChatService:
             collection: CollectionRead | None = None
             if explicit_scope:
                 collection = await self._sqlite.get_collection(request.collection_id)
-            else:
+            elif prior_collection_id:
+                # Preserve existing session collection context only if already bound
                 all_cols = await self._sqlite.list_collections()
-                if all_cols:
-                    if prior_collection_id:
-                        collection = next(
-                            (c for c in all_cols if c.id == prior_collection_id), all_cols[0]
-                        )
-                    else:
-                        collection = all_cols[0]
+                collection = next(
+                    (c for c in all_cols if c.id == prior_collection_id), None
+                )
+            # F09: Fresh auto-scope non-evidence turns keep collection=None (never all_cols[0]!)
 
             session_id = requested_session_id or f"sess_{uuid4().hex[:12]}"
             # Empty-KB threads can now persist cleanly with collection_id=NULL!
@@ -467,6 +501,7 @@ class ChatService:
                 decision=decision,
                 persist_session=persist_session,
                 router_ms=router_ms,
+                workspace_probe_ms=workspace_probe_ms,
                 policy=policy,
             )
 
@@ -532,6 +567,7 @@ class ChatService:
             decision=decision,
             persist_session=True,
             router_ms=router_ms,
+            workspace_probe_ms=workspace_probe_ms,
             policy=policy,
         )
 
@@ -641,6 +677,7 @@ class ChatService:
         capabilities: RuntimeCapabilities | None = None,
         persist_session: bool = True,
         router_ms: int | None = None,
+        workspace_probe_ms: int | None = None,
         quota_consumed: bool | None = None,
         policy: ConversationPolicyDecision | None = None,
     ) -> AsyncIterator[str]:
@@ -689,11 +726,33 @@ class ChatService:
                 if resolved_decision.action == "workspace_metadata"
                 else []
             )
-            reply_text = build_deterministic_reply(
-                resolved_decision,
-                resolved_caps,
-                accessible_docs,
-            )
+            if resolved_decision.action == "provenance":
+                cited = (prior_ctx.prior_grounded_citations if prior_ctx else [])
+                if cited:
+                    items = []
+                    for c in cited[:5]:
+                        if isinstance(c, dict):
+                            fn = str(c.get("filename") or c.get("doc_id") or "document")
+                            pg = int(c.get("page") or 1)
+                            items.append(f"- **{fn}** (Page {pg})")
+                    header = (
+                        "Jawapan terdahulu saya diambil daripada sumber berikut:"
+                        if resolved_decision.language == "ms"
+                        else "That previous answer came from these verified workspace sources:"
+                    )
+                    reply_text = f"{header}\n" + "\n".join(items)
+                else:
+                    reply_text = (
+                        "Tiada sumber dokumen yang direkodkan untuk jawapan terdahulu tersebut."
+                        if resolved_decision.language == "ms"
+                        else "No verified document sources were recorded for that previous reply."
+                    )
+            else:
+                reply_text = build_deterministic_reply(
+                    resolved_decision,
+                    resolved_caps,
+                    accessible_docs,
+                )
             message_id = f"msg_{uuid4().hex[:12]}"
             trace_id = f"trace_{uuid4().hex[:12]}"
             user_visible_ttft_ms = max(int((time.perf_counter() - stream_t0) * 1000), 0)
@@ -705,17 +764,23 @@ class ChatService:
                 effective_route="deterministic",
                 reason_code=resolved_decision.reason_code,
                 task_type=resolved_decision.action,
-                evidence_source="runtime_metadata"
-                if resolved_decision.action == "workspace_metadata"
-                else "none",
+                evidence_source=(
+                    "prior_grounded"
+                    if resolved_decision.action == "provenance"
+                    else (
+                        "runtime_metadata"
+                        if resolved_decision.action == "workspace_metadata"
+                        else "none"
+                    )
+                ),
                 context_policy="none",
                 response_provenance=(
                     "runtime_metadata"
                     if resolved_decision.action
-                    in {"workspace_metadata", "identity", "product_help"}
+                    in {"workspace_metadata", "identity", "product_help", "provenance"}
                     else resolved_decision.action
                 ),
-                workspace_probe_ms=None,
+                workspace_probe_ms=workspace_probe_ms,
                 router_ms=resolved_router_ms,
                 embedding_ms=None,
                 retrieval_ms=None,
@@ -737,6 +802,23 @@ class ChatService:
                 cold_start=None,
             )
 
+            det_segment_type: Literal[
+                "social_text",
+                "product_metadata",
+                "partial_refusal",
+                "technical_error",
+            ] = (
+                "product_metadata"
+                if resolved_decision.action
+                in {"workspace_metadata", "identity", "product_help", "provenance"}
+                else (
+                    "partial_refusal"
+                    if resolved_decision.action in {"out_of_scope", "security_refusal"}
+                    else "social_text"
+                )
+            )
+            det_segments = [ResponseSegment(type=det_segment_type, text=reply_text, citations=[])]
+
             if persist_session:
                 await self._sqlite.append_chat_message(
                     message_id=message_id,
@@ -751,6 +833,12 @@ class ChatService:
                     response_provenance=(
                         det_telemetry.response_provenance or resolved_decision.action
                     ),
+                    source_message_id=(
+                        prior_ctx.prior_grounded_message_id
+                        if (prior_ctx and resolved_decision.action == "provenance")
+                        else None
+                    ),
+                    segments=[s.model_dump() for s in det_segments],
                 )
                 if collection is not None:
                     await self._sqlite.save_execution_trace(
@@ -778,21 +866,8 @@ class ChatService:
                         visitor_id=visitor_id or "",
                     )
 
-            det_segment_type: Literal[
-                "social_text",
-                "product_metadata",
-                "partial_refusal",
-                "technical_error",
-            ] = (
-                "product_metadata"
-                if resolved_decision.action in {"workspace_metadata", "identity", "product_help"}
-                else (
-                    "partial_refusal"
-                    if resolved_decision.action in {"out_of_scope", "security_refusal"}
-                    else "social_text"
-                )
-            )
-            det_segments = [ResponseSegment(type=det_segment_type, text=reply_text, citations=[])]
+            det_segment_type_unused = det_segment_type
+            _ = det_segment_type_unused
             yield format_sse(
                 "done",
                 DoneEventPayload(
@@ -931,6 +1006,11 @@ class ChatService:
                     max_output_tokens=resolved_policy.response_budget,
                 )
             else:
+                pol_rmode_fast: Literal["auto", "disabled", "enabled"] = (
+                    "disabled"
+                    if resolved_policy.reasoning_policy.mode in {"none", "disabled"}
+                    else "enabled"
+                )
                 event_stream = workflow.astream_run(
                     question=effective_question,
                     collection_id="auto" if was_auto_routed else collection.id,
@@ -947,6 +1027,9 @@ class ChatService:
                     doc_type_filter=request.doc_type_filter,
                     can_upload_documents=can_upload,
                     social_intro=social_intro,
+                    reasoning_mode=pol_rmode_fast,
+                    reasoning_effort=resolved_policy.reasoning_policy.effort,
+                    max_output_tokens=resolved_policy.response_budget,
                 )
 
             user_visible_ttft_ms: int | None = None
@@ -1044,9 +1127,10 @@ class ChatService:
                         [final_collection_name] if final_collection_name else []
                     )
 
+                    has_verified_evidence = bool(event.citations) and not event.refusal_triggered
                     computed_provenance = (
                         "insufficient_evidence"
-                        if event.refusal_triggered
+                        if (event.refusal_triggered or not has_verified_evidence)
                         else (
                             "grounded_transform"
                             if resolved_decision.action == "explain_previous"
@@ -1076,7 +1160,7 @@ class ChatService:
                         body_text = final_answer_text.removeprefix(social_intro).strip()
                     else:
                         body_text = final_answer_text
-                    if resolved_decision.action == "explain_previous":
+                    if resolved_decision.action == "explain_previous" and has_verified_evidence:
                         segments.append(
                             ResponseSegment(
                                 type="grounded_transform",
@@ -1085,13 +1169,14 @@ class ChatService:
                             )
                         )
                     else:
+                        # F07: never mark non-refusal text as verified_claim without citations!
                         segments.append(
                             ResponseSegment(
-                                type="partial_refusal"
-                                if event.refusal_triggered
-                                else "verified_claim",
+                                type="verified_claim"
+                                if has_verified_evidence
+                                else "partial_refusal",
                                 text=body_text,
-                                citations=[] if event.refusal_triggered else cite_keys,
+                                citations=cite_keys if has_verified_evidence else [],
                             )
                         )
                     if resolved_decision.partial_oos_refusal:
@@ -1119,6 +1204,7 @@ class ChatService:
                         latency_ms=event.latency_ms,
                         response_provenance=computed_provenance,
                         source_message_id=source_msg_id,
+                        segments=[s.model_dump() for s in segments],
                     )
                     await self._sqlite.save_execution_trace(
                         trace_id=trace_id,
@@ -1212,7 +1298,7 @@ class ChatService:
                                 )
                             )
                         ),
-                        workspace_probe_ms=None,
+                        workspace_probe_ms=workspace_probe_ms,
                         router_ms=resolved_router_ms,
                         embedding_ms=None,
                         retrieval_ms=retrieval_ms_total,
@@ -1220,7 +1306,7 @@ class ChatService:
                         provider_ttft_ms=event.ttft_ms if event.ttft_ms > 0 else None,
                         user_visible_ttft_ms=user_visible_ttft_ms,
                         total_latency_ms=event.latency_ms,
-                        provider_call_count=None,
+                        provider_call_count=event.provider_call_count or None,
                         tool_call_count=tool_call_count,
                         retry_count=event.retries_used,
                         input_tokens=event.prompt_tokens if event.prompt_tokens > 0 else None,
@@ -1228,8 +1314,13 @@ class ChatService:
                             event.completion_tokens if event.completion_tokens > 0 else None
                         ),
                         cached_tokens=event.cache_hit_tokens,
-                        reasoning_mode=resolved_policy.reasoning_policy.mode,
-                        reasoning_effort=resolved_policy.reasoning_policy.effort,
+                        reasoning_mode=(
+                            event.effective_reasoning_mode or resolved_policy.reasoning_policy.mode
+                        ),
+                        reasoning_effort=(
+                            event.effective_reasoning_effort
+                            or resolved_policy.reasoning_policy.effort
+                        ),
                         estimated_cost_usd=turn_cost,
                         cost_source=cost_source,
                         quota_consumed=(

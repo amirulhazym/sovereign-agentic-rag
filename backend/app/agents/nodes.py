@@ -17,6 +17,7 @@ Key v3.1.1 capabilities:
 """
 
 import asyncio
+import inspect
 import math
 import re
 import time
@@ -876,6 +877,21 @@ class RAGAgentNodes:
             has_prior_grounded_answer=has_prior_grounded,
             prior_turn_failed_or_refused=prior_failed_or_refused,
         )
+        # Never downgrade an FTS5-verified retrieval query back to `direct` inside LangGraph.
+        if route == "direct" and state.get("route") in {
+            "single_collection",
+            "multi_doc_compare",
+            "followup_lookup",
+            "retry_previous",
+        }:
+            pre_dec = decide_conversation_action(
+                state["question"],
+                chat_history=history,
+                has_prior_grounded_answer=has_prior_grounded,
+                prior_turn_failed_or_refused=prior_failed_or_refused,
+            )
+            if pre_dec.needs_workspace_probe:
+                route = state["route"]
 
         effective_question = state["question"]
         if route == "retry_previous":
@@ -1760,6 +1776,10 @@ class RAGAgentNodes:
         prompt_tokens = 0
         completion_tokens = 0
         ttft_ms = 0
+        truncated = False
+        req_rmode = state.get("reasoning_mode", "disabled")
+        req_reffort = state.get("reasoning_effort", "none")
+        req_max_tokens = int(state.get("max_output_tokens", 768) or 768)
 
         social_intro = state.get("social_intro", "")
         if social_intro:
@@ -1767,7 +1787,22 @@ class RAGAgentNodes:
             emitted_parts.append(social_intro)
             await _emit(config, WorkflowEvent(event_type="token", delta=social_intro))
 
-        async for chunk in self._llm.stream_answer(messages):
+        try:
+            sig = inspect.signature(self._llm.stream_answer)
+            params = sig.parameters
+            has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+        except (TypeError, ValueError):
+            params = {}
+            has_var_kw = False
+        gen_kwargs: dict[str, Any] = {}
+        if has_var_kw or "reasoning_mode" in params:
+            gen_kwargs["reasoning_mode"] = req_rmode
+        if has_var_kw or "reasoning_effort" in params:
+            gen_kwargs["reasoning_effort"] = req_reffort
+        if has_var_kw or "max_output_tokens" in params:
+            gen_kwargs["max_output_tokens"] = req_max_tokens
+
+        async for chunk in self._llm.stream_answer(messages, **gen_kwargs):
             if chunk.delta:
                 safe_delta = guard.feed(chunk.delta) if guard is not None else chunk.delta
                 if safe_delta:
@@ -1779,6 +1814,16 @@ class RAGAgentNodes:
                 cache_hit_tokens = chunk.cache_hit_tokens
                 prompt_tokens = chunk.prompt_tokens
                 completion_tokens = chunk.completion_tokens
+                if getattr(chunk, "truncated", False):
+                    truncated = True
+
+        if truncated:
+            trunc_note = (
+                "\n\n*(Note: This response reached the configured output token limit "
+                "and may be incomplete. Ask a narrower follow-up if needed.)*"
+            )
+            emitted_parts.append(trunc_note)
+            await _emit(config, WorkflowEvent(event_type="token", delta=trunc_note))
 
         if guard is not None:
             tail = guard.flush()
@@ -1837,6 +1882,8 @@ class RAGAgentNodes:
             "completion_tokens": completion_tokens,
             "ttft_ms": ttft_ms,
             "refusal_triggered": False,
+            "provider_call_count": int(state.get("provider_call_count", 0) or 0) + 1,
+            "truncated": truncated,
         }
 
     async def graceful_refusal(

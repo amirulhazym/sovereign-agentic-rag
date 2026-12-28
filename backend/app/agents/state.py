@@ -109,6 +109,11 @@ class WorkflowEvent(BaseModel):
     fallback_applied: bool = False
     rewritten_queries: list[str] = Field(default_factory=list)
     attempt_traces: list[AttemptTraceRecord] = Field(default_factory=list)
+    provider_call_count: int = 0
+    effective_reasoning_mode: str | None = None
+    effective_reasoning_effort: str | None = None
+    reasoning_downgrade_reason: str | None = None
+    truncated: bool = False
 
 
 class RAGGraphState(TypedDict):
@@ -155,3 +160,8 @@ class RAGGraphState(TypedDict):
     prompt_tokens: int
     completion_tokens: int
     ttft_ms: int
+    reasoning_mode: Literal["auto", "disabled", "enabled"]
+    reasoning_effort: Literal["none", "low", "high", "max"]
+    max_output_tokens: int
+    provider_call_count: int
+    truncated: bool

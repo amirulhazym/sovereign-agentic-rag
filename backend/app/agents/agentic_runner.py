@@ -41,6 +41,30 @@ _AGENTIC_SYSTEM_PROMPT = (
 )
 
 
+def _build_clean_context_note(chat_history: list[ChatMessage] | None) -> str:
+    """Summarize prior conversation turns as plain reference text (clean execution boundary).
+
+    Prevents legacy assistant turns lacking `reasoning_content` from downgrading DeepSeek
+    thinking-enabled tool calls (F05), without fabricating hidden reasoning metadata.
+    """
+    if not chat_history:
+        return ""
+    lines: list[str] = []
+    for msg in chat_history[-6:]:
+        compact = re.sub(r"\s+", " ", msg.content).strip()
+        if not compact:
+            continue
+        if len(compact) > 260:
+            compact = compact[:257].rstrip() + "..."
+        label = "User" if msg.role == "user" else "Assistant"
+        lines.append(f"- {label}: {compact}")
+    if not lines:
+        return ""
+    return (
+        "Relevant Prior Conversation Context "
+        "(for continuity only; verify facts with tools):\n"
+        + "\n".join(lines)
+    )
 def _supports_kwarg(provider: LLMProvider, name: str) -> bool:
     try:
         sig = inspect.signature(provider.stream_answer)
@@ -163,8 +187,19 @@ class AgenticToolRunner:
                 ),
             ),
         ]
+        # Clean execution boundary (F05): keep prior history in a plain context block
+        # when reasoning is enabled so prior ordinary assistant messages lacking
+        # `reasoning_content` do NOT force thinking mode to downgrade.
+        has_legacy_assistant_no_rc = any(
+            m.role == "assistant" and m.reasoning_content is None for m in (chat_history or [])
+        )
         if chat_history:
-            messages.extend(chat_history[-6:])
+            if reasoning_mode == "enabled" and has_legacy_assistant_no_rc:
+                ctx_note = _build_clean_context_note(chat_history)
+                if ctx_note:
+                    messages.append(ChatMessage(role="system", content=ctx_note))
+            else:
+                messages.extend(chat_history[-6:])
         messages.append(ChatMessage(role="user", content=question))
 
         supports_tools = _supports_tools_kwarg(self._llm)
@@ -173,12 +208,16 @@ class AgenticToolRunner:
         total_prompt_tokens = 0
         total_completion_tokens = 0
         total_cache_hits = 0
+        provider_call_count = 0
         ttft_ms = 0
         steps_used = 0
         attempt_traces: list[AttemptTraceRecord] = []
         final_text = ""
         truncated = False
         budget_exhausted = False
+        effective_reasoning_mode: str = reasoning_mode
+        effective_reasoning_effort: str = reasoning_effort
+        reasoning_downgrade_reason: str | None = None
 
         for step in range(1, self._max_steps + 1):
             if total_prompt_tokens + total_completion_tokens >= total_token_budget:
@@ -207,6 +246,7 @@ class AgenticToolRunner:
                 call_kwargs["reasoning_effort"] = reasoning_effort
             if supports_max_tokens:
                 call_kwargs["max_output_tokens"] = max_output_tokens
+            provider_call_count += 1
             stream = self._llm.stream_answer(messages, **call_kwargs)
             async for chunk in stream:
                 if chunk.tool_calls:
@@ -354,8 +394,9 @@ class AgenticToolRunner:
                 )
             break
 
-        # If max_steps exhausted while model was still invoking tools, force final synthesis
-        if not final_text:
+        # If max_steps exhausted while model was still invoking tools (and budget remains),
+        # force ONE bounded final synthesis call. NEVER exceed total_token_budget (F11)!
+        if not final_text and not budget_exhausted:
             messages.append(
                 ChatMessage(
                     role="user",
@@ -375,6 +416,7 @@ class AgenticToolRunner:
                 synth_kwargs["reasoning_effort"] = reasoning_effort
             if supports_max_tokens:
                 synth_kwargs["max_output_tokens"] = max_output_tokens
+            provider_call_count += 1
             synth_stream = self._llm.stream_answer(messages, **synth_kwargs)
             async for chunk in synth_stream:
                 if chunk.delta:
@@ -395,7 +437,16 @@ class AgenticToolRunner:
         citation_mode: Literal["inline", "retrieved_reference", "none"] = "none"
         citations = []
 
-        if not final_text:
+        if budget_exhausted and not collected_parents:
+            refusal_reason = "execution_budget_exhausted"
+            final_text = (
+                "Execution stopped because the total token budget for this request was reached "
+                "before gathering sufficient verified document evidence."
+            )
+            refusal_triggered = True
+        elif not final_text or not collected_parents:
+            # F07: Never treat non-empty text as verified enterprise evidence when ZERO
+            # authorized tool evidence parents were retrieved!
             searched_names_tmp = [
                 col_names_by_id.get(cid, cid)
                 for cid in (toolbox.searched_collections or allowed_col_ids)
@@ -409,7 +460,7 @@ class AgenticToolRunner:
                 refusal_reason=refusal_reason,
             )
             refusal_triggered = True
-        elif collected_parents:
+        else:
             # Normalize [S1] / [S2] agent tool aliases to numeric [1] / [2] for standard validator
             normalized_input = re.sub(r"\[S(\d+)\]", r"[\1]", final_text)
             cleaned_text, inline_cites = validate_and_normalize_citations(
@@ -424,10 +475,16 @@ class AgenticToolRunner:
                 citations = build_retrieved_reference_citations(collected_parents, max_items=3)
                 citation_mode = "retrieved_reference" if citations else "none"
 
-        if truncated or budget_exhausted:
+        if truncated and not refusal_triggered:
             note = (
                 "\n\n*(Note: This response reached the configured output token limit "
                 "and may be incomplete. Ask a narrower follow-up if needed.)*"
+            )
+            final_text = f"{final_text}{note}" if final_text else note.strip()
+        elif budget_exhausted and not refusal_triggered:
+            note = (
+                "\n\n*(Note: Additional tool steps were stopped because the total execution "
+                "token budget was reached.)*"
             )
             final_text = f"{final_text}{note}" if final_text else note.strip()
 
@@ -480,4 +537,9 @@ class AgenticToolRunner:
             searched_collection_names=searched_names,
             fallback_applied=False,
             attempt_traces=attempt_traces,
+            provider_call_count=provider_call_count,
+            effective_reasoning_mode=effective_reasoning_mode,
+            effective_reasoning_effort=effective_reasoning_effort,
+            reasoning_downgrade_reason=reasoning_downgrade_reason,
+            truncated=truncated,
         )

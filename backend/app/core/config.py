@@ -20,7 +20,7 @@ class Settings(BaseSettings):
     )
 
     app_name: str = "sovereign-agentic-rag"
-    app_version: str = "3.2.3"
+    app_version: str = "3.3.0-rc1"
 
     default_inference_mode: Literal["LOCAL_ONPREM", "CLOUD_API"] = "LOCAL_ONPREM"
 

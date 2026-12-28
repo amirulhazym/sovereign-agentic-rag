@@ -148,6 +148,7 @@ class ChatMessageRead(BaseModel):
     latency_ms: int = 0
     response_provenance: str = "legacy_unknown"
     source_message_id: str | None = None
+    segments: list[dict[str, Any]] = Field(default_factory=list)
     created_at: datetime
 
 
