@@ -57,9 +57,8 @@ export function hasCompletedEvidenceSearch(trace?: NodeStatusEventPayload[]): bo
       n === "retriever" ||
       n === "tool:hybrid_search" ||
       n === "tool:read_document_section" ||
-      n === "tool:query_tabular_data" ||
-      n.includes("refusal");
-    return isSearchNode && (ev.status === "completed" || ev.status === "skipped");
+      n === "tool:query_tabular_data";
+    return isSearchNode && ev.status === "completed";
   });
 }
 
@@ -78,7 +77,8 @@ export function resolveTurnOutcome(turn: TurnOutcomeInput): TurnOutcomeKind {
   const prov = (turn.responseProvenance ?? "").toLowerCase();
   const reason = (turn.refusalReason ?? "").toLowerCase();
 
-  if (BUDGET_STOP_REASONS.has(reason)) return "budget_exhausted";
+  if (BUDGET_STOP_REASONS.has(reason) || prov === "budget_exhausted" ||
+      turn.segments?.some(seg => seg.type === "budget_exhausted")) return "budget_exhausted";
   if (action === "security_refusal" || prov === "security_refusal" || reason.startsWith("security_")) {
     return "security_refusal";
   }
@@ -104,9 +104,9 @@ export function resolveTurnOutcome(turn: TurnOutcomeInput): TurnOutcomeKind {
     return "product_metadata";
   }
 
-  if (prov === "mixed" || (turn.segments && turn.segments.length > 1 && turn.citations.length > 0)) {
-    return "mixed";
-  }
+  if (turn.citations.length && turn.citationMode !== "retrieved_reference" &&
+      prov !== "retrieved_reference" && (prov === "mixed" ||
+      turn.segments?.some(seg => seg.type === "partial_refusal"))) return "mixed";
   if (prov === "grounded_transform" || action === "explain_previous") {
     return "grounded_transform";
   }
@@ -126,8 +126,8 @@ export function resolveTurnOutcome(turn: TurnOutcomeInput): TurnOutcomeKind {
 
   const searchRan = hasCompletedEvidenceSearch(turn.agentTrace);
   const confirmedNoEvidence =
-    reason === "no_evidence" ||
-    ((turn.refusalTriggered || prov === "insufficient_evidence") && searchRan);
+    searchRan && (reason === "no_evidence" || reason === "low_confidence" ||
+      prov === "insufficient_evidence" || Boolean(turn.refusalTriggered));
 
   if (confirmedNoEvidence && turn.citations.length === 0) {
     return "no_verified_matches";
