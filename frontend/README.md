@@ -14,7 +14,7 @@ Agentic RAG uses Next.js 15 App Router, strict TypeScript (`strict: true`), and 
 cd frontend
 npm ci
 
-# Strict TypeScript check, ESLint, and Vitest (34 tests)
+# Strict TypeScript check, ESLint, and Vitest (40 tests)
 npm run typecheck
 npm run lint
 npm test -- --run
@@ -58,8 +58,8 @@ All `NEXT_PUBLIC_*` variables are baked at Next.js build time and are public cli
 
 ## 4. Verification Summary
 
-- **Automated Suite:** `34/34` Vitest + React Testing Library tests across 9 test files covering SSE framing, welcome flow, citation evidence drawer, Fast RAG vs Agentic Tools, BYOK/quota truth, 429 BYOK vs abuse-limit recovery, live capability permission hiding, legacy backend `404 /api/v1/capabilities` fallback, cross-tab BroadcastChannel sync, collection isolation (`A -> auto -> B -> explicit A`), modal accessibility, Studio health error recovery, and pre-auth Studio gating.
-- **Responsive Verification (`v3.2.2`):** Verified in Playwright Chromium mobile/desktop emulation across all 14 viewports (`320x640`, `360x800`, `375x812`, `390x844`, `412x915`, `430x932`, `844x390` landscape, `768x1024`, `820x1180`, `1024x768`, `1280x720`, `1366x768`, `1440x900`, `1920x1080`) plus `200%` text scaling (`0px` page horizontal overflow, zero clipped controls, confined DR table horizontal scroll at `390x520` keyboard viewport). Physical iOS Safari and Android Chrome virtual-keyboard verification remains a post-deployment manual check.
+- **Automated Suite (`v3.3.0`):** `40/40` Vitest + React Testing Library tests across `10` test files (including `turn-outcome.test.ts`), covering SSE framing, welcome flow, citation evidence drawer, Fast RAG vs Agentic Tools, BYOK/quota truth, 429 BYOK vs abuse-limit recovery, live capability permission hiding, legacy backend `404 /api/v1/capabilities` fallback, cross-tab BroadcastChannel sync, collection isolation (`A -> auto -> B -> explicit A`), modal accessibility, Studio health error recovery, pre-auth Studio gating, typed response segments, and unified streamed/reloaded turn outcomes (`frontend/src/lib/turn-outcome.ts`).
+- **Historical Responsive Verification (`v3.2.2`):** Verified in Playwright Chromium mobile/desktop emulation across all 14 viewports (`320x640`, `360x800`, `375x812`, `390x844`, `412x915`, `430x932`, `844x390` landscape, `768x1024`, `820x1180`, `1024x768`, `1280x720`, `1366x768`, `1440x900`, `1920x1080`) plus `200%` text scaling (`0px` page horizontal overflow, zero clipped controls, confined DR table horizontal scroll at `390x520` keyboard viewport). Physical iOS Safari and Android Chrome virtual-keyboard verification remains open.
 
 ## Debug a release preview
 
