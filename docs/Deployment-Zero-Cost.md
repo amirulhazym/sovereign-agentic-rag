@@ -15,7 +15,7 @@ The reference deployment uses an existing free allocation on Altare Singapore an
 
 ## Operating limits
 
-The reference app sets 10 hosted questions per hour and 25 per day per IP, 60 requests per hour for abuse protection, 500 hosted questions per day globally and a USD 0.70 rolling spend setting. Verify the effective proxy configuration before interpreting per-IP limits. A shared proxy can pool visitors. BYOK still has abuse limits.
+The owner-configured reference public demo sets 10 hosted questions per hour and 25 per day per IP, 60 requests per hour for abuse protection, 500 hosted questions per day globally, and a USD 0.70 rolling spend setting (deterministic zero-LLM social/help/refusal turns bypass hosted question quotas when enabled). These limits are public-demo cost safeguards, not universal enterprise requirements; configure policies per deployment. Verify the effective proxy configuration before interpreting per-IP limits. A shared proxy can pool visitors. BYOK still has abuse limits.
 
 An application estimate cannot guarantee a provider invoice. Monitor provider usage, keep automatic top-ups disabled when a fixed balance is intended, and check retries and tool calls separately. Removing the owner key requires restarting the service and verifying the resulting behavior.
 
