@@ -41,6 +41,14 @@ from app.core.exceptions import (
     SessionNotFoundError,
     TraceNotFoundError,
 )
+from app.repositories.fts_index import (
+    WorkspaceProbeResult,
+    delete_collection_fts,
+    delete_document_fts,
+    ensure_fts5_table,
+    query_workspace_relevance,
+    sync_document_fts,
+)
 from app.schemas.workspace import (
     ChatMessageRead,
     ChatSessionRead,
@@ -134,8 +142,8 @@ class ChatSessionORM(Base):
     __tablename__ = "chat_sessions"
 
     session_id: Mapped[str] = mapped_column(String(128), primary_key=True)
-    collection_id: Mapped[str] = mapped_column(
-        String(64), ForeignKey("collections.id", ondelete="CASCADE"), index=True, nullable=False
+    collection_id: Mapped[str | None] = mapped_column(
+        String(64), ForeignKey("collections.id", ondelete="SET NULL"), index=True, nullable=True
     )
     visitor_id: Mapped[str] = mapped_column(String(64), default="", index=True, nullable=False)
     title: Mapped[str] = mapped_column(String(255), default="New Workspace Chat", nullable=False)
@@ -159,6 +167,10 @@ class ChatMessageORM(Base):
     agent_trace_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
     cache_hit_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     latency_ms: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    response_provenance: Mapped[str] = mapped_column(
+        String(32), default="legacy_unknown", nullable=False
+    )
+    source_message_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utc_now)
 
 
@@ -238,11 +250,20 @@ class SQLiteRepository:
         self._session_factory: async_sessionmaker[AsyncSession] = async_sessionmaker(
             self._engine, expire_on_commit=False
         )
+        self.fts5_enabled: bool = False
 
     async def init_schema(self) -> None:
-        """Create tables if they do not exist and apply idempotent v3.1.1 column upgrades."""
+        """Create tables and run versioned idempotent schema migrations (incl. v3.3.0 FTS5)."""
         async with self._engine.begin() as conn:
             await conn.run_sync(Base.metadata.create_all)
+            await conn.execute(
+                text(
+                    "CREATE TABLE IF NOT EXISTS schema_migrations ("
+                    "version VARCHAR(64) PRIMARY KEY, "
+                    "applied_at TEXT NOT NULL"
+                    ")"
+                )
+            )
             rows = (await conn.execute(text("PRAGMA table_info(execution_traces)"))).all()
             existing_cols = {str(r[1]) for r in rows}
             migrations = [
@@ -280,6 +301,101 @@ class SQLiteRepository:
                         "VARCHAR(64) NOT NULL DEFAULT ''"
                     )
                 )
+
+            # v3.3.0: add per-assistant-message provenance & source_message_id columns
+            msg_rows = (await conn.execute(text("PRAGMA table_info(chat_messages)"))).all()
+            msg_cols = {str(r[1]) for r in msg_rows}
+            if "response_provenance" not in msg_cols:
+                await conn.execute(
+                    text(
+                        "ALTER TABLE chat_messages ADD COLUMN response_provenance "
+                        "VARCHAR(32) NOT NULL DEFAULT 'legacy_unknown'"
+                    )
+                )
+            if "source_message_id" not in msg_cols:
+                await conn.execute(
+                    text(
+                        "ALTER TABLE chat_messages ADD COLUMN source_message_id "
+                        "VARCHAR(128) NULL"
+                    )
+                )
+
+            # v3.3.0: inspect whether chat_sessions.collection_id is still NOT NULL
+            col_info = next((r for r in sess_rows if str(r[1]) == "collection_id"), None)
+            needs_session_rebuild = col_info is not None and int(col_info[3] or 0) == 1
+
+            await conn.execute(
+                text(
+                    "INSERT OR IGNORE INTO schema_migrations (version, applied_at) "
+                    "VALUES (:ver, :ts)"
+                ),
+                {
+                    "ver": "v330_sessions_nullable_provenance",
+                    "ts": _utc_now().isoformat(),
+                },
+            )
+
+            self.fts5_enabled = await ensure_fts5_table(conn)
+            if self.fts5_enabled:
+                await conn.execute(
+                    text(
+                        "INSERT OR IGNORE INTO schema_migrations (version, applied_at) "
+                        "VALUES (:ver, :ts)"
+                    ),
+                    {"ver": "v330_workspace_fts5", "ts": _utc_now().isoformat()},
+                )
+
+        # Rebuild chat_sessions outside any outer transaction so SQLite honors PRAGMA foreign_keys
+        if needs_session_rebuild:
+            async with self._engine.connect() as raw_conn:
+                ac_conn = await raw_conn.execution_options(isolation_level="AUTOCOMMIT")
+                await ac_conn.execute(text("PRAGMA foreign_keys=OFF"))
+                await ac_conn.execute(text("PRAGMA legacy_alter_table=ON"))
+                try:
+                    await ac_conn.execute(text("BEGIN"))
+                    await ac_conn.execute(
+                        text(
+                            "CREATE TABLE chat_sessions_v330 ("
+                            "session_id VARCHAR(128) PRIMARY KEY, "
+                            "collection_id VARCHAR(64) NULL "
+                            "REFERENCES collections(id) ON DELETE SET NULL, "
+                            "visitor_id VARCHAR(64) NOT NULL DEFAULT '', "
+                            "title VARCHAR(255) NOT NULL DEFAULT 'New Workspace Chat', "
+                            "created_at DATETIME"
+                            ")"
+                        )
+                    )
+                    await ac_conn.execute(
+                        text(
+                            "INSERT INTO chat_sessions_v330 "
+                            "(session_id, collection_id, visitor_id, title, created_at) "
+                            "SELECT session_id, collection_id, visitor_id, title, created_at "
+                            "FROM chat_sessions"
+                        )
+                    )
+                    await ac_conn.execute(text("DROP TABLE chat_sessions"))
+                    await ac_conn.execute(
+                        text("ALTER TABLE chat_sessions_v330 RENAME TO chat_sessions")
+                    )
+                    await ac_conn.execute(
+                        text(
+                            "CREATE INDEX IF NOT EXISTS ix_chat_sessions_collection_id "
+                            "ON chat_sessions (collection_id)"
+                        )
+                    )
+                    await ac_conn.execute(
+                        text(
+                            "CREATE INDEX IF NOT EXISTS ix_chat_sessions_visitor_id "
+                            "ON chat_sessions (visitor_id)"
+                        )
+                    )
+                    await ac_conn.execute(text("COMMIT"))
+                except Exception:
+                    await ac_conn.execute(text("ROLLBACK"))
+                    raise
+                finally:
+                    await ac_conn.execute(text("PRAGMA legacy_alter_table=OFF"))
+                    await ac_conn.execute(text("PRAGMA foreign_keys=ON"))
 
     async def ping(self) -> bool:
         """Verify SQLite database responsiveness for /ready probes."""
@@ -431,6 +547,7 @@ class SQLiteRepository:
     async def upsert_parent_chunks(self, parents: list[ParentChunkRecord]) -> None:
         if not parents:
             return
+        by_doc: dict[str, list[ParentChunkRecord]] = {}
         async with self._session_factory() as session:
             for item in parents:
                 await session.merge(
@@ -446,7 +563,73 @@ class SQLiteRepository:
                         token_count=item.token_count,
                     )
                 )
+                by_doc.setdefault(item.doc_id, []).append(item)
             await session.commit()
+
+        if self.fts5_enabled:
+            async with self._engine.begin() as conn:
+                for doc_id, doc_parents in by_doc.items():
+                    first = doc_parents[0]
+                    headers = " ".join(
+                        p.section_header for p in doc_parents if p.section_header
+                    )
+                    preview = " ".join(p.content[:500] for p in doc_parents[:4])
+                    await sync_document_fts(
+                        conn,
+                        doc_id=doc_id,
+                        collection_id=first.collection_id,
+                        filename=first.filename,
+                        section_headers=headers,
+                        content_preview=preview,
+                        fts_enabled=self.fts5_enabled,
+                    )
+
+    async def backfill_workspace_fts(self) -> int:
+        """Rebuild the lightweight SQLite FTS5 metadata/headings index from existing docs."""
+        if not self.fts5_enabled:
+            return 0
+        async with self._session_factory() as session:
+            docs = (await session.execute(select(DocumentORM))).scalars().all()
+            parents = (await session.execute(select(ParentChunkORM))).scalars().all()
+        parents_by_doc: dict[str, list[ParentChunkORM]] = {}
+        for p in parents:
+            parents_by_doc.setdefault(p.doc_id, []).append(p)
+        indexed = 0
+        async with self._engine.begin() as conn:
+            for doc in docs:
+                doc_parents = parents_by_doc.get(doc.doc_id, [])
+                headers = " ".join(
+                    p.section_header for p in doc_parents if p.section_header
+                )
+                preview = " ".join(p.content[:500] for p in doc_parents[:4])
+                await sync_document_fts(
+                    conn,
+                    doc_id=doc.doc_id,
+                    collection_id=doc.collection_id,
+                    filename=doc.filename,
+                    section_headers=headers,
+                    content_preview=preview,
+                    fts_enabled=self.fts5_enabled,
+                )
+                indexed += 1
+        return indexed
+
+    async def probe_workspace_relevance(
+        self,
+        *,
+        query: str,
+        allowed_collection_ids: list[str] | None = None,
+        limit: int = 5,
+    ) -> WorkspaceProbeResult:
+        """Run a fast authorized FTS5 relevance probe (falls back to SQL LIKE if unavailable)."""
+        async with self._engine.connect() as conn:
+            return await query_workspace_relevance(
+                conn,
+                query=query,
+                allowed_collection_ids=allowed_collection_ids,
+                limit=limit,
+                fts_enabled=self.fts5_enabled,
+            )
 
     async def get_parent_chunks_by_ids(self, parent_ids: list[str]) -> list[ParentChunkRecord]:
         """Hydrate unique ParentChunks deterministically sorted by (doc_id, page_number, parent_id).
@@ -569,11 +752,12 @@ class SQLiteRepository:
     async def ensure_chat_session(
         self,
         session_id: str,
-        collection_id: str,
+        collection_id: str | None = None,
         title: str = "New Workspace Chat",
         visitor_id: str = "",
     ) -> ChatSessionRead:
-        await self.get_collection(collection_id)
+        if collection_id is not None:
+            await self.get_collection(collection_id)
         async with self._session_factory() as session:
             row = await session.get(ChatSessionORM, session_id)
             if row is None:
@@ -600,6 +784,8 @@ class SQLiteRepository:
         cache_hit_tokens: int = 0,
         latency_ms: int = 0,
         message_id: str | None = None,
+        response_provenance: str = "legacy_unknown",
+        source_message_id: str | None = None,
     ) -> ChatMessageRead:
         resolved_id = message_id or f"msg_{uuid4().hex[:12]}"
         row = ChatMessageORM(
@@ -612,6 +798,8 @@ class SQLiteRepository:
             agent_trace_json=json.dumps(agent_trace or []),
             cache_hit_tokens=cache_hit_tokens,
             latency_ms=latency_ms,
+            response_provenance=response_provenance,
+            source_message_id=source_message_id,
         )
         async with self._session_factory() as session:
             session.add(row)
@@ -652,7 +840,7 @@ class SQLiteRepository:
         return [self._to_chat_message_read(row) for row in rows]
 
     async def delete_document(self, collection_id: str, doc_id: str) -> DocumentRead:
-        """Delete a DocumentRecord (cascading ParentChunks) scoped strictly by collection_id."""
+        """Delete a DocumentRecord (cascading ParentChunks & FTS5 entry) in collection scope."""
         async with self._session_factory() as session:
             row = await session.get(DocumentORM, doc_id)
             if row is None or row.collection_id != collection_id:
@@ -660,7 +848,28 @@ class SQLiteRepository:
             deleted_read = self._to_document_read(row)
             await session.delete(row)
             await session.commit()
+        if self.fts5_enabled:
+            async with self._engine.begin() as conn:
+                await delete_document_fts(conn, doc_id=doc_id, fts_enabled=self.fts5_enabled)
         return deleted_read
+
+    async def delete_collection(self, collection_id: str) -> None:
+        """Delete a collection while keeping unrelated chat sessions (collection_id -> NULL)."""
+        async with self._session_factory() as session:
+            row = await session.get(CollectionORM, collection_id)
+            if row is None:
+                raise CollectionNotFoundError(collection_id)
+            await session.execute(
+                text("UPDATE chat_sessions SET collection_id = NULL WHERE collection_id = :cid"),
+                {"cid": collection_id},
+            )
+            await session.delete(row)
+            await session.commit()
+        if self.fts5_enabled:
+            async with self._engine.begin() as conn:
+                await delete_collection_fts(
+                    conn, collection_id=collection_id, fts_enabled=self.fts5_enabled
+                )
 
     async def list_document_parent_chunks(self, doc_id: str) -> list[ParentChunkRecord]:
         """List all persisted ParentChunks for a document sorted by page and section."""
@@ -1089,7 +1298,11 @@ class SQLiteRepository:
                     )
                     spend_rows = (await session.execute(spend_stmt)).all()
                     current_spend = sum(float(r[1]) for r in spend_rows)
-                    if current_spend >= global_daily_spend_cap_usd:
+                    projected_spend = current_spend + max(float(reserve_cost_usd), 0.0)
+                    if (
+                        current_spend >= global_daily_spend_cap_usd
+                        or projected_spend > global_daily_spend_cap_usd + 1e-12
+                    ):
                         oldest_spend = float(spend_rows[0][0]) if spend_rows else now_epoch
                         retry_after = max(int((oldest_spend + 86400.0) - now_epoch) + 1, 60)
                         return {
@@ -1242,5 +1455,7 @@ class SQLiteRepository:
             agent_trace=json.loads(row.agent_trace_json),
             cache_hit_tokens=row.cache_hit_tokens,
             latency_ms=row.latency_ms,
+            response_provenance=getattr(row, "response_provenance", "legacy_unknown"),
+            source_message_id=getattr(row, "source_message_id", None),
             created_at=row.created_at,
         )
