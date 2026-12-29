@@ -55,6 +55,7 @@ import {
   fetchProviderQuota,
   fetchRuntimeCapabilities,
   fetchSessionMessages,
+  fetchWorkspaceDiscovery,
   renameSession,
   seedCollections,
   submitMessageFeedback,
@@ -91,6 +92,7 @@ import type {
   RuntimeCapabilities,
   SessionBYOKConfig,
   StreamTurnStatus,
+  WorkspaceDiscoveryResponse,
 } from "@/types/api";
 
 const LAST_SESSION_STORAGE_KEY = "sovereign_rag_last_session_id";
@@ -465,6 +467,8 @@ export function ChatApp() {
   const [collectionsLoaded, setCollectionsLoaded] = useState<boolean>(false);
   const [activeScope, setActiveScope] = useState<string>("auto");
   const [capabilities, setCapabilities] = useState<RuntimeCapabilities | null>(null);
+  const [discovery, setDiscovery] = useState<WorkspaceDiscoveryResponse | null>(null);
+  const [starterAudience, setStarterAudience] = useState<"beginner" | "technical">("beginner");
   const [serverLocalConfigured, setServerLocalConfigured] = useState(true);
   const [inferenceMode, setInferenceMode] = useState<InferenceMode>(() =>
     resolveInitialInferenceMode({
@@ -698,6 +702,11 @@ export function ChatApp() {
       }
       setCapabilities(caps);
       setServerLocalConfigured(caps.server_local_configured);
+    });
+    void fetchWorkspaceDiscovery().then((disc) => {
+      if (disc) {
+        setDiscovery(disc);
+      }
     });
     void fetchProviderPresets()
       .then((presetsRes) => {
@@ -1524,7 +1533,32 @@ export function ChatApp() {
     [collections],
   );
 
+  useEffect(() => {
+    void fetchWorkspaceDiscovery(activeScope).then((disc) => {
+      if (disc) {
+        setDiscovery(disc);
+      }
+    });
+  }, [activeScope, collections.length]);
+
   const starters = useMemo(() => {
+    if (discovery && discovery.total_ready_documents > 0) {
+      const preferred =
+        starterAudience === "technical"
+          ? [...discovery.technical_starters, ...discovery.beginner_starters]
+          : [...discovery.beginner_starters, ...discovery.technical_starters];
+      if (preferred.length > 0) {
+        const seen = new Set<string>();
+        return preferred
+          .filter((item) => {
+            if (seen.has(item.prompt)) return false;
+            seen.add(item.prompt);
+            return true;
+          })
+          .slice(0, 4)
+          .map((item) => ({ title: item.title, prompt: item.prompt }));
+      }
+    }
     if (activeScope === "malaysian_enterprise_policy" || activeScope === "it_infra_sops") {
       return STARTERS_BY_SCOPE[activeScope];
     }
@@ -1532,7 +1566,7 @@ export function ChatApp() {
       return STARTERS_BY_SCOPE.auto;
     }
     return GENERIC_CUSTOM_STARTERS;
-  }, [activeScope, hasDemoCollections]);
+  }, [activeScope, discovery, hasDemoCollections, starterAudience]);
 
   const providerModeConflict = useMemo(
     () => getProviderModeConflict(inferenceMode, byokConfig),
@@ -2533,13 +2567,40 @@ export function ChatApp() {
                   )}
                 </div>
               ) : (
-                <Suggestions
-                  items={starters}
-                  onSelect={(prompt) => {
-                    setDraft(prompt);
-                    textareaRef.current?.focus();
-                  }}
-                />
+                <div className="flex flex-col items-center gap-3">
+                  <Suggestions
+                    items={starters}
+                    onSelect={(prompt) => {
+                      setDraft(prompt);
+                      textareaRef.current?.focus();
+                    }}
+                  />
+                  <div className="flex flex-wrap items-center justify-center gap-2 text-xs">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDraft("What documents are available?");
+                        textareaRef.current?.focus();
+                      }}
+                      className="rounded-full border border-borderSubtle bg-surface px-3 py-1.5 text-textSecondary transition hover:border-sovereign/50 hover:text-textPrimary"
+                    >
+                      Explore documents
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setStarterAudience((prev) =>
+                          prev === "beginner" ? "technical" : "beginner",
+                        )
+                      }
+                      className="rounded-full border border-borderSubtle bg-surface px-3 py-1.5 text-textSecondary transition hover:border-sovereign/50 hover:text-textPrimary"
+                    >
+                      {starterAudience === "beginner"
+                        ? "Show me technical examples"
+                        : "Show me examples"}
+                    </button>
+                  </div>
+                </div>
               )
             ) : (
               <p className="py-2 text-center text-xs text-textSecondary">

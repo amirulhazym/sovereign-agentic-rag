@@ -468,6 +468,44 @@ export interface AccessibleCollectionSummary {
   document_count: number;
 }
 
+export interface StarterQuestion {
+  title: string;
+  prompt: string;
+  collection_id: string;
+  audience: "beginner" | "technical";
+  suggested_followup?: string;
+}
+
+export interface DocumentDiscoveryItem {
+  doc_id: string;
+  collection_id: string;
+  filename: string;
+  title: string;
+  doc_type: string;
+  language: string;
+  page_count: number;
+  headings: string[];
+}
+
+export interface CollectionDiscoveryCard {
+  id: string;
+  title: string;
+  description: string;
+  document_count: number;
+  topic_summary: string;
+  documents: DocumentDiscoveryItem[];
+}
+
+export interface WorkspaceDiscoveryResponse {
+  revision_hash: string;
+  scope: string;
+  total_collections: number;
+  total_ready_documents: number;
+  collections: CollectionDiscoveryCard[];
+  beginner_starters: StarterQuestion[];
+  technical_starters: StarterQuestion[];
+}
+
 export interface RuntimeCapabilities {
   app_version: string;
   public_demo_mode: boolean;

@@ -13,6 +13,7 @@ from qdrant_client import AsyncQdrantClient
 from app.api.v1.routers.capabilities import router as capabilities_router
 from app.api.v1.routers.chat import router as chat_router
 from app.api.v1.routers.collections import router as collections_router
+from app.api.v1.routers.discovery import router as discovery_router
 from app.api.v1.routers.documents import router as documents_router
 from app.api.v1.routers.health import router as health_router
 from app.api.v1.routers.providers import router as providers_router
@@ -290,6 +291,7 @@ def create_app(
     register_exception_handlers(app)
     app.include_router(health_router)
     app.include_router(capabilities_router)
+    app.include_router(discovery_router)
     app.include_router(providers_router)
     app.include_router(collections_router)
     app.include_router(documents_router)

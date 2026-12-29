@@ -21,6 +21,7 @@ import type {
   StudioHealthResponse,
   StudioPinVerifyResponse,
   UploadDispatchResult,
+  WorkspaceDiscoveryResponse,
 } from "@/types/api";
 
 export const DEFAULT_API_BASE_URL =
@@ -480,6 +481,31 @@ export async function fetchRuntimeCapabilities(
     return data as RuntimeCapabilities;
   } catch {
     // Graceful fallback when running against an older backend lacking /api/v1/capabilities
+    return null;
+  }
+}
+
+export async function fetchWorkspaceDiscovery(
+  collectionId?: string,
+  baseUrl?: string,
+  fetchFn?: typeof fetch,
+): Promise<WorkspaceDiscoveryResponse | null> {
+  try {
+    const qs =
+      collectionId && collectionId !== "auto"
+        ? `?collection_id=${encodeURIComponent(collectionId)}`
+        : "";
+    const data = await requestJson<Partial<WorkspaceDiscoveryResponse>>(
+      `/api/v1/workspace/discovery${qs}`,
+      {},
+      baseUrl,
+      fetchFn,
+    );
+    if (!data || !Array.isArray(data.collections)) {
+      return null;
+    }
+    return data as WorkspaceDiscoveryResponse;
+  } catch {
     return null;
   }
 }
