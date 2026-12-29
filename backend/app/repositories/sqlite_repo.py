@@ -1162,9 +1162,11 @@ class SQLiteRepository:
                     )
                     existing = (await session.execute(existing_stmt)).scalar_one_or_none()
                     if existing is not None:
+                        if existing.settled:
+                            return
                         if safe_cost > 0.0:
                             existing.cost_usd = round(safe_cost, 8)
-                            existing.settled = settled
+                        existing.settled = settled
                         return
                 if safe_cost <= 0.0:
                     return
@@ -1423,6 +1425,213 @@ class SQLiteRepository:
                     "daily_used": daily_used + 1,
                     "retry_after_seconds": 0,
                     "reservation_id": request_ref if reserved > 0.0 else "",
+                }
+
+    async def atomic_reserve_stage_spend(
+        self,
+        *,
+        client_ip: str,
+        now_epoch: float,
+        usage_id: str,
+        stage: str,
+        hourly_limit: int,
+        daily_limit: int,
+        global_daily_limit: int,
+        global_daily_spend_cap_usd: float,
+        has_byok_key: bool,
+        is_local_mode: bool,
+        reserve_cost_usd: float,
+        charge_visible_query: bool = False,
+    ) -> dict[str, Any]:
+        """Atomically reserve incremental spend for `(usage_id, stage)` with replay safety.
+
+        Guarantees at most ONE visible hosted query (`hosted_ip` + `global_query`) is charged
+        per logical `usage_id` even across multiple paid stages (e.g. semantic classifier +
+        generation + agentic steps), and returns existing reservation on duplicate replay.
+        """
+        hour_cutoff = now_epoch - 3600.0
+        day_cutoff = now_epoch - 86400.0
+        stage_ref = f"{usage_id}:{stage}"[:64]
+        query_ref = f"q:{usage_id}"[:64]
+        async with self._session_factory() as session:
+            async with session.begin():
+                await session.execute(
+                    delete(RateLimitEventORM).where(
+                        RateLimitEventORM.created_at_epoch <= day_cutoff
+                    )
+                )
+
+                ip_stmt = (
+                    select(RateLimitEventORM.created_at_epoch)
+                    .where(
+                        RateLimitEventORM.event_type == "hosted_ip",
+                        RateLimitEventORM.client_ip == client_ip,
+                        RateLimitEventORM.created_at_epoch > day_cutoff,
+                    )
+                    .order_by(RateLimitEventORM.created_at_epoch.asc())
+                )
+                ip_epochs = (await session.execute(ip_stmt)).scalars().all()
+                hourly_used = sum(1 for ts in ip_epochs if ts > hour_cutoff)
+                daily_used = len(ip_epochs)
+
+                if has_byok_key or is_local_mode:
+                    return {
+                        "allowed": True,
+                        "reason": "exempt",
+                        "hourly_used": hourly_used,
+                        "daily_used": daily_used,
+                        "retry_after_seconds": 0,
+                        "reservation_id": "",
+                        "replayed": False,
+                    }
+
+                # Idempotent replay check for the same logical (usage_id, stage)
+                existing_stage = (
+                    await session.execute(
+                        select(RateLimitEventORM)
+                        .where(
+                            RateLimitEventORM.event_type == "spend",
+                            RateLimitEventORM.request_ref == stage_ref,
+                        )
+                        .limit(1)
+                    )
+                ).scalar_one_or_none()
+                if existing_stage is not None:
+                    return {
+                        "allowed": True,
+                        "reason": "replayed",
+                        "hourly_used": hourly_used,
+                        "daily_used": daily_used,
+                        "retry_after_seconds": 0,
+                        "reservation_id": stage_ref,
+                        "replayed": True,
+                    }
+
+                reserved = max(float(reserve_cost_usd), 0.0)
+                if global_daily_spend_cap_usd > 0.0 and reserved > 0.0:
+                    spend_stmt = (
+                        select(
+                            RateLimitEventORM.created_at_epoch,
+                            RateLimitEventORM.cost_usd,
+                        )
+                        .where(
+                            RateLimitEventORM.event_type == "spend",
+                            RateLimitEventORM.created_at_epoch > day_cutoff,
+                        )
+                        .order_by(RateLimitEventORM.created_at_epoch.asc())
+                    )
+                    spend_rows = (await session.execute(spend_stmt)).all()
+                    current_spend = sum(float(r[1]) for r in spend_rows)
+                    projected_spend = current_spend + reserved
+                    if (
+                        current_spend >= global_daily_spend_cap_usd
+                        or projected_spend > global_daily_spend_cap_usd + 1e-12
+                    ):
+                        oldest_spend = float(spend_rows[0][0]) if spend_rows else now_epoch
+                        retry_after = max(int((oldest_spend + 86400.0) - now_epoch) + 1, 60)
+                        return {
+                            "allowed": False,
+                            "reason": "global_spend",
+                            "hourly_used": hourly_used,
+                            "daily_used": daily_used,
+                            "retry_after_seconds": retry_after,
+                        }
+
+                # Check whether this logical turn already consumed its single visible query slot
+                already_charged_query = (
+                    await session.execute(
+                        select(RateLimitEventORM.id)
+                        .where(
+                            RateLimitEventORM.event_type == "hosted_ip",
+                            RateLimitEventORM.request_ref == query_ref,
+                        )
+                        .limit(1)
+                    )
+                ).scalar_one_or_none() is not None
+
+                need_visible_charge = charge_visible_query and not already_charged_query
+                if need_visible_charge:
+                    if global_daily_limit > 0:
+                        global_stmt = (
+                            select(RateLimitEventORM.created_at_epoch)
+                            .where(
+                                RateLimitEventORM.event_type == "global_query",
+                                RateLimitEventORM.created_at_epoch > day_cutoff,
+                            )
+                            .order_by(RateLimitEventORM.created_at_epoch.asc())
+                        )
+                        global_epochs = (await session.execute(global_stmt)).scalars().all()
+                        if len(global_epochs) >= global_daily_limit:
+                            retry_after = max(int((global_epochs[0] + 86400.0) - now_epoch) + 1, 60)
+                            return {
+                                "allowed": False,
+                                "reason": "global_query",
+                                "hourly_used": hourly_used,
+                                "daily_used": daily_used,
+                                "retry_after_seconds": retry_after,
+                            }
+                    if hourly_used >= hourly_limit:
+                        oldest_in_hour = next(
+                            (ts for ts in ip_epochs if ts > hour_cutoff), now_epoch
+                        )
+                        retry_after = max(int((oldest_in_hour + 3600.0) - now_epoch) + 1, 1)
+                        return {
+                            "allowed": False,
+                            "reason": "hourly",
+                            "hourly_used": hourly_used,
+                            "daily_used": daily_used,
+                            "retry_after_seconds": retry_after,
+                        }
+                    if daily_used >= daily_limit:
+                        oldest_in_day = ip_epochs[0] if ip_epochs else now_epoch
+                        retry_after = max(int((oldest_in_day + 86400.0) - now_epoch) + 1, 1)
+                        return {
+                            "allowed": False,
+                            "reason": "daily",
+                            "hourly_used": hourly_used,
+                            "daily_used": daily_used,
+                            "retry_after_seconds": retry_after,
+                        }
+                    session.add(
+                        RateLimitEventORM(
+                            event_type="hosted_ip",
+                            client_ip=client_ip,
+                            created_at_epoch=now_epoch,
+                            request_ref=query_ref,
+                            settled=True,
+                        )
+                    )
+                    session.add(
+                        RateLimitEventORM(
+                            event_type="global_query",
+                            client_ip="",
+                            created_at_epoch=now_epoch,
+                            request_ref=query_ref,
+                            settled=True,
+                        )
+                    )
+                    hourly_used += 1
+                    daily_used += 1
+
+                if reserved > 0.0:
+                    session.add(
+                        RateLimitEventORM(
+                            event_type="spend",
+                            client_ip="",
+                            created_at_epoch=now_epoch,
+                            cost_usd=round(reserved, 8),
+                            request_ref=stage_ref,
+                            settled=False,
+                        )
+                    )
+                return {
+                    "allowed": True,
+                    "reason": "ok",
+                    "hourly_used": hourly_used,
+                    "daily_used": daily_used,
+                    "retry_after_seconds": 0,
+                    "reservation_id": stage_ref if reserved > 0.0 else "",
+                    "replayed": False,
                 }
 
     @staticmethod

@@ -19,8 +19,70 @@ if TYPE_CHECKING:
 _HOUR_SECONDS = 3600.0
 _DAY_SECONDS = 86400.0
 
+DEFAULT_SEMANTIC_CLASSIFIER_RESERVE_USD = 0.00015
 DEFAULT_FAST_RAG_RESERVE_USD = 0.0005
 DEFAULT_AGENTIC_RESERVE_USD = 0.0015
+
+
+class TurnUsageAttempt(BaseModel):
+    """Single metered stage attempt under a logical turn usage_id."""
+
+    model_config = ConfigDict(frozen=True)
+
+    stage: str
+    reservation_id: str
+    reserved_usd: float = 0.0
+
+
+class TurnUsageLedger:
+    """Tracks one logical turn usage_id across stages with single idempotent reconciliation."""
+
+    def __init__(self, *, usage_id: str) -> None:
+        self.usage_id = usage_id
+        self._attempts: list[TurnUsageAttempt] = []
+        self._reconciled = False
+
+    @property
+    def attempts(self) -> list[TurnUsageAttempt]:
+        return list(self._attempts)
+
+    @property
+    def reconciled(self) -> bool:
+        return self._reconciled
+
+    def record_stage_reservation(
+        self,
+        *,
+        stage: str,
+        reservation_id: str,
+        reserved_usd: float,
+    ) -> None:
+        if not reservation_id:
+            return
+        if any(a.reservation_id == reservation_id for a in self._attempts):
+            return
+        self._attempts.append(
+            TurnUsageAttempt(
+                stage=stage,
+                reservation_id=reservation_id,
+                reserved_usd=max(float(reserved_usd), 0.0),
+            )
+        )
+
+    async def reconcile_once(
+        self,
+        rate_limiter: "InMemoryIPRateLimiter | None",
+        *,
+        stage_actual_costs: dict[str, float] | None = None,
+    ) -> None:
+        """Settle every recorded stage reservation exactly once (unknown -> keep reservation)."""
+        if self._reconciled or rate_limiter is None:
+            return
+        self._reconciled = True
+        actuals = stage_actual_costs or {}
+        for att in self._attempts:
+            actual = max(float(actuals.get(att.stage, 0.0)), 0.0)
+            await rate_limiter.asettle_spend(att.reservation_id, actual)
 
 
 class RateLimitQuotaStatus(BaseModel):
@@ -95,6 +157,8 @@ class InMemoryIPRateLimiter:
         self._abuse_buckets: dict[str, deque[float]] = {}
         self._global_daily_bucket: deque[float] = deque()
         self._global_spend_ledger: deque[tuple[float, float]] = deque()
+        self._stage_reservations: dict[str, tuple[float, float, bool]] = {}
+        self._charged_usage_ids: set[str] = set()
 
     def _prune_day(self, bucket: deque[float], now: float) -> None:
         cutoff = now - _DAY_SECONDS
@@ -160,7 +224,13 @@ class InMemoryIPRateLimiter:
         now = self._clock()
         with self._lock:
             self._prune_spend(now)
-            return round(sum(cost for _, cost in self._global_spend_ledger), 6)
+            direct_spend = sum(cost for _, cost in self._global_spend_ledger)
+            stage_spend = sum(
+                cost
+                for ts, cost, _ in self._stage_reservations.values()
+                if ts > now - _DAY_SECONDS
+            )
+            return round(direct_spend + stage_spend, 6)
 
     def inspect(self, client_ip: str, *, has_byok_key: bool = False) -> RateLimitQuotaStatus:
         """Read remaining owner-funded cloud quota without consuming a request slot."""
@@ -329,8 +399,97 @@ class InMemoryIPRateLimiter:
         self.record_hosted_spend(estimated_cost_usd)
 
     async def asettle_spend(self, reservation_id: str, actual_cost_usd: float) -> None:
-        _ = reservation_id
-        self.record_hosted_spend(actual_cost_usd)
+        with self._lock:
+            if reservation_id and reservation_id in self._stage_reservations:
+                ts, reserved, settled = self._stage_reservations[reservation_id]
+                if settled:
+                    return
+                final_cost = float(actual_cost_usd) if actual_cost_usd > 0.0 else reserved
+                self._stage_reservations[reservation_id] = (ts, round(final_cost, 8), True)
+                return
+        if actual_cost_usd > 0.0:
+            self.record_hosted_spend(actual_cost_usd)
+
+    async def areserve_stage_spend(
+        self,
+        client_ip: str,
+        *,
+        usage_id: str,
+        stage: str,
+        reserve_cost_usd: float,
+        has_byok_key: bool = False,
+        is_local_mode: bool = False,
+        charge_visible_query: bool = False,
+    ) -> RateLimitQuotaStatus:
+        if not self._enabled:
+            return self.inspect(client_ip, has_byok_key=has_byok_key)
+        now = self._clock()
+        stage_ref = f"{usage_id}:{stage}"[:64]
+        with self._lock:
+            if has_byok_key or is_local_mode:
+                return self.inspect(client_ip, has_byok_key=has_byok_key)
+            if stage_ref in self._stage_reservations:
+                status = self.inspect(client_ip, has_byok_key=False)
+                return status.model_copy(update={"reservation_id": stage_ref})
+            self._prune_spend(now)
+            current_spend = sum(cost for _, cost in self._global_spend_ledger) + sum(
+                cost
+                for ts, cost, _ in self._stage_reservations.values()
+                if ts > now - _DAY_SECONDS
+            )
+            reserved = max(float(reserve_cost_usd), 0.0)
+            if (
+                self._global_daily_spend_cap_usd > 0.0
+                and reserved > 0.0
+                and (
+                    current_spend >= self._global_daily_spend_cap_usd
+                    or current_spend + reserved > self._global_daily_spend_cap_usd + 1e-12
+                )
+            ):
+                raise RateLimitExceededError(
+                    message=(
+                        "Daily shared demo inference budget has been reached for today. "
+                        "Wait for the daily reset or add your own API key in Provider "
+                        "Settings (BYOK) to continue immediately."
+                    ),
+                    hourly_limit=self._hourly_limit,
+                    daily_limit=self._daily_limit,
+                    hourly_remaining=0,
+                    daily_remaining=0,
+                    retry_after_seconds=60,
+                )
+            bucket = self._buckets.setdefault(client_ip, deque())
+            self._prune_day(bucket, now)
+            hourly_used, daily_used = self._counts(bucket, now)
+            if charge_visible_query and usage_id not in self._charged_usage_ids:
+                if hourly_used >= self._hourly_limit or daily_used >= self._daily_limit:
+                    raise RateLimitExceededError(
+                        message="Free demo quota reached.",
+                        hourly_limit=self._hourly_limit,
+                        daily_limit=self._daily_limit,
+                        hourly_remaining=max(self._hourly_limit - hourly_used, 0),
+                        daily_remaining=max(self._daily_limit - daily_used, 0),
+                        retry_after_seconds=60,
+                    )
+                bucket.append(now)
+                self._global_daily_bucket.append(now)
+                self._charged_usage_ids.add(usage_id)
+                hourly_used += 1
+                daily_used += 1
+            if reserved > 0.0:
+                self._stage_reservations[stage_ref] = (now, round(reserved, 8), False)
+            return RateLimitQuotaStatus(
+                enabled=True,
+                hourly_limit=self._hourly_limit,
+                daily_limit=self._daily_limit,
+                hourly_used=hourly_used,
+                daily_used=daily_used,
+                hourly_remaining=max(self._hourly_limit - hourly_used, 0),
+                daily_remaining=max(self._daily_limit - daily_used, 0),
+                bypassed_byok=False,
+                retry_after_seconds=0,
+                reservation_id=stage_ref if reserved > 0.0 else "",
+            )
 
     async def aconsume(
         self,
@@ -555,6 +714,106 @@ class SQLiteRateLimiter(InMemoryIPRateLimiter):
                 retry_after_seconds=retry_after,
             )
 
+        hourly_used = int(result["hourly_used"])
+        daily_used = int(result["daily_used"])
+        return RateLimitQuotaStatus(
+            enabled=True,
+            hourly_limit=self._hourly_limit,
+            daily_limit=self._daily_limit,
+            hourly_used=hourly_used,
+            daily_used=daily_used,
+            hourly_remaining=max(self._hourly_limit - hourly_used, 0),
+            daily_remaining=max(self._daily_limit - daily_used, 0),
+            bypassed_byok=has_byok_key,
+            retry_after_seconds=0,
+            reservation_id=str(result.get("reservation_id", "")),
+        )
+
+    async def areserve_stage_spend(
+        self,
+        client_ip: str,
+        *,
+        usage_id: str,
+        stage: str,
+        reserve_cost_usd: float,
+        has_byok_key: bool = False,
+        is_local_mode: bool = False,
+        charge_visible_query: bool = False,
+    ) -> RateLimitQuotaStatus:
+        if not self._enabled:
+            return await self.ainspect(client_ip, has_byok_key=has_byok_key)
+        now = self._clock()
+        async with self._async_lock:
+            result = await self._repo.atomic_reserve_stage_spend(
+                client_ip=client_ip,
+                now_epoch=now,
+                usage_id=usage_id,
+                stage=stage,
+                hourly_limit=self._hourly_limit,
+                daily_limit=self._daily_limit,
+                global_daily_limit=self._global_daily_limit,
+                global_daily_spend_cap_usd=self._global_daily_spend_cap_usd,
+                has_byok_key=has_byok_key,
+                is_local_mode=is_local_mode,
+                reserve_cost_usd=reserve_cost_usd,
+                charge_visible_query=charge_visible_query,
+            )
+        if not result["allowed"]:
+            reason = result["reason"]
+            hourly_used = int(result["hourly_used"])
+            daily_used = int(result["daily_used"])
+            retry_after = int(result["retry_after_seconds"])
+            if reason == "global_spend":
+                raise RateLimitExceededError(
+                    message=(
+                        "Daily shared demo inference budget has been reached for today. "
+                        "Wait for the daily reset or add your own API key in Provider "
+                        "Settings (BYOK) to continue immediately."
+                    ),
+                    hourly_limit=self._hourly_limit,
+                    daily_limit=self._daily_limit,
+                    hourly_remaining=0,
+                    daily_remaining=0,
+                    retry_after_seconds=retry_after,
+                )
+            if reason == "global_query":
+                raise RateLimitExceededError(
+                    message=(
+                        "Daily shared hosted demo capacity has been reached for today. "
+                        "Wait for the daily reset or add your own API key in Provider "
+                        "Settings (BYOK) to continue immediately."
+                    ),
+                    hourly_limit=self._hourly_limit,
+                    daily_limit=self._daily_limit,
+                    hourly_remaining=0,
+                    daily_remaining=0,
+                    retry_after_seconds=retry_after,
+                )
+            if reason == "hourly":
+                raise RateLimitExceededError(
+                    message=(
+                        f"Hourly free demo quota reached ({self._hourly_limit} queries/hour). "
+                        "Wait for renewal or add your own session API key in Provider Settings "
+                        "(BYOK) to continue right away."
+                    ),
+                    hourly_limit=self._hourly_limit,
+                    daily_limit=self._daily_limit,
+                    hourly_remaining=0,
+                    daily_remaining=max(self._daily_limit - daily_used, 0),
+                    retry_after_seconds=retry_after,
+                )
+            raise RateLimitExceededError(
+                message=(
+                    f"Daily free demo quota reached ({self._daily_limit} queries/day). "
+                    "Wait for renewal or add your own session API key in Provider Settings "
+                    "(BYOK) to continue right away."
+                ),
+                hourly_limit=self._hourly_limit,
+                daily_limit=self._daily_limit,
+                hourly_remaining=max(self._hourly_limit - hourly_used, 0),
+                daily_remaining=0,
+                retry_after_seconds=retry_after,
+            )
         hourly_used = int(result["hourly_used"])
         daily_used = int(result["daily_used"])
         return RateLimitQuotaStatus(

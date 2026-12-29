@@ -18,6 +18,7 @@ from app.core.rate_limiter import (
     DEFAULT_AGENTIC_RESERVE_USD,
     DEFAULT_FAST_RAG_RESERVE_USD,
     InMemoryIPRateLimiter,
+    TurnUsageLedger,
     extract_client_ip,
 )
 from app.core.security import VISITOR_HEADER_NAME, SecurityManager
@@ -83,8 +84,13 @@ async def stream_chat(
         sqlite_repo=sqlite_repo,
     )
 
-    # 2. Verify visitor/session ownership and classify conversation intent BEFORE paid quota
-    prepared = await chat_service.prepare_turn(
+    request_id = str(getattr(request.state, "request_id", "") or "")
+    usage_id = request_id or f"turn_{id(request)}"
+    usage_ledger = TurnUsageLedger(usage_id=usage_id)
+
+    # 2. Pure preflight (ZERO paid model calls): BYOK/SSRF validation, visitor/session
+    # ownership, collection auth, and narrow deterministic fast-path classification.
+    prepared = await chat_service.prepare_preflight(
         payload,
         byok_override=byok_override,
         visitor_id=visitor_id,
@@ -102,12 +108,12 @@ async def stream_chat(
     is_zero_llm_policy = (
         prepared.policy is not None
         and prepared.policy.billing_responsibility == "zero_deterministic"
+        and not prepared.policy.semantic_classifier_used
         and settings.rate_limit_exempt_deterministic_replies
     )
     if is_zero_llm_policy:
         quota = await rate_limiter.ainspect(client_ip, has_byok_key=bool(byok_key))
     else:
-        # F11: derive spend reservation from effective validated policy, not raw rag_mode
         is_effective_agentic = (
             prepared.policy is not None
             and prepared.policy.inference_requirement == "agentic_tools"
@@ -117,16 +123,24 @@ async def stream_chat(
             if is_effective_agentic
             else DEFAULT_FAST_RAG_RESERVE_USD
         )
-        quota = await rate_limiter.aconsume(
+        stage_name = "agentic_execution" if is_effective_agentic else "rag_generation"
+        quota = await rate_limiter.areserve_stage_spend(
             client_ip,
-            has_byok_key=bool(byok_key),
-            is_local_mode=is_local_exempt,
+            usage_id=usage_id,
+            stage=stage_name,
             reserve_cost_usd=(
                 0.0
                 if (effective_mode != "CLOUD_API" or bool(byok_key))
                 else reserve_cost
             ),
-            skip_abuse_check=True,
+            has_byok_key=bool(byok_key),
+            is_local_mode=is_local_exempt,
+            charge_visible_query=True,
+        )
+        usage_ledger.record_stage_reservation(
+            stage=stage_name,
+            reservation_id=quota.reservation_id,
+            reserved_usd=reserve_cost,
         )
 
     await chat_service.commit_user_turn(
@@ -171,7 +185,8 @@ async def stream_chat(
                 else (effective_mode == "CLOUD_API" and not bool(byok_key))
             ),
             policy=prepared.policy,
-            request_id=str(getattr(request.state, "request_id", "") or ""),
+            request_id=request_id,
+            usage_ledger=usage_ledger,
         ),
         media_type="text/event-stream",
         headers=response_headers,

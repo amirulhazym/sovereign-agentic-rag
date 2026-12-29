@@ -45,7 +45,7 @@ from app.core.exceptions import (
     ProviderUnavailableError,
     SessionNotFoundError,
 )
-from app.core.rate_limiter import InMemoryIPRateLimiter
+from app.core.rate_limiter import InMemoryIPRateLimiter, TurnUsageLedger
 from app.core.security import SecurityManager, redact_sensitive_text
 from app.providers.base import ChatMessage, LLMProvider, estimate_llm_cost_usd
 from app.providers.embeddings import EmbeddingProvider, RerankerProvider, ScoredParent
@@ -418,6 +418,24 @@ class ChatService:
             prior_turn_was_out_of_scope=prior_was_oos,
         )
 
+    async def prepare_preflight(
+        self,
+        request: ChatStreamRequest,
+        *,
+        byok_override: BYOKProviderOverride | None = None,
+        visitor_id: str | None = None,
+        capabilities: RuntimeCapabilities | None = None,
+        persist_user_message: bool = False,
+    ) -> PreparedChatTurn:
+        """Pure preflight with ZERO paid calls (auth, SSRF, scope, deterministic fast-path)."""
+        return await self.prepare_turn(
+            request,
+            byok_override=byok_override,
+            visitor_id=visitor_id,
+            capabilities=capabilities,
+            persist_user_message=persist_user_message,
+        )
+
     async def prepare_turn(
         self,
         request: ChatStreamRequest,
@@ -765,6 +783,7 @@ class ChatService:
         quota_consumed: bool | None = None,
         policy: ConversationPolicyDecision | None = None,
         request_id: str = "",
+        usage_ledger: TurnUsageLedger | None = None,
     ) -> AsyncIterator[str]:
         """Execute deterministic reply or bounded RAG workflow and yield typed SSE frames."""
         resolved_request_id = request_id or f"req_{uuid4().hex[:12]}"
@@ -1532,7 +1551,14 @@ class ChatService:
                             cost_source = "estimated" if applied_heuristic else "provider_reported"
                         else:
                             cost_source = "unknown"
-                        if spend_reservation_id and not reservation_settled:
+                        if usage_ledger is not None and not reservation_settled:
+                            stage_key = "agentic_execution" if use_agentic else "rag_generation"
+                            await usage_ledger.reconcile_once(
+                                self._rate_limiter,
+                                stage_actual_costs={stage_key: turn_cost},
+                            )
+                            reservation_settled = True
+                        elif spend_reservation_id and not reservation_settled:
                             await self._rate_limiter.asettle_spend(
                                 spend_reservation_id, turn_cost
                             )
@@ -1659,16 +1685,21 @@ class ChatService:
                 with contextlib.suppress(Exception):
                     await event_stream.aclose()
             if (
-                spend_reservation_id
-                and not reservation_settled
+                not reservation_settled
                 and self._rate_limiter is not None
                 and mode == "CLOUD_API"
                 and (byok_override is None or not byok_override.api_key)
             ):
                 reservation_settled = True
-                with contextlib.suppress(Exception):
-                    await asyncio.shield(
-                        self._rate_limiter.asettle_spend(spend_reservation_id, 0.0)
-                    )
+                if usage_ledger is not None:
+                    with contextlib.suppress(Exception):
+                        await asyncio.shield(
+                            usage_ledger.reconcile_once(self._rate_limiter, stage_actual_costs={})
+                        )
+                elif spend_reservation_id:
+                    with contextlib.suppress(Exception):
+                        await asyncio.shield(
+                            self._rate_limiter.asettle_spend(spend_reservation_id, 0.0)
+                        )
             if ephemeral_client is not None:
                 await ephemeral_client.aclose()

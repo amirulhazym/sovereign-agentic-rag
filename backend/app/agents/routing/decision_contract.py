@@ -131,13 +131,21 @@ class ConversationPolicyDecision(BaseModel):
     language: LanguageCode
     reason_code: str
     billing_responsibility: BillingResponsibility
+    semantic_classifier_used: bool = False
 
     @model_validator(mode="after")
     def _validate_invariants(self) -> ConversationPolicyDecision:
         if self.response_budget < 0:
             raise ValueError("response_budget must be non-negative")
+        if self.semantic_classifier_used and self.billing_responsibility == "zero_deterministic":
+            raise ValueError(
+                "paid semantic classifier turns cannot receive zero_deterministic billing"
+            )
         if self.inference_requirement == "none":
-            if self.billing_responsibility == "hosted_quota":
+            if (
+                not self.semantic_classifier_used
+                and self.billing_responsibility == "hosted_quota"
+            ):
                 raise ValueError("zero-inference turns cannot consume hosted_quota")
             if self.allowed_tools:
                 raise ValueError("zero-inference turns cannot expose tools")
@@ -185,6 +193,7 @@ def build_policy_decision(
     agentic_reasoning_mode: Literal["auto", "disabled", "enabled"] = "auto",
     fast_reasoning_max_effort: Literal["low", "high", "max"] = "high",
     agentic_reasoning_max_effort: Literal["low", "high", "max"] = "high",
+    semantic_classifier_used: bool = False,
 ) -> ConversationPolicyDecision:
     """Translate a router classification into a backend-enforced ConversationPolicyDecision."""
     # Map legacy router names to canonical PolicyAction values
@@ -243,6 +252,15 @@ def build_policy_decision(
         else:
             scope_dec = "out_of_scope"
 
+        det_billing: BillingResponsibility = "zero_deterministic"
+        if semantic_classifier_used:
+            if has_byok_key:
+                det_billing = "byok"
+            elif inference_mode == "LOCAL_ONPREM":
+                det_billing = "local"
+            else:
+                det_billing = "hosted_quota"
+
         return ConversationPolicyDecision(
             action=policy_action,
             task_type=policy_action,
@@ -256,7 +274,8 @@ def build_policy_decision(
             reasoning_policy=ReasoningPolicySpec(mode="none", effort="none"),
             language=language,
             reason_code=reason_code,
-            billing_responsibility="zero_deterministic",
+            billing_responsibility=det_billing,
+            semantic_classifier_used=semantic_classifier_used,
         )
 
     # Evidence / bounded LLM branch
@@ -321,4 +340,5 @@ def build_policy_decision(
         language=language,
         reason_code=reason_code,
         billing_responsibility=billing,
+        semantic_classifier_used=semantic_classifier_used,
     )
