@@ -12,6 +12,13 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.agents.routing.clarification_state import (
+    PendingClarificationRecord,
+    build_clarification_followup_reply,
+    build_external_contact_reply,
+    detect_external_contact_request,
+    detect_external_current_topic,
+)
 from app.agents.routing.language import (
     InputScriptClass,
     detect_language,
@@ -859,6 +866,64 @@ def decide_conversation_action(
             blocked_oos_categories=(full_scope.reason_code,),
         )
 
+    # 3b. Beginner "don't know what to ask / show examples" (T08)
+    if re.search(
+        r"\b(?:tak\s+tahu\s+nak\s+tanya\s+apa|tidak\s+tahu\s+nak\s+tanya|"
+        r"contoh\s+soalan|bagi\s+contoh|don'?t\s+know\s+what\s+to\s+ask|"
+        r"show\s+me\s+examples?|example\s+questions?|apa\s+benda\s+yang\s+aku\s+boleh\s+tanya)\b",
+        cleaned_rem,
+    ):
+        return ConversationDecision(
+            action="product_help",
+            intent_route="direct",
+            language=lang,
+            factual_subquery="",
+            scope=scope,
+            needs_evidence=False,
+            reason_code="workspace_examples_help",
+            greeting_prefix_stripped=greeting_stripped,
+            help_topic="general",
+            script_class=script_class,
+            original_text=original,
+        )
+
+    # 3c. Live external rates/topics (T04/T06: e.g. OPR/BNM) & external contacts (T10)
+    #     Checked BEFORE domain-word fallback so "kadar" alone does not force KB retrieval.
+    ext_topic = detect_external_current_topic(remainder)
+    if ext_topic is not None:
+        return ConversationDecision(
+            action="clarify",
+            intent_route="direct",
+            language=lang,
+            factual_subquery="",
+            scope=scope,
+            needs_evidence=False,
+            reason_code="external_current_info_limit",
+            greeting_prefix_stripped=greeting_stripped,
+            script_class=script_class,
+            original_text=original,
+            semantic_topic=ext_topic,
+            has_prior_turn=has_any_prior,
+            has_prior_grounded=bool(has_prior_grounded_answer),
+        )
+
+    if detect_external_contact_request(remainder) is not None:
+        return ConversationDecision(
+            action="clarify",
+            intent_route="direct",
+            language=lang,
+            factual_subquery="",
+            scope=scope,
+            needs_evidence=False,
+            reason_code="external_contact_not_available",
+            greeting_prefix_stripped=greeting_stripped,
+            script_class=script_class,
+            original_text=original,
+            semantic_topic="HR contact",
+            has_prior_turn=has_any_prior,
+            has_prior_grounded=bool(has_prior_grounded_answer),
+        )
+
     # 4. Explain Previous MUST be checked before Retry so "Terangkan semula jawapan tadi."
     #    maps to explain_previous (not retry_previous), AND respects B3 + OOS anti-bypass!
     if is_explain_previous_cue(remainder):
@@ -1187,6 +1252,18 @@ def build_deterministic_reply(
             lang,
             has_greeting=decision.greeting_prefix_stripped,
         )
+
+    if decision.action == "clarify" and decision.reason_code == "external_contact_not_available":
+        return build_external_contact_reply(lang, original_text=decision.original_text)
+
+    if decision.action == "clarify" and decision.reason_code == "pending_clarification_advance":
+        stub = PendingClarificationRecord(
+            session_id="active",
+            topic=decision.semantic_topic,
+            attempts=2,
+            language=lang,
+        )
+        return build_clarification_followup_reply(stub, language=lang)
 
     if decision.action == "clarify" and decision.reason_code in {
         "uncertain_scope_needs_probe",

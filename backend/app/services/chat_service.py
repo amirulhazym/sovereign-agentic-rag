@@ -30,6 +30,11 @@ from app.agents.nodes import (
     is_greeting_only,
     is_retry_cue,
 )
+from app.agents.routing.clarification_state import (
+    DEFAULT_CLARIFICATION_TTL_SECONDS,
+    PendingClarificationRecord,
+    matches_pending_topic,
+)
 from app.agents.routing.decision_contract import (
     ConversationPolicyDecision,
     build_policy_decision,
@@ -92,6 +97,7 @@ class PriorTurnContext:
     prior_last_assistant_provenance: str = ""
     prior_last_assistant_citations: list[dict[str, Any]] = field(default_factory=list)
     prior_last_assistant_source_message_id: str | None = None
+    prior_last_turn_was_brief_gratitude: bool = False
     prior_substantive_question: str = ""
     prior_turn_failed_or_refused: bool = False
     prior_turn_was_out_of_scope: bool = False
@@ -116,6 +122,7 @@ class PreparedChatTurn:
     requires_semantic_interpretation: bool = False
     valid_session_message_ids: set[str] = field(default_factory=set)
     prior_collection_id: str = ""
+    pending_clarification: PendingClarificationRecord | None = None
 
 
 def format_sse(event_name: str, payload: BaseModel) -> str:
@@ -331,9 +338,12 @@ class ChatService:
             break
 
         last_asst: ChatMessageRead | None = None
+        last_user: ChatMessageRead | None = None
         for rec in reversed(prior_records):
-            if rec.role == "assistant":
+            if last_asst is None and rec.role == "assistant":
                 last_asst = rec
+            elif last_asst is not None and last_user is None and rec.role == "user":
+                last_user = rec
                 break
 
         grounded_rec: ChatMessageRead | None = None
@@ -342,9 +352,28 @@ class ChatService:
                 grounded_rec = rec
                 break
 
-        # R2-03: Capture immediately preceding assistant provenance & source_message_id
-        # so provenance questions do not blindly surface stale citations after social/refusal turns.
         last_asst_prov = last_asst.response_provenance if last_asst else ""
+        last_turn_was_brief_gratitude = bool(
+            last_asst is not None
+            and last_asst_prov == "social"
+            and last_user is not None
+            and any(
+                tok in last_user.content.lower()
+                for tok in (
+                    "thanks",
+                    "thank you",
+                    "tq",
+                    "terima kasih",
+                    "appreciated",
+                    "awesome",
+                    "great",
+                    "okay",
+                    "ok",
+                    "baik",
+                    "mantap",
+                )
+            )
+        )
         last_asst_cites: list[dict[str, Any]] = list(last_asst.citations) if last_asst else []
         last_asst_src_id: str | None = (
             getattr(last_asst, "source_message_id", None) if last_asst else None
@@ -364,6 +393,7 @@ class ChatService:
                 prior_last_assistant_provenance=last_asst_prov,
                 prior_last_assistant_citations=last_asst_cites,
                 prior_last_assistant_source_message_id=last_asst_src_id,
+                prior_last_turn_was_brief_gratitude=last_turn_was_brief_gratitude,
                 prior_substantive_question=prior_substantive,
                 prior_turn_failed_or_refused=prior_failed_or_refused,
                 prior_turn_was_out_of_scope=prior_was_oos,
@@ -498,11 +528,28 @@ class ChatService:
                     if explicit_scope and existing_session.collection_id != request.collection_id:
                         requested_session_id = None
 
+        pending_clarification: PendingClarificationRecord | None = None
         if requested_session_id:
             prior_records = await self._sqlite.list_session_messages(
                 requested_session_id,
                 visitor_id=visitor_id,
             )
+            pending_clarification = await self._sqlite.get_pending_clarification(
+                workspace_id="default",
+                visitor_id=visitor_id or "",
+                session_id=requested_session_id,
+            )
+            if (
+                pending_clarification is not None
+                and explicit_scope
+                and pending_clarification.collection_scope not in {"auto", request.collection_id}
+            ):
+                await self._sqlite.clear_pending_clarification(
+                    workspace_id="default",
+                    visitor_id=visitor_id or "",
+                    session_id=requested_session_id,
+                )
+                pending_clarification = None
 
         fallback_cid = request.collection_id if explicit_scope else (prior_collection_id or "auto")
         # Lazy evidence hydration: do NOT load ParentChunks before intent classification!
@@ -524,6 +571,21 @@ class ChatService:
         )
         router_ms = max(int((self._clock() - router_t0) * 1000), 0)
         workspace_probe_ms: int | None = None
+
+        # Step 4: Advance an active pending clarification instead of repeating generic text!
+        if (
+            pending_clarification is not None
+            and not decision.needs_evidence
+            and decision.action == "clarify"
+            and matches_pending_topic(pending_clarification, request.question)
+        ):
+            decision = decision.model_copy(
+                update={
+                    "reason_code": "pending_clarification_advance",
+                    "semantic_topic": pending_clarification.topic,
+                    "needs_workspace_probe": False,
+                }
+            )
 
         # F02/F03: Run lightweight authorized SQLite FTS5 probe ONLY on genuinely uncertain
         # inputs (never on obvious greetings or confidently refused out-of-scope requests).
@@ -621,6 +683,7 @@ class ChatService:
                 requires_semantic_interpretation=self._should_invoke_semantic(decision),
                 valid_session_message_ids={r.message_id for r in prior_records},
                 prior_collection_id=prior_collection_id,
+                pending_clarification=pending_clarification,
             )
 
         # 3. Evidence/LLM turns validate collection & provider strictly
@@ -690,6 +753,7 @@ class ChatService:
             requires_semantic_interpretation=self._should_invoke_semantic(decision),
             valid_session_message_ids={r.message_id for r in prior_records},
             prior_collection_id=prior_collection_id,
+            pending_clarification=pending_clarification,
         )
 
     def _should_invoke_semantic(self, decision: ConversationDecision) -> bool:
@@ -1024,6 +1088,15 @@ class ChatService:
                 ):
                     cited = prior_ctx.prior_last_assistant_citations
                     target_is_last = True
+                elif (
+                    prior_ctx
+                    and prior_ctx.prior_last_turn_was_brief_gratitude
+                    and prior_ctx.prior_grounded_citations
+                ):
+                    # Step 4 (T15): Intervening brief gratitude ("Thanks!") keeps the prior
+                    # substantive grounded answer relevant; distinct OOS/refusal turns do NOT.
+                    cited = prior_ctx.prior_grounded_citations
+                    target_is_last = False
                 elif prior_ctx and asks_earlier and prior_ctx.prior_grounded_citations:
                     cited = prior_ctx.prior_grounded_citations
                     target_is_last = False
@@ -1236,6 +1309,43 @@ class ChatService:
                     ),
                     segments=[s.model_dump() for s in det_segments],
                 )
+                # Step 4: Persist or clear bounded pending clarification state
+                if resolved_decision.action == "clarify" and resolved_decision.semantic_topic:
+                    existing_pending = await self._sqlite.get_pending_clarification(
+                        workspace_id="default",
+                        visitor_id=visitor_id or "",
+                        session_id=session_id,
+                    )
+                    next_attempts = min(
+                        (existing_pending.attempts + 1) if existing_pending is not None else 1,
+                        5,
+                    )
+                    next_ver = (
+                        (existing_pending.turn_version + 1)
+                        if existing_pending is not None
+                        else 1
+                    )
+                    await self._sqlite.upsert_pending_clarification(
+                        PendingClarificationRecord(
+                            workspace_id="default",
+                            visitor_id=visitor_id or "",
+                            session_id=session_id,
+                            topic=resolved_decision.semantic_topic,
+                            missing_detail=resolved_decision.reason_code,
+                            origin_message_id=message_id,
+                            attempts=next_attempts,
+                            language=resolved_decision.language,
+                            turn_version=next_ver,
+                            collection_scope=effective_scope,
+                            expires_at_epoch=time.time() + DEFAULT_CLARIFICATION_TTL_SECONDS,
+                        )
+                    )
+                elif resolved_decision.action not in {"social", "clarify"}:
+                    await self._sqlite.clear_pending_clarification(
+                        workspace_id="default",
+                        visitor_id=visitor_id or "",
+                        session_id=session_id,
+                    )
                 if collection is not None:
                     await self._sqlite.save_execution_trace(
                         trace_id=trace_id,
@@ -1669,6 +1779,11 @@ class ChatService:
                         response_provenance=computed_provenance,
                         source_message_id=source_msg_id,
                         segments=[s.model_dump() for s in segments],
+                    )
+                    await self._sqlite.clear_pending_clarification(
+                        workspace_id="default",
+                        visitor_id=visitor_id or "",
+                        session_id=session_id,
                     )
                     await self._sqlite.save_execution_trace(
                         trace_id=trace_id,

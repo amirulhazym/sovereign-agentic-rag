@@ -132,6 +132,11 @@ async def stream_chat(
             prepared,
             request=payload,
             byok_override=byok_override,
+            pending_clarification_topic=(
+                prepared.pending_clarification.topic
+                if prepared.pending_clarification is not None
+                else None
+            ),
         )
 
     # Decouple billing from `needs_evidence`: use validated backend policy decision!

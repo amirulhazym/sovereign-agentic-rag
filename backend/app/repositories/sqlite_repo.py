@@ -33,6 +33,7 @@ from sqlalchemy.ext.asyncio import (
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
+from app.agents.routing.clarification_state import PendingClarificationRecord
 from app.core.exceptions import (
     CollectionConflictError,
     CollectionNotFoundError,
@@ -233,6 +234,27 @@ class RateLimitEventORM(Base):
     cost_usd: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
     request_ref: Mapped[str] = mapped_column(String(64), index=True, default="", nullable=False)
     settled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+
+
+class PendingClarificationORM(Base):
+    """Bounded per-session clarification state keyed by (workspace_id, visitor_id, session_id)."""
+
+    __tablename__ = "pending_clarifications"
+
+    workspace_id: Mapped[str] = mapped_column(String(64), primary_key=True, default="default")
+    visitor_id: Mapped[str] = mapped_column(String(64), primary_key=True, default="")
+    session_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    topic: Mapped[str] = mapped_column(String(120), default="", nullable=False)
+    missing_detail: Mapped[str] = mapped_column(String(240), default="", nullable=False)
+    origin_message_id: Mapped[str] = mapped_column(String(128), default="", nullable=False)
+    attempts: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    language: Mapped[str] = mapped_column(String(16), default="en", nullable=False)
+    turn_version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    collection_scope: Mapped[str] = mapped_column(String(64), default="auto", nullable=False)
+    expires_at_epoch: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utc_now, onupdate=_utc_now
+    )
 
 
 class SQLiteRepository:
@@ -1633,6 +1655,105 @@ class SQLiteRepository:
                     "reservation_id": stage_ref if reserved > 0.0 else "",
                     "replayed": False,
                 }
+
+    async def get_pending_clarification(
+        self,
+        *,
+        workspace_id: str = "default",
+        visitor_id: str = "",
+        session_id: str,
+        now_epoch: float | None = None,
+    ) -> PendingClarificationRecord | None:
+        """Fetch active non-expired pending clarification for `(workspace, visitor, session)`."""
+        import time as _time
+
+        now = now_epoch if now_epoch is not None else _time.time()
+        async with self._session_factory() as session:
+            row = await session.get(
+                PendingClarificationORM,
+                (workspace_id, visitor_id, session_id),
+            )
+            if row is None or (row.expires_at_epoch > 0.0 and row.expires_at_epoch <= now):
+                return None
+            return PendingClarificationRecord(
+                workspace_id=row.workspace_id,
+                visitor_id=row.visitor_id,
+                session_id=row.session_id,
+                topic=row.topic,
+                missing_detail=row.missing_detail,
+                origin_message_id=row.origin_message_id,
+                attempts=row.attempts,
+                language=row.language,  # type: ignore[arg-type]
+                turn_version=row.turn_version,
+                collection_scope=row.collection_scope,
+                expires_at_epoch=row.expires_at_epoch,
+            )
+
+    async def upsert_pending_clarification(
+        self,
+        record: PendingClarificationRecord,
+        *,
+        expected_turn_version: int | None = None,
+    ) -> PendingClarificationRecord | None:
+        """Upsert bounded clarification record with optional optimistic `turn_version` guard."""
+        async with self._session_factory() as session:
+            async with session.begin():
+                row = await session.get(
+                    PendingClarificationORM,
+                    (record.workspace_id, record.visitor_id, record.session_id),
+                )
+                if row is None:
+                    if expected_turn_version is not None and expected_turn_version != 0:
+                        return None
+                    session.add(
+                        PendingClarificationORM(
+                            workspace_id=record.workspace_id,
+                            visitor_id=record.visitor_id,
+                            session_id=record.session_id,
+                            topic=record.topic[:120],
+                            missing_detail=record.missing_detail[:240],
+                            origin_message_id=record.origin_message_id[:128],
+                            attempts=record.attempts,
+                            language=record.language,
+                            turn_version=record.turn_version,
+                            collection_scope=record.collection_scope[:64],
+                            expires_at_epoch=record.expires_at_epoch,
+                        )
+                    )
+                    return record
+
+                if (
+                    expected_turn_version is not None
+                    and row.turn_version != expected_turn_version
+                ):
+                    return None
+                row.topic = record.topic[:120]
+                row.missing_detail = record.missing_detail[:240]
+                row.origin_message_id = record.origin_message_id[:128]
+                row.attempts = record.attempts
+                row.language = record.language
+                row.turn_version = record.turn_version
+                row.collection_scope = record.collection_scope[:64]
+                row.expires_at_epoch = record.expires_at_epoch
+                return record
+
+    async def clear_pending_clarification(
+        self,
+        *,
+        workspace_id: str = "default",
+        visitor_id: str = "",
+        session_id: str,
+    ) -> None:
+        """Remove any active pending clarification for `(workspace_id, visitor_id, session_id)`."""
+        async with self._session_factory() as session:
+            async with session.begin():
+                await session.execute(
+                    delete(PendingClarificationORM).where(
+                        PendingClarificationORM.workspace_id == workspace_id,
+                        PendingClarificationORM.visitor_id == visitor_id,
+                        PendingClarificationORM.session_id == session_id,
+                    )
+                )
 
     @staticmethod
     def _to_execution_trace_read(row: ExecutionTraceORM) -> ExecutionTraceRead:

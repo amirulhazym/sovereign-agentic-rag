@@ -342,11 +342,35 @@ async def test_r2_03_provenance_respects_last_turn_and_deleted_docs(tmp_path: Pa
             t_p1 = "".join(p["delta"] for n, p in _parse_sse(r_p1.text) if n == "token")
             assert "uniform_policy_2026.md" in t_p1
 
-            # 2. Grounded -> social -> provenance MUST NOT leak stale citations directly
+            # 2a. v3.4.0 T15: Grounded -> brief thank-you -> provenance resolves substantive doc
             await client.post(
                 "/api/v1/chat/stream",
                 headers={"X-Visitor-Token": vtok},
                 json={"collection_id": "hr_col", "session_id": sid, "question": "Thanks!"},
+            )
+            r_p2_thanks = await client.post(
+                "/api/v1/chat/stream",
+                headers={"X-Visitor-Token": vtok},
+                json={
+                    "collection_id": "hr_col",
+                    "session_id": sid,
+                    "question": "Where did you get that?",
+                },
+            )
+            t_p2_thanks = "".join(
+                p["delta"] for n, p in _parse_sse(r_p2_thanks.text) if n == "token"
+            )
+            assert "uniform_policy_2026.md" in t_p2_thanks
+
+            # 2b. Grounded -> out-of-scope refusal -> provenance MUST NOT leak stale citations
+            await client.post(
+                "/api/v1/chat/stream",
+                headers={"X-Visitor-Token": vtok},
+                json={
+                    "collection_id": "hr_col",
+                    "session_id": sid,
+                    "question": "What is the capital of Japan?",
+                },
             )
             r_p2 = await client.post(
                 "/api/v1/chat/stream",

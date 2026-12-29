@@ -223,7 +223,7 @@ def test_hybrid_and_semantic_first_modes_meter_classifier_and_block_on_zero_budg
             "/api/v1/chat/stream",
             json={
                 "collection_id": "auto",
-                "question": "hai boleh bagitau pasal opr semasa tak?",
+                "question": "hai boleh cerita sikit pasal perkara semalam tu?",
                 "inference_mode": "CLOUD_API",
             },
         )
@@ -269,7 +269,7 @@ def test_hybrid_and_semantic_first_modes_meter_classifier_and_block_on_zero_budg
                 "/api/v1/chat/stream",
                 json={
                     "collection_id": "auto",
-                    "question": "hai boleh bagitau pasal opr semasa tak?",
+                    "question": "hai boleh cerita sikit pasal perkara semalam tu?",
                     "inference_mode": "CLOUD_API",
                     "rag_mode": rag_mode,
                 },
