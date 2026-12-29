@@ -1,5 +1,7 @@
 """FastAPI Dependency Injection providers wired from app.state."""
 
+from typing import Any
+
 from fastapi import Request
 
 from app.core.config import Settings
@@ -12,6 +14,7 @@ from app.repositories.qdrant_repo import VectorRepository
 from app.repositories.sqlite_repo import SQLiteRepository
 from app.services.chat_service import ChatService
 from app.services.ingestion import DocumentIngestionService
+from app.services.ingestion_jobs import DurableIngestionExecutor
 from app.services.parsers.registry import DocumentParserRegistry
 from app.services.seeder import SeederService
 
@@ -59,6 +62,16 @@ def get_rate_limiter(request: Request) -> InMemoryIPRateLimiter:
 def get_ingestion_service(request: Request) -> DocumentIngestionService:
     """Return DocumentIngestionService from app.state."""
     return request.app.state.ingestion_service
+
+
+def get_ingestion_executor(request: Request) -> DurableIngestionExecutor:
+    """Return restartable DurableIngestionExecutor from app.state."""
+    return request.app.state.ingestion_executor
+
+
+def get_redis_quota_store(request: Request) -> Any | None:
+    """Return optional authoritative RedisDistributedQuotaStore (None when REDIS_ENABLED=false)."""
+    return getattr(request.app.state, "redis_quota_store", None)
 
 
 def get_seeder_service(request: Request) -> SeederService:

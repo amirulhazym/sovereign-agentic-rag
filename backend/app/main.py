@@ -3,6 +3,7 @@
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
+from typing import Any
 from uuid import uuid4
 
 import httpx
@@ -39,6 +40,7 @@ from app.repositories.qdrant_repo import QdrantHybridRepository, VectorRepositor
 from app.repositories.sqlite_repo import SQLiteRepository
 from app.services.chat_service import ChatService
 from app.services.ingestion import DocumentIngestionService
+from app.services.ingestion_jobs import DurableIngestionExecutor
 from app.services.parsers.registry import DocumentParserRegistry
 from app.services.seeder import SeederService, resolve_seed_dir
 
@@ -53,6 +55,8 @@ def create_app(
     embedding_provider: EmbeddingProvider | None = None,
     reranker_provider: RerankerProvider | None = None,
     llm_providers: dict[str, LLMProvider] | None = None,
+    redis_quota_store: Any | None = None,
+    graph_repo: Any | None = None,
 ) -> FastAPI:
     """Create and configure a FastAPI instance with uniform error handling and lifespan."""
     resolved_settings = settings or Settings()
@@ -212,7 +216,61 @@ def create_app(
             embedding_provider=resolved_embedder,
             parser=parser_registry.get_parser(),
         )
+        ingestion_executor = DurableIngestionExecutor(
+            sqlite_repo=db_repo,
+            vector_repo=resolved_vector_repo,
+            ingestion_service=ingestion_service,
+        )
+        await ingestion_executor.recover_stranded()
         app.state.ingestion_service = ingestion_service
+        app.state.ingestion_executor = ingestion_executor
+
+        # Optional Redis authoritative distributed quota store (default OFF)
+        owned_redis_client: Any = None
+        resolved_redis_quota = redis_quota_store
+        if resolved_redis_quota is None and resolved_settings.redis_enabled:
+            from app.core.redis_rate_limiter import RedisDistributedQuotaStore
+            from app.workers.redis_queue import create_optional_redis_client
+
+            owned_redis_client = create_optional_redis_client(resolved_settings.redis_url)
+            resolved_redis_quota = RedisDistributedQuotaStore(
+                redis_client=owned_redis_client,
+                daily_spend_cap_usd=resolved_settings.global_daily_spend_cap_usd,
+                queries_per_hour=resolved_settings.rate_limit_queries_per_hour,
+            )
+        app.state.redis_quota_store = resolved_redis_quota
+
+        # Optional Neo4j GraphRAG augmentation service (default OFF)
+        owned_graph_repo: Any = None
+        resolved_graph_aug: Any = None
+        if graph_repo is not None:
+            from app.agents.graph_augmentation import GraphAugmentationService
+
+            resolved_graph_aug = GraphAugmentationService(
+                graph_repo=graph_repo,
+                enabled=True,
+                max_hops=resolved_settings.graph_rag_max_hops,
+                max_results=resolved_settings.graph_rag_max_results,
+                timeout_seconds=resolved_settings.graph_rag_timeout_seconds,
+            )
+        elif resolved_settings.graph_rag_enabled:
+            from app.agents.graph_augmentation import GraphAugmentationService
+            from app.repositories.neo4j_graph_repo import Neo4jGraphRepository
+
+            owned_graph_repo = Neo4jGraphRepository(
+                uri=resolved_settings.neo4j_uri,
+                username=resolved_settings.neo4j_username,
+                password=resolved_settings.neo4j_password,
+            )
+            resolved_graph_aug = GraphAugmentationService(
+                graph_repo=owned_graph_repo,
+                enabled=True,
+                max_hops=resolved_settings.graph_rag_max_hops,
+                max_results=resolved_settings.graph_rag_max_results,
+                timeout_seconds=resolved_settings.graph_rag_timeout_seconds,
+            )
+        app.state.graph_augmentation_service = resolved_graph_aug
+
         app.state.seeder_service = SeederService(
             sqlite_repo=db_repo,
             ingestion_service=ingestion_service,
@@ -240,11 +298,16 @@ def create_app(
             agentic_reasoning_max_effort=resolved_settings.agentic_reasoning_max_effort,
             telemetry_spans_enabled=resolved_settings.telemetry_spans_enabled,
             semantic_routing_mode=resolved_settings.semantic_routing_mode,
+            graph_augmentation_service=resolved_graph_aug,
         )
 
         try:
             yield
         finally:
+            if owned_graph_repo is not None:
+                await owned_graph_repo.close()
+            if owned_redis_client is not None and hasattr(owned_redis_client, "aclose"):
+                await owned_redis_client.aclose()
             await db_repo.close()
             if qdrant_client is not None:
                 await qdrant_client.close()

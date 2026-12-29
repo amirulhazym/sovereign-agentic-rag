@@ -1,6 +1,6 @@
 """REST & SSE streaming routers for Agentic RAG chat, session CRUD, and message feedback."""
 
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import StreamingResponse
@@ -10,18 +10,22 @@ from app.core.config import Settings
 from app.core.dependencies import (
     get_chat_service,
     get_rate_limiter,
+    get_redis_quota_store,
     get_security_manager,
     get_settings,
     get_sqlite_repo,
 )
+from app.core.exceptions import QuotaStoreUnavailableHttpError, RateLimitExceededError
 from app.core.rate_limiter import (
     DEFAULT_AGENTIC_RESERVE_USD,
     DEFAULT_FAST_RAG_RESERVE_USD,
     DEFAULT_SEMANTIC_CLASSIFIER_RESERVE_USD,
     InMemoryIPRateLimiter,
+    RateLimitQuotaStatus,
     TurnUsageLedger,
     extract_client_ip,
 )
+from app.core.redis_rate_limiter import QuotaStoreUnavailableError
 from app.core.security import VISITOR_HEADER_NAME, SecurityManager
 from app.providers.registry import BYOKProviderOverride
 from app.repositories.sqlite_repo import SQLiteRepository
@@ -39,6 +43,66 @@ from app.services.chat_service import ChatService
 router = APIRouter(prefix="/api/v1", tags=["chat"])
 
 
+async def _reserve_paid_stage(
+    *,
+    redis_quota_store: Any | None,
+    rate_limiter: InMemoryIPRateLimiter,
+    settings: Settings,
+    client_ip: str,
+    usage_id: str,
+    stage: str,
+    reserve_cost_usd: float,
+    has_byok_key: bool,
+    is_local_mode: bool,
+    charge_visible_query: bool,
+) -> RateLimitQuotaStatus:
+    """Route paid reservations to authoritative Redis when enabled (zero SQLite double-count)."""
+    if (
+        redis_quota_store is not None
+        and not has_byok_key
+        and not is_local_mode
+        and reserve_cost_usd > 0.0
+    ):
+        try:
+            outcome = await redis_quota_store.reserve_stage_spend(
+                client_ip=client_ip,
+                usage_id=usage_id,
+                stage=stage,
+                estimated_cost_usd=reserve_cost_usd,
+                count_visible_query=charge_visible_query,
+            )
+        except QuotaStoreUnavailableError as exc:
+            raise QuotaStoreUnavailableHttpError(str(exc)) from exc
+        if not outcome.allowed:
+            raise RateLimitExceededError(
+                message=(
+                    "Hosted demo quota limit reached via distributed quota store "
+                    f"({outcome.reason})."
+                ),
+                retry_after_seconds=3600,
+                byok_bypassable=True,
+            )
+        return RateLimitQuotaStatus(
+            hourly_limit=settings.rate_limit_queries_per_hour,
+            hourly_used=1,
+            hourly_remaining=max(0, settings.rate_limit_queries_per_hour - 1),
+            daily_limit=settings.rate_limit_queries_per_day,
+            daily_used=1,
+            daily_remaining=max(0, settings.rate_limit_queries_per_day - 1),
+            bypassed_byok=False,
+            reservation_id=f"redis:{usage_id}:{stage}",
+        )
+    return await rate_limiter.areserve_stage_spend(
+        client_ip,
+        usage_id=usage_id,
+        stage=stage,
+        reserve_cost_usd=reserve_cost_usd,
+        has_byok_key=has_byok_key,
+        is_local_mode=is_local_mode,
+        charge_visible_query=charge_visible_query,
+    )
+
+
 @router.post(
     "/chat/stream",
     summary="Stream bounded LangGraph node transitions, answer tokens, and citations via SSE",
@@ -48,6 +112,7 @@ async def stream_chat(
     request: Request,
     chat_service: Annotated[ChatService, Depends(get_chat_service)],
     rate_limiter: Annotated[InMemoryIPRateLimiter, Depends(get_rate_limiter)],
+    redis_quota_store: Annotated[Any | None, Depends(get_redis_quota_store)],
     security: Annotated[SecurityManager, Depends(get_security_manager)],
     settings: Annotated[Settings, Depends(get_settings)],
     sqlite_repo: Annotated[SQLiteRepository, Depends(get_sqlite_repo)],
@@ -114,8 +179,11 @@ async def stream_chat(
             if (effective_mode != "CLOUD_API" or bool(byok_key))
             else DEFAULT_SEMANTIC_CLASSIFIER_RESERVE_USD
         )
-        quota = await rate_limiter.areserve_stage_spend(
-            client_ip,
+        quota = await _reserve_paid_stage(
+            redis_quota_store=redis_quota_store,
+            rate_limiter=rate_limiter,
+            settings=settings,
+            client_ip=client_ip,
             usage_id=usage_id,
             stage="semantic_classifier",
             reserve_cost_usd=sem_reserve,
@@ -163,8 +231,11 @@ async def stream_chat(
             else DEFAULT_FAST_RAG_RESERVE_USD
         )
         stage_name = "agentic_execution" if is_effective_agentic else "rag_generation"
-        quota = await rate_limiter.areserve_stage_spend(
-            client_ip,
+        quota = await _reserve_paid_stage(
+            redis_quota_store=redis_quota_store,
+            rate_limiter=rate_limiter,
+            settings=settings,
+            client_ip=client_ip,
             usage_id=usage_id,
             stage=stage_name,
             reserve_cost_usd=(

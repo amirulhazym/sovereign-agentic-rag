@@ -93,6 +93,18 @@ class TraceNotFoundError(AppError):
         )
 
 
+class QuotaStoreUnavailableHttpError(AppError):
+    """Raised when an authoritative distributed quota store (e.g. Redis) is unreachable."""
+
+    def __init__(self, message: str | None = None) -> None:
+        super().__init__(
+            code="QUOTA_STORE_UNAVAILABLE",
+            message=message
+            or "Authoritative quota store is temporarily unavailable; paid requests paused.",
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        )
+
+
 class AuthenticationRequiredError(AppError):
     """Raised when a protected Studio or admin endpoint is accessed without valid credentials."""
 

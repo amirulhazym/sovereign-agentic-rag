@@ -183,12 +183,12 @@ class RedisDistributedQuotaStore:
                         total_spend_usd=current_spend,
                     )
 
-                await self._redis.set(self._totals_key(), f"{projected:.8f}", ex=86400.0)
+                await self._redis.set(self._totals_key(), f"{projected:.8f}", ex=86400)
                 if count_visible_query:
                     await self._redis.set(
                         self._ip_count_key(client_ip),
                         str(ip_count + 1),
-                        ex=3600.0,
+                        ex=3600,
                     )
                 await self._redis.hset(
                     self._reservations_hash(),
@@ -239,7 +239,7 @@ class RedisDistributedQuotaStore:
                 adjusted = max(0.0, round(current_spend - reserved + actual, 8))
                 rec["cost_usd"] = actual
                 rec["settled"] = True
-                await self._redis.set(self._totals_key(), f"{adjusted:.8f}", ex=86400.0)
+                await self._redis.set(self._totals_key(), f"{adjusted:.8f}", ex=86400)
                 await self._redis.hset(self._reservations_hash(), stage_key, json.dumps(rec))
                 return adjusted
             except RedisUnavailableError as exc:

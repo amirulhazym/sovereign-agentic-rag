@@ -1891,6 +1891,26 @@ class SQLiteRepository:
                 return None
             return self._to_ingestion_job_record(row, IngestionJobRecord)
 
+    async def list_ingestion_jobs(
+        self,
+        *,
+        doc_id: str | None = None,
+        limit: int = 50,
+    ) -> list[Any]:
+        """List persisted durable ingestion jobs, optionally filtered by `doc_id`."""
+        from app.services.ingestion_jobs import IngestionJobRecord
+
+        async with self._session_factory() as session:
+            stmt = (
+                select(IngestionJobORM)
+                .order_by(IngestionJobORM.created_at_epoch.desc())
+                .limit(limit)
+            )
+            if doc_id is not None:
+                stmt = stmt.where(IngestionJobORM.doc_id == doc_id)
+            rows = (await session.execute(stmt)).scalars().all()
+            return [self._to_ingestion_job_record(r, IngestionJobRecord) for r in rows]
+
     async def claim_next_ingestion_job(
         self,
         *,

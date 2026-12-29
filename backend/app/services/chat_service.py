@@ -276,6 +276,7 @@ class ChatService:
         monotonic_clock: Callable[[], float] = time.perf_counter,
         telemetry_spans_enabled: bool = True,
         semantic_routing_mode: SemanticRoutingMode = "hybrid",
+        graph_augmentation_service: Any | None = None,
     ) -> None:
         self._sqlite = sqlite_repo
         self._vectors = vector_repo
@@ -298,6 +299,7 @@ class ChatService:
         self._telemetry_spans_enabled = telemetry_spans_enabled
         self._semantic_routing_mode: SemanticRoutingMode = semantic_routing_mode
         self._semantic_interpreter = SemanticIntentInterpreter(clock=monotonic_clock)
+        self._graph_aug = graph_augmentation_service
 
     async def _build_prior_turn_context(
         self,
@@ -1560,6 +1562,55 @@ class ChatService:
                     reasoning_effort=resolved_policy.reasoning_policy.effort,
                     max_output_tokens=resolved_policy.response_budget,
                 )
+
+            if self._graph_aug is not None:
+                from app.agents.graph_augmentation import is_relationship_query
+                from app.core.access_context import build_access_context
+
+                if is_relationship_query(effective_question):
+                    allowed_cols = (
+                        [c.id for c in await self._sqlite.list_collections()]
+                        if was_auto_routed
+                        else [collection.id]
+                    )
+                    access_ctx = build_access_context(
+                        principal_id=visitor_id or "anonymous",
+                        allowed_collection_ids=allowed_cols,
+                    )
+                    ready_doc_ids: set[str] = set()
+                    for cid in allowed_cols:
+                        for d in await self._sqlite.list_collection_documents(cid):
+                            if d.status == DocumentStatus.READY:
+                                ready_doc_ids.add(d.doc_id)
+                    seed_tokens = list(
+                        dict.fromkeys(
+                            re.findall(r"[A-Za-z0-9][A-Za-z0-9_\-]{2,48}", effective_question)
+                        )
+                    )[:6]
+                    g_res = await self._graph_aug.augment(
+                        query=effective_question,
+                        seed_entities=seed_tokens,
+                        access_context=access_ctx,
+                        active_doc_ids=ready_doc_ids,
+                    )
+                    yield format_sse(
+                        "node_status",
+                        NodeStatusEventPayload(
+                            node="GraphAugmentation",
+                            status="completed" if g_res.graph_available else "degraded",
+                            attempt=1,
+                            latency_ms=0,
+                            detail=(
+                                g_res.note
+                                or f"Verified {len(g_res.verified_paths)} graph paths"
+                            ),
+                            metadata={
+                                "graph_available": g_res.graph_available,
+                                "incomplete_coverage": g_res.incomplete_coverage,
+                                "verified_paths": len(g_res.verified_paths),
+                            },
+                        ),
+                    )
 
             user_visible_ttft_ms: int | None = None
             tool_call_count = 0
