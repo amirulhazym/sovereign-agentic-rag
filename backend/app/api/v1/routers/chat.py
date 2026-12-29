@@ -171,6 +171,7 @@ async def stream_chat(
                 else (effective_mode == "CLOUD_API" and not bool(byok_key))
             ),
             policy=prepared.policy,
+            request_id=str(getattr(request.state, "request_id", "") or ""),
         ),
         media_type="text/event-stream",
         headers=response_headers,

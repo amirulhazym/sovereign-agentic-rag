@@ -105,6 +105,9 @@ class Settings(BaseSettings):
     # Bounded agent loop invariant
     max_retries: int = 2
 
+    # Switchable monotonic stage-span telemetry (Step 1)
+    telemetry_spans_enabled: bool = True
+
     # Adaptive reasoning policies (application-level, translated per provider)
     fast_rag_reasoning_mode: Literal["auto", "disabled", "enabled"] = "auto"
     agentic_reasoning_mode: Literal["auto", "disabled", "enabled"] = "auto"

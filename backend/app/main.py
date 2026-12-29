@@ -237,6 +237,7 @@ def create_app(
             agentic_reasoning_mode=resolved_settings.agentic_reasoning_mode,
             fast_rag_reasoning_max_effort=resolved_settings.fast_rag_reasoning_max_effort,
             agentic_reasoning_max_effort=resolved_settings.agentic_reasoning_max_effort,
+            telemetry_spans_enabled=resolved_settings.telemetry_spans_enabled,
         )
 
         try:

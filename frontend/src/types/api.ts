@@ -179,7 +179,22 @@ export interface CitationsEventPayload {
   citation_mode?: CitationMode;
 }
 
+export interface StageSpan {
+  stage: string;
+  parent_stage?: string | null;
+  request_id?: string;
+  start_ms: number;
+  end_ms: number;
+  duration_ms: number;
+  candidate_count?: number | null;
+  cache_hit?: boolean | null;
+  cold_start?: boolean | null;
+  retry_count?: number;
+  fallback_reason?: string | null;
+}
+
 export interface StageTelemetry {
+  request_id?: string | null;
   intent?: string | null;
   effective_route?: string | null;
   reason_code?: string | null;
@@ -187,11 +202,16 @@ export interface StageTelemetry {
   evidence_source?: string | null;
   context_policy?: string | null;
   response_provenance?: string | null;
+  queue_ms?: number | null;
   workspace_probe_ms?: number | null;
   router_ms?: number | null;
+  semantic_ms?: number | null;
   embedding_ms?: number | null;
   retrieval_ms?: number | null;
+  hydration_ms?: number | null;
   reranker_ms?: number | null;
+  rerank_original_ms?: number | null;
+  rerank_expanded_ms?: number | null;
   provider_ttft_ms?: number | null;
   user_visible_ttft_ms?: number | null;
   total_latency_ms?: number | null;
@@ -207,6 +227,8 @@ export interface StageTelemetry {
   cost_source?: "provider_reported" | "estimated" | "zero_deterministic" | "unknown" | null;
   quota_consumed?: boolean | null;
   cold_start?: boolean | null;
+  cancelled?: boolean;
+  spans?: StageSpan[];
 }
 
 export interface ResponseSegment {

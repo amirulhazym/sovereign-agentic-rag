@@ -66,6 +66,7 @@ import {
   resolveInitialInferenceMode,
 } from "@/lib/inference-mode";
 import { streamChatEvents } from "@/lib/sse-client";
+import { createClientTurnTimer, type ClientTurnMetrics } from "@/lib/stream-metrics";
 import {
   broadcastSyncEvent,
   readPersistedInferenceMode,
@@ -116,6 +117,7 @@ interface ChatTurn {
   attempts?: AttemptTraceRecord[];
   agentTrace?: NodeStatusEventPayload[];
   totalLatencyMs?: number;
+  clientMetrics?: ClientTurnMetrics;
   retriesUsed?: number;
   streamStatus?: StreamTurnStatus;
   refusalTriggered?: boolean;
@@ -1137,6 +1139,7 @@ export function ChatApp() {
 
     const controller = new AbortController();
     abortControllerRef.current = controller;
+    const turnTimer = createClientTurnTimer();
 
     let liveNodes: NodeStatusEventPayload[] = [];
     let liveCitations: CitationItem[] = [];
@@ -1157,6 +1160,7 @@ export function ChatApp() {
         signal: controller.signal,
         onEvent: (event) => {
           if (event.type === "node_status") {
+            turnTimer.markFirstStatus();
             liveNodes = [...liveNodes, event.payload];
             setStreamingNodes(liveNodes);
             const nextStatus = mapNodeToStreamStatus(event.payload.node);
@@ -1168,6 +1172,7 @@ export function ChatApp() {
               ),
             );
           } else if (event.type === "token") {
+            turnTimer.markFirstToken(event.payload.delta);
             accumulatedContent += event.payload.delta;
             setMessages((prev) =>
               prev.map((m) =>
@@ -1194,7 +1199,11 @@ export function ChatApp() {
               ),
             );
           } else if (event.type === "done") {
+            if (receivedDone || receivedError) {
+              return;
+            }
             receivedDone = true;
+            const clientMetrics = turnTimer.finish();
             setActiveSessionId(event.payload.session_id);
             const resolvedSessionCol =
               scopeToUse !== "auto"
@@ -1226,6 +1235,7 @@ export function ChatApp() {
                       attempts: event.payload.attempts,
                       agentTrace: liveNodes,
                       totalLatencyMs: event.payload.total_latency_ms,
+                      clientMetrics,
                       retriesUsed: event.payload.retries_used,
                       citationMode: event.payload.citation_mode ?? m.citationMode,
                       responseProvenance:
@@ -1250,11 +1260,15 @@ export function ChatApp() {
               .catch(() => {});
             refreshQuota(byokConfig);
           } else if (event.type === "error") {
+            if (receivedDone || receivedError) {
+              return;
+            }
             receivedError = true;
+            const clientMetrics = turnTimer.finish();
             setMessages((prev) =>
               prev.map((m) =>
                 m.id === assistantTempId
-                  ? { ...m, streamStatus: "failed", errorBanner: event.payload }
+                  ? { ...m, streamStatus: "failed", clientMetrics, errorBanner: event.payload }
                   : m,
               ),
             );

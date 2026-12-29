@@ -1,5 +1,7 @@
 """Orchestrates chat session memory, auto-routing, dual-mode streaming, and trace persistence."""
 
+import asyncio
+import contextlib
 import logging
 import re
 import time
@@ -63,7 +65,7 @@ from app.schemas.chat import (
     ResponseSegment,
     TokenEventPayload,
 )
-from app.schemas.telemetry import StageTelemetry
+from app.schemas.telemetry import StageTelemetry, TelemetryRecorder
 from app.schemas.workspace import (
     ChatMessageRead,
     CollectionRead,
@@ -254,6 +256,8 @@ class ChatService:
         agentic_reasoning_mode: Literal["auto", "disabled", "enabled"] = "auto",
         fast_rag_reasoning_max_effort: Literal["low", "high", "max"] = "high",
         agentic_reasoning_max_effort: Literal["low", "high", "max"] = "high",
+        monotonic_clock: Callable[[], float] = time.perf_counter,
+        telemetry_spans_enabled: bool = True,
     ) -> None:
         self._sqlite = sqlite_repo
         self._vectors = vector_repo
@@ -272,6 +276,8 @@ class ChatService:
         self._agentic_reasoning_mode = agentic_reasoning_mode
         self._fast_reasoning_max_effort = fast_rag_reasoning_max_effort
         self._agentic_reasoning_max_effort = agentic_reasoning_max_effort
+        self._clock = monotonic_clock
+        self._telemetry_spans_enabled = telemetry_spans_enabled
 
     async def _build_prior_turn_context(
         self,
@@ -476,7 +482,7 @@ class ChatService:
         chat_history = compress_chat_history(sanitized_history)
 
         has_grounded_prior = bool(light_ctx.prior_grounded_answer)
-        router_t0 = time.perf_counter()
+        router_t0 = self._clock()
         decision = decide_conversation_action(
             request.question,
             scope="auto" if not explicit_scope else request.collection_id,
@@ -485,7 +491,7 @@ class ChatService:
             prior_turn_failed_or_refused=light_ctx.prior_turn_failed_or_refused,
             prior_turn_was_out_of_scope=light_ctx.prior_turn_was_out_of_scope,
         )
-        router_ms = max(int((time.perf_counter() - router_t0) * 1000), 0)
+        router_ms = max(int((self._clock() - router_t0) * 1000), 0)
         workspace_probe_ms: int | None = None
 
         # F02/F03: Run lightweight authorized SQLite FTS5 probe ONLY on genuinely uncertain
@@ -758,14 +764,21 @@ class ChatService:
         workspace_probe_ms: int | None = None,
         quota_consumed: bool | None = None,
         policy: ConversationPolicyDecision | None = None,
+        request_id: str = "",
     ) -> AsyncIterator[str]:
         """Execute deterministic reply or bounded RAG workflow and yield typed SSE frames."""
-        stream_t0 = time.perf_counter()
+        resolved_request_id = request_id or f"req_{uuid4().hex[:12]}"
+        recorder = TelemetryRecorder(
+            request_id=resolved_request_id,
+            clock=self._clock,
+            enabled=self._telemetry_spans_enabled,
+        )
+        stream_t0 = self._clock()
         was_auto_routed = request.collection_id in {"auto", "all"}
         effective_scope = "auto" if was_auto_routed else request.collection_id
         resolved_router_ms = router_ms
         if decision is None:
-            r_t0 = time.perf_counter()
+            r_t0 = self._clock()
             resolved_decision = decide_conversation_action(
                 request.question,
                 scope=effective_scope,
@@ -778,9 +791,23 @@ class ChatService:
                     prior_ctx and prior_ctx.prior_turn_was_out_of_scope
                 ),
             )
-            resolved_router_ms = max(int((time.perf_counter() - r_t0) * 1000), 0)
+            resolved_router_ms = max(int((self._clock() - r_t0) * 1000), 0)
         else:
             resolved_decision = decision
+        if resolved_router_ms is not None:
+            recorder.record_manual_span(
+                stage="routing",
+                start_ms=0,
+                end_ms=resolved_router_ms,
+            )
+        if workspace_probe_ms is not None:
+            probe_start = resolved_router_ms or 0
+            recorder.record_manual_span(
+                stage="workspace_probe",
+                parent_stage="routing",
+                start_ms=probe_start,
+                end_ms=probe_start + workspace_probe_ms,
+            )
 
         # Zero-LLM deterministic path shared across BOTH Fast RAG and Agentic Tools
         if not resolved_decision.needs_evidence:
@@ -920,11 +947,17 @@ class ChatService:
                 )
             message_id = f"msg_{uuid4().hex[:12]}"
             trace_id = f"trace_{uuid4().hex[:12]}"
-            user_visible_ttft_ms = max(int((time.perf_counter() - stream_t0) * 1000), 0)
+            user_visible_ttft_ms = max(int((self._clock() - stream_t0) * 1000), 0)
             yield format_sse("token", TokenEventPayload(delta=reply_text))
             yield format_sse("citations", CitationsEventPayload(sources=[], citation_mode="none"))
-            det_total_ms = max(int((time.perf_counter() - stream_t0) * 1000), 0)
+            det_total_ms = max(int((self._clock() - stream_t0) * 1000), 0)
+            recorder.record_manual_span(
+                stage="deterministic_reply",
+                start_ms=0,
+                end_ms=det_total_ms,
+            )
             det_telemetry = StageTelemetry(
+                request_id=resolved_request_id,
                 intent=resolved_decision.action,
                 effective_route="deterministic",
                 reason_code=resolved_decision.reason_code,
@@ -965,6 +998,7 @@ class ChatService:
                 cost_source="zero_deterministic",
                 quota_consumed=False if quota_consumed is None else quota_consumed,
                 cold_start=None,
+                spans=recorder.spans,
             )
 
             det_segment_type: Literal[
@@ -1153,6 +1187,9 @@ class ChatService:
             resolved_policy.inference_requirement == "agentic_tools"
             and bool(resolved_policy.allowed_tools)
         )
+        terminal_emitted = False
+        reservation_settled = False
+        event_stream = None
         try:
             if use_agentic:
                 runner = AgenticToolRunner(
@@ -1239,6 +1276,21 @@ class ChatService:
                         reranker_ms_total = (reranker_ms_total or 0) + max(
                             int(event.latency_ms), 0
                         )
+                    if event.status in {"completed", "retrying"}:
+                        end_now = recorder.elapsed_ms()
+                        dur = max(int(event.latency_ms), 0)
+                        recorder.record_manual_span(
+                            stage=event.node,
+                            parent_stage="agentic" if use_agentic else "fast_rag",
+                            start_ms=max(end_now - dur, 0),
+                            end_ms=end_now,
+                            retry_count=max(int(event.attempt), 0),
+                            fallback_reason=(
+                                "cross_collection_fallback"
+                                if metadata.get("fallback_applied")
+                                else None
+                            ),
+                        )
                     if (
                         event.node == "QueryRouter"
                         and event.status == "completed"
@@ -1265,7 +1317,7 @@ class ChatService:
                 elif event.event_type == "token":
                     if user_visible_ttft_ms is None and event.delta:
                         user_visible_ttft_ms = max(
-                            int((time.perf_counter() - stream_t0) * 1000), 0
+                            int((self._clock() - stream_t0) * 1000), 0
                         )
                     yield format_sse("token", TokenEventPayload(delta=event.delta))
                 elif event.event_type == "citations":
@@ -1480,17 +1532,20 @@ class ChatService:
                             cost_source = "estimated" if applied_heuristic else "provider_reported"
                         else:
                             cost_source = "unknown"
-                        if spend_reservation_id:
+                        if spend_reservation_id and not reservation_settled:
                             await self._rate_limiter.asettle_spend(
                                 spend_reservation_id, turn_cost
                             )
-                        elif turn_cost > 0.0:
+                            reservation_settled = True
+                        elif turn_cost > 0.0 and not reservation_settled:
                             await self._rate_limiter.arecord_hosted_spend(turn_cost)
+                            reservation_settled = True
                     elif mode == "LOCAL_ONPREM":
                         turn_cost = 0.0
                         cost_source = "zero_deterministic"
 
                     rag_telemetry = StageTelemetry(
+                        request_id=resolved_request_id,
                         intent=resolved_decision.action,
                         effective_route=(
                             f"{'agentic' if use_agentic else 'fast'}:{event.intent_route}"
@@ -1542,56 +1597,78 @@ class ChatService:
                             )
                         ),
                         cold_start=None,
+                        spans=recorder.spans,
                     )
-                    yield format_sse(
-                        "done",
-                        DoneEventPayload(
-                            message_id=message_id,
-                            session_id=session_id,
-                            mode=mode,
-                            rag_mode="agentic" if use_agentic else "fast",
-                            retries_used=event.retries_used,
-                            cache_hit_tokens=event.cache_hit_tokens,
-                            total_latency_ms=event.latency_ms,
-                            refusal_triggered=event.refusal_triggered,
-                            trace_id=trace_id,
-                            ttft_ms=event.ttft_ms,
-                            prompt_tokens=event.prompt_tokens,
-                            completion_tokens=event.completion_tokens,
-                            routed_collection_id=final_collection_id,
-                            routed_collection_name=final_collection_name,
-                            intent_route=event.intent_route,
-                            detected_language=event.detected_language,
-                            searched_collections=searched_cols,
-                            searched_collection_names=searched_names,
-                            fallback_applied=event.fallback_applied,
-                            citation_mode=event.citation_mode,
-                            attempts=attempts_serialized,
-                            conversation_action=resolved_decision.action,
-                            refusal_reason=event.refusal_reason or None,
-                            telemetry=rag_telemetry,
-                            segments=segments,
-                        ),
-                    )
+                    if not terminal_emitted:
+                        terminal_emitted = True
+                        yield format_sse(
+                            "done",
+                            DoneEventPayload(
+                                message_id=message_id,
+                                session_id=session_id,
+                                mode=mode,
+                                rag_mode="agentic" if use_agentic else "fast",
+                                retries_used=event.retries_used,
+                                cache_hit_tokens=event.cache_hit_tokens,
+                                total_latency_ms=event.latency_ms,
+                                refusal_triggered=event.refusal_triggered,
+                                trace_id=trace_id,
+                                ttft_ms=event.ttft_ms,
+                                prompt_tokens=event.prompt_tokens,
+                                completion_tokens=event.completion_tokens,
+                                routed_collection_id=final_collection_id,
+                                routed_collection_name=final_collection_name,
+                                intent_route=event.intent_route,
+                                detected_language=event.detected_language,
+                                searched_collections=searched_cols,
+                                searched_collection_names=searched_names,
+                                fallback_applied=event.fallback_applied,
+                                citation_mode=event.citation_mode,
+                                attempts=attempts_serialized,
+                                conversation_action=resolved_decision.action,
+                                refusal_reason=event.refusal_reason or None,
+                                telemetry=rag_telemetry,
+                                segments=segments,
+                            ),
+                        )
         except AppError as exc:
-            yield format_sse(
-                "error",
-                ErrorEventPayload(
-                    code=exc.code,
-                    message=redact_sensitive_text(exc.message),
-                    recoverable=True,
-                ),
-            )
+            if not terminal_emitted:
+                terminal_emitted = True
+                yield format_sse(
+                    "error",
+                    ErrorEventPayload(
+                        code=exc.code,
+                        message=redact_sensitive_text(exc.message),
+                        recoverable=True,
+                    ),
+                )
         except Exception:
             logger.exception("Unexpected SSE stream failure for session_id=%s", session_id)
-            yield format_sse(
-                "error",
-                ErrorEventPayload(
-                    code="STREAM_INTERNAL_ERROR",
-                    message="An unexpected error occurred while streaming the response.",
-                    recoverable=False,
-                ),
-            )
+            if not terminal_emitted:
+                terminal_emitted = True
+                yield format_sse(
+                    "error",
+                    ErrorEventPayload(
+                        code="STREAM_INTERNAL_ERROR",
+                        message="An unexpected error occurred while streaming the response.",
+                        recoverable=False,
+                    ),
+                )
         finally:
+            if event_stream is not None and hasattr(event_stream, "aclose"):
+                with contextlib.suppress(Exception):
+                    await event_stream.aclose()
+            if (
+                spend_reservation_id
+                and not reservation_settled
+                and self._rate_limiter is not None
+                and mode == "CLOUD_API"
+                and (byok_override is None or not byok_override.api_key)
+            ):
+                reservation_settled = True
+                with contextlib.suppress(Exception):
+                    await asyncio.shield(
+                        self._rate_limiter.asettle_spend(spend_reservation_id, 0.0)
+                    )
             if ephemeral_client is not None:
                 await ephemeral_client.aclose()
