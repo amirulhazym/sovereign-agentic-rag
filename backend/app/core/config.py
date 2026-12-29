@@ -117,5 +117,20 @@ class Settings(BaseSettings):
     fast_rag_reasoning_max_effort: Literal["low", "high", "max"] = "high"
     agentic_reasoning_max_effort: Literal["low", "high", "max"] = "high"
 
+    # Optional Redis distributed worker & authoritative quota profile (Step 9, default OFF)
+    redis_enabled: bool = False
+    redis_url: str = ""
+    redis_worker_concurrency: int = 2
+    redis_lease_seconds: float = 60.0
+
+    # Optional Neo4j GraphRAG read-only traversal adapter (Step 10, default OFF)
+    graph_rag_enabled: bool = False
+    neo4j_uri: str = ""
+    neo4j_username: str = ""
+    neo4j_password: str = ""
+    graph_rag_max_hops: int = 2
+    graph_rag_max_results: int = 20
+    graph_rag_timeout_seconds: float = 3.0
+
     # CORS origins for Next.js App Router UI
     cors_origins: list[str] = ["http://localhost:3000", "http://127.0.0.1:3000"]
