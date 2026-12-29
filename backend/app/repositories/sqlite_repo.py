@@ -257,6 +257,39 @@ class PendingClarificationORM(Base):
     )
 
 
+class IngestionJobORM(Base):
+    """Durable ingestion job state supporting leases, retries, quarantine, and idempotency."""
+
+    __tablename__ = "ingestion_jobs"
+    __table_args__ = (
+        UniqueConstraint(
+            "tenant_id",
+            "collection_id",
+            "doc_id",
+            "revision",
+            "stage",
+            name="uq_ingestion_job_idempotency",
+        ),
+    )
+
+    job_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    tenant_id: Mapped[str] = mapped_column(String(128), default="default", index=True)
+    collection_id: Mapped[str] = mapped_column(String(64), index=True, nullable=False)
+    doc_id: Mapped[str] = mapped_column(String(128), index=True, nullable=False)
+    revision: Mapped[str] = mapped_column(String(128), nullable=False)
+    stage: Mapped[str] = mapped_column(String(32), default="core_index", nullable=False)
+    attempt: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    max_attempts: Mapped[int] = mapped_column(Integer, default=3, nullable=False)
+    lease_owner: Mapped[str] = mapped_column(String(128), default="", nullable=False)
+    lease_expires_at: Mapped[float] = mapped_column(Float, default=0.0, index=True, nullable=False)
+    status: Mapped[str] = mapped_column(String(24), default="queued", index=True, nullable=False)
+    error_category: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+    error_message: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    next_run_after: Mapped[float] = mapped_column(Float, default=0.0, index=True, nullable=False)
+    created_at_epoch: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    updated_at_epoch: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+
+
 class SQLiteRepository:
     """Async persistence adapter for workspace state, parent chunks, traces, and chat history."""
 
@@ -361,6 +394,16 @@ class SQLiteRepository:
                 ),
                 {
                     "ver": "v330_sessions_nullable_provenance",
+                    "ts": _utc_now().isoformat(),
+                },
+            )
+            await conn.execute(
+                text(
+                    "INSERT OR IGNORE INTO schema_migrations (version, applied_at) "
+                    "VALUES (:ver, :ts)"
+                ),
+                {
+                    "ver": "v340_clarifications_and_ingestion_jobs",
                     "ts": _utc_now().isoformat(),
                 },
             )
@@ -1786,6 +1829,186 @@ class SQLiteRepository:
             if row is None:
                 raise TraceNotFoundError(trace_id)
             return self._to_execution_trace_read(row), row.visitor_id
+
+    async def enqueue_ingestion_job(
+        self,
+        *,
+        tenant_id: str = "default",
+        collection_id: str,
+        doc_id: str,
+        revision: str,
+        stage: str = "core_index",
+        max_attempts: int = 3,
+        now_epoch: float = 0.0,
+    ) -> Any:
+        """Idempotently persist an ingestion job keyed by (tenant, collection, doc, rev, stage)."""
+        from app.services.ingestion_jobs import IngestionJobRecord
+
+        ts = float(now_epoch or _utc_now().timestamp())
+        async with self._session_factory() as session:
+            async with session.begin():
+                existing = (
+                    await session.execute(
+                        select(IngestionJobORM).where(
+                            IngestionJobORM.tenant_id == tenant_id,
+                            IngestionJobORM.collection_id == collection_id,
+                            IngestionJobORM.doc_id == doc_id,
+                            IngestionJobORM.revision == revision,
+                            IngestionJobORM.stage == stage,
+                        )
+                    )
+                ).scalar_one_or_none()
+                if existing is not None:
+                    return self._to_ingestion_job_record(existing, IngestionJobRecord)
+                row = IngestionJobORM(
+                    job_id=f"job_{uuid4().hex[:14]}",
+                    tenant_id=tenant_id,
+                    collection_id=collection_id,
+                    doc_id=doc_id,
+                    revision=revision,
+                    stage=stage,
+                    attempt=0,
+                    max_attempts=max(1, int(max_attempts)),
+                    lease_owner="",
+                    lease_expires_at=0.0,
+                    status="queued",
+                    error_category="",
+                    error_message="",
+                    next_run_after=0.0,
+                    created_at_epoch=ts,
+                    updated_at_epoch=ts,
+                )
+                session.add(row)
+                return self._to_ingestion_job_record(row, IngestionJobRecord)
+
+    async def get_ingestion_job(self, job_id: str) -> Any:
+        """Fetch an ingestion job by ID, or None if absent."""
+        from app.services.ingestion_jobs import IngestionJobRecord
+
+        async with self._session_factory() as session:
+            row = await session.get(IngestionJobORM, job_id)
+            if row is None:
+                return None
+            return self._to_ingestion_job_record(row, IngestionJobRecord)
+
+    async def claim_next_ingestion_job(
+        self,
+        *,
+        worker_id: str,
+        now_epoch: float,
+        lease_seconds: float = 60.0,
+    ) -> Any:
+        """Atomically claim the next ready queued/retrying ingestion job with a bounded lease."""
+        from app.services.ingestion_jobs import IngestionJobRecord
+
+        async with self._session_factory() as session:
+            async with session.begin():
+                row = (
+                    await session.execute(
+                        select(IngestionJobORM)
+                        .where(
+                            IngestionJobORM.status.in_(("queued", "retrying")),
+                            IngestionJobORM.next_run_after <= now_epoch,
+                        )
+                        .order_by(IngestionJobORM.created_at_epoch.asc())
+                        .limit(1)
+                    )
+                ).scalar_one_or_none()
+                if row is None:
+                    return None
+                row.status = "running"
+                row.attempt = int(row.attempt) + 1
+                row.lease_owner = worker_id
+                row.lease_expires_at = float(now_epoch) + max(1.0, float(lease_seconds))
+                row.updated_at_epoch = float(now_epoch)
+                return self._to_ingestion_job_record(row, IngestionJobRecord)
+
+    async def recover_stranded_ingestion_jobs(self, *, now_epoch: float) -> int:
+        """Recover running ingestion jobs whose lease expired at or before `now_epoch`."""
+        recovered = 0
+        async with self._session_factory() as session:
+            async with session.begin():
+                rows = (
+                    await session.execute(
+                        select(IngestionJobORM).where(
+                            IngestionJobORM.status == "running",
+                            IngestionJobORM.lease_expires_at > 0.0,
+                            IngestionJobORM.lease_expires_at <= now_epoch,
+                        )
+                    )
+                ).scalars().all()
+                for row in rows:
+                    row.lease_owner = ""
+                    row.lease_expires_at = 0.0
+                    row.updated_at_epoch = float(now_epoch)
+                    if int(row.attempt) >= int(row.max_attempts):
+                        row.status = "quarantined"
+                        row.error_category = "lease_expired_exhausted"
+                    else:
+                        row.status = "queued"
+                        row.next_run_after = float(now_epoch)
+                    recovered += 1
+        return recovered
+
+    async def update_ingestion_job(
+        self,
+        job_id: str,
+        *,
+        status: str | None = None,
+        attempt: int | None = None,
+        lease_owner: str | None = None,
+        lease_expires_at: float | None = None,
+        next_run_after: float | None = None,
+        error_category: str | None = None,
+        error_message: str | None = None,
+        now_epoch: float | None = None,
+    ) -> Any:
+        """Update fields on an existing durable ingestion job."""
+        from app.services.ingestion_jobs import IngestionJobRecord
+
+        ts = float(now_epoch if now_epoch is not None else _utc_now().timestamp())
+        async with self._session_factory() as session:
+            async with session.begin():
+                row = await session.get(IngestionJobORM, job_id)
+                if row is None:
+                    raise ValueError(f"Unknown ingestion job: {job_id}")
+                if status is not None:
+                    row.status = status
+                if attempt is not None:
+                    row.attempt = int(attempt)
+                if lease_owner is not None:
+                    row.lease_owner = lease_owner
+                if lease_expires_at is not None:
+                    row.lease_expires_at = float(lease_expires_at)
+                if next_run_after is not None:
+                    row.next_run_after = float(next_run_after)
+                if error_category is not None:
+                    row.error_category = error_category
+                if error_message is not None:
+                    row.error_message = error_message
+                row.updated_at_epoch = ts
+                return self._to_ingestion_job_record(row, IngestionJobRecord)
+
+    @staticmethod
+    def _to_ingestion_job_record(row: IngestionJobORM, cls: type[Any]) -> Any:
+        return cls(
+            job_id=row.job_id,
+            tenant_id=row.tenant_id,
+            collection_id=row.collection_id,
+            doc_id=row.doc_id,
+            revision=row.revision,
+            stage=row.stage,
+            attempt=row.attempt,
+            max_attempts=row.max_attempts,
+            lease_owner=row.lease_owner,
+            lease_expires_at=row.lease_expires_at,
+            status=row.status,
+            error_category=row.error_category,
+            error_message=row.error_message,
+            next_run_after=row.next_run_after,
+            created_at_epoch=row.created_at_epoch,
+            updated_at_epoch=row.updated_at_epoch,
+        )
 
     @staticmethod
     def _to_execution_trace_read(row: ExecutionTraceORM) -> ExecutionTraceRead:
