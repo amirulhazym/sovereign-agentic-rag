@@ -116,8 +116,8 @@ Measured with real cached FastEmbed ONNX models (`BAAI/bge-m3`, `Qdrant/bm25`, `
   - **Rollback #1 `v3.2.3` (source `b573c0e`):** `ghcr.io/amirulhazym/sovereign-agentic-rag-backend@sha256:c0f433c9e651cb5a82996c3228d6ccacdc47f445ec417330da339b75a6fb758c` (`:v3.2.3-b573c0e`)
   - **Rollback #2 `v3.2.2` (source `33dcd1b`):** `ghcr.io/amirulhazym/sovereign-agentic-rag-backend@sha256:5d1661208658ae7d76aaa0381eef638b205667a2f52bcb7c0c2f9d805d1d7e74` (`:v3.2.2-33dcd1b`)
   - **Rollback #3 `v3.2.0` (source `5bda048`):** `ghcr.io/amirulhazym/sovereign-agentic-rag-backend:5bda048` (`sha256:94fdd8a055773e2107e33b0950d6d0fa4574032779f30ffa5da5aee7d7e0b003`)
-- **Backup & SQLite Forward Migration Rollback Considerations:**
-  - Always stop writes gracefully and capture a full `/data` backup (SQLite + WAL/SHM + Qdrant) before rolling out a release that modifies schema. Private snapshot identifiers and restore logs belong in private operator records (not public documentation). Note that a newly captured pre-`v3.3.0` snapshot is not yet independently integrity- or restore-tested until an isolated restore rehearsal passes.
+- **Backup & SQLite Forward Migration Rollback Considerations (`v3.3.0` -> `v3.4.0`):**
+  - Always stop writes gracefully and capture a fresh consistent `/data` backup (SQLite + WAL/SHM + Qdrant) and verify an isolated restore rehearsal BEFORE rolling out `v3.4.0` (which adds additive `pending_clarifications` and `ingestion_jobs` tables). Private snapshot identifiers and restore logs belong in private operator records (not public documentation). Leave optional `REDIS_ENABLED=false` and `GRAPH_RAG_ENABLED=false` off on single-container Altare deployments unless external services are provisioned and verified separately.
   - **`v3.3.0` introduces forward SQLite migrations inside `init_schema()` (`backend/app/repositories/sqlite_repo.py`):**
     1. Rebuilds `chat_sessions` so `collection_id` becomes **nullable** with `ON DELETE SET NULL` (preserving existing rows and indexes).
     2. Adds `chat_messages.response_provenance` (default `'legacy_unknown'`), `source_message_id` (`NULL`), and `segments_json` (default `'[]'`).

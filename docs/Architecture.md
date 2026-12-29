@@ -1,4 +1,4 @@
-# System Architecture: `sovereign-agentic-rag` (`v3.3.0`)
+# System Architecture: `sovereign-agentic-rag` (`v3.4.0`)
 
 ## Follow one request
 
@@ -8,7 +8,7 @@ The evaluation process consumes recorded outputs or HTTP events. The returned so
 
 > **Audience:** Engineers implementing, reviewing, auditing, or debugging any layer.
 > **Vocabulary:** Canonical terms follow [GLOSSARY.md](../GLOSSARY.md). Product scope lives in [PRD.md](PRD.md).
-> **Source of Truth:** This document reflects the exact `v3.3.0` codebase (`main` @ `0d0f860e05925fc042e2a5b12886eacb9df9d706`, consolidated through PR #7 and PR #9).
+> **Source of Truth:** This document reflects the `v3.4.0` release candidate (stacked PRs `#11`-`#14` off `v3.3.0` `main` @ `6f9463b`). Optional Redis and Neo4j adapters are disabled by default (`REDIS_ENABLED=false`, `GRAPH_RAG_ENABLED=false`).
 
 ---
 
@@ -102,6 +102,14 @@ flowchart LR
 - **Upload Size Cap & Secret Redaction:** Uploads exceeding `MAX_UPLOAD_BYTES` (default 15 MB) return `413 PAYLOAD_TOO_LARGE`. Error envelopes (`exceptions.py`) and SSE error frames apply `redact_sensitive_text()` to scrub Bearer tokens, `sk-*`, `AIza*`, and key-value secrets.
 
 ---
+
+## 2.2 `v3.4.0` semantic routing, discovery, Public Studio & deployment seams
+
+- **Monotonic Stage Spans & Atomic Preflight (`Step 1`–`Step 2`):** `StageSpan` and `TelemetryRecorder` (`backend/app/schemas/telemetry.py`) record non-overlapping monotonic timings (`compute_non_overlapping_wall_ms`), single terminal SSE guarantees, and `asyncio.shield` disconnect settlement. `prepare_preflight()` separates pure auth/SSRF/deterministic checks from metered `TurnUsageLedger` reservations (`areserve_stage_spend`) with one logical `usage_id` per turn and zero `zero_deterministic` bypass for paid semantic classifier calls.
+- **Provider-Neutral Semantic Interpreter & Clarification Continuity (`Step 3`–`Step 4`):** `SemanticIntentInterpreter` (`backend/app/agents/routing/semantic_interpreter.py`) supports `deterministic`, `hybrid` (default), and `semantic_first` modes with strict `extra="forbid"` schemas, untrusted user-role XML delimiting, zero tools, and strict `LOCAL_ONPREM` isolation. Persistent `pending_clarifications` (`clarification_state.py`) plus the reviewed acronym glossary (`OPR`, `BNM`, `SBR`) advance repeated clarification turns cleanly and separate live external limits from dated document lookups. Provenance (`T15`) resolves across brief thank-you turns while refusing stale citations after refusals or deleted documents.
+- **Dynamic Workspace Discovery & Role-Aware Public Studio (`Step 5`–`Step 6`):** `GET /api/v1/workspace/discovery` (`backend/app/services/discovery.py`) builds revision-hashed beginner and technical examples strictly from authorized `READY` documents (zero LLM calls on page load). `/api/v1/studio/public/*` (`backend/app/services/studio_projection.py`) serves read-only documents, snippets, published evaluation summaries, and visitor-owned sanitized traces without exposing Admin PIN routes, raw prompts, secrets, or hidden reasoning.
+- **Fair Multi-Collection Retrieval & Honest Traces (`Step 7`):** `AgenticToolBox._hybrid_search` interleaves hits round-robin across collections before the 20-parent cap, reuses a single dense+sparse embedding across collections, memoizes identical authorized queries per request, runs a conditional 2nd rerank pass only below `tau_high`, and flags per-collection timeouts (`search_incomplete`). `buildCollapsedTraceSummary()` (`frontend/src/lib/turn-outcome.ts`) renders `"Fallback applied"` strictly when `fallbackApplied === true`.
+- **Deployment Portability & Optional Profiles (`Step 8`–`Step 10`):** `AccessContext` (`backend/app/core/access_context.py`), `backend/app/repositories/protocols.py`, and `DurableIngestionExecutor` (`ingestion_jobs` SQLite table) isolate storage contracts and prevent stale jobs from resurrecting deleted documents. Optional `RedisJobQueue` + fail-closed `RedisDistributedQuotaStore` (`REDIS_ENABLED=false`) and read-only parameterized `Neo4jGraphRepository` + `GraphAugmentationService` (`GRAPH_RAG_ENABLED=false`) remain disabled by default; see [Deployment-PostgreSQL-Plan.md](Deployment-PostgreSQL-Plan.md) for PostgreSQL portability contracts.
 
 ## 2.1 `v3.3.0` conversation and evidence flow
 

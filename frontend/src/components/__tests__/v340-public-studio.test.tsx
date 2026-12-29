@@ -23,7 +23,7 @@ describe("Step 6 Public Read-Only Developer Studio", () => {
       }
       if (url.includes("/api/v1/studio/public/overview")) {
         return jsonResponse({
-          app_version: "3.3.0",
+          app_version: "3.4.0",
           public_demo_mode: true,
           studio_mode: "public_readonly",
           accessible_collection_count: 1,

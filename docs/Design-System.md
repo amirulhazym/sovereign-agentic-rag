@@ -1,4 +1,4 @@
-# Design System & UI Architecture: `Agentic RAG` (`v3.3.0`)
+# Design System & UI Architecture: `Agentic RAG` (`v3.4.0`)
 
 ## Review the conversation first
 
@@ -47,9 +47,10 @@ Every interactive surface preserves these exact user-facing labels:
 - **Unified Outcome State & Typed Segments (`v3.3.0`):** Streamed SSE events, final `done` payloads, and reloaded saved messages all pass through `resolveTurnOutcome()` ([frontend/src/lib/turn-outcome.ts](../frontend/src/lib/turn-outcome.ts)). The `"0 verified matches"` card renders **strictly** after a completed evidence search returns zero verified matches (never flashing or persisting on `social`, `product_help`, `clarify`, `out_of_scope`, `security_refusal`, or `budget_exhausted`). Mixed and citation-less answers preserve boundaries via 9 typed `ResponseSegment` variants, separating `retrieved_reference` badges from inline `verified_claim` sources and `partial_refusal` from `insufficient_evidence` or `budget_exhausted`.
 - **Wide Markdown Tables on Mobile:** Tables wrap inside `overflow-x-auto` containers with `whitespace-nowrap` column headers and `min-w-[110px] break-normal` cells so wide multi-column tables scroll horizontally inside the card without breaking words mid-letter or causing page-level horizontal overflow.
 
-### 3.2 `/studio` Developer Console
-- **Server-Enforced PIN Gate:** Renders a clean centered lock card when `STUDIO_DEV_PIN` or `PUBLIC_DEMO_MODE` requires authentication; zero protected API calls execute before unlocking.
-- **Four-Tab Observability Layout:** `Playground` (retrieval/collection/language/file-type controls + live execution timeline + recent traces), `Knowledge base` (collection manager, multi-format uploader, document list, parent/child chunk inspector), `Evaluation` (benchmark summary cards + JSONL feedback export), and `Health` (5 service status tiles + formatted runtime parameter grid including readable `parser_engines` list + stale-snapshot error recovery).
+### 3.2 `/studio` Role-Aware Public & Admin Console
+- **Public Read-Only Studio (`v3.4.0`, zero PIN required):** Anonymous visitors clicking `Knowledge base (Read-only)` open `/studio` directly against `/api/v1/studio/public/*`, browsing authorized `READY` documents, page previews, published evaluation summaries, and strictly their own sanitized execution traces (`0` secrets, prompts, or raw tool payloads), alongside a compact inline `Enter Studio PIN` unlock bar.
+- **Server-Enforced Admin PIN Gate:** Protected `/api/v1/studio/*` management routes remain locked behind `require_studio_auth` (`STUDIO_DEV_PIN`); zero protected admin API calls execute before unlocking.
+- **Four-Tab Admin Observability Layout:** `Playground` (retrieval/collection/language/file-type controls + live execution timeline + recent traces), `Knowledge base` (collection manager, multi-format uploader, document list, parent/child chunk inspector), `Evaluation` (benchmark summary cards + JSONL feedback export), and `Health` (5 service status tiles + formatted runtime parameter grid including readable `parser_engines` list + stale-snapshot error recovery).
 
 ---
 

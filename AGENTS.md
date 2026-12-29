@@ -8,12 +8,12 @@ Authoritative engineering guide for AI coding agents working in this repository.
 
 ## 1. Context Pointers (Read Before Acting)
 
-- **Vocabulary:** Read [GLOSSARY.md](GLOSSARY.md) whenever naming or modifying domain entities, seams, or adapters; enforce exact canonical terms (`Collection`, `ParentChunk`, `ChildChunk`, `Breadcrumb`, `CitationKey`, `InferenceMode`, `ConversationDecision`, `RuntimeCapabilities`, `GracefulRefusal`, `JudgeVerdict`).
+- **Vocabulary:** Read [GLOSSARY.md](GLOSSARY.md) whenever naming or modifying domain entities, seams, or adapters; enforce exact canonical terms (`Collection`, `ParentChunk`, `ChildChunk`, `Breadcrumb`, `CitationKey`, `InferenceMode`, `ConversationDecision`, `SemanticIntentInterpreter`, `PendingClarification`, `AccessContext`, `RuntimeCapabilities`, `GracefulRefusal`, `JudgeVerdict`).
 - **Product Scope & User Stories:** Read [docs/PRD.md](docs/PRD.md) before adding endpoints, features, or UI workflows.
 - **Backend, Qdrant, LangGraph, Security & SSE Contracts:** Read [docs/Architecture.md](docs/Architecture.md) before modifying `backend/` modules, SQLite tables, Qdrant schemas, security middleware, prompt prefix ordering, or SSE events.
 - **Frontend UI & Tokens:** Read [docs/Design-System.md](docs/Design-System.md) before building or editing `frontend/` components.
 - **Evaluation Pipeline (`eval/`):** Read [docs/Eval-Subproject.md](docs/Eval-Subproject.md) before modifying `eval/` judges, dataset schemas, or benchmark reports. (Note: the Python package folder remains `eval/eval_harness/` for import stability, while all prose, docs, and CI labels use **evaluation pipeline** or **evaluation suite**.)
-- **Zero-Cost Public Deployment:** Read [docs/Deployment-Altare.md](docs/Deployment-Altare.md) and [docs/Deployment-Zero-Cost.md](docs/Deployment-Zero-Cost.md) before modifying `Dockerfile.altare`, `Dockerfile.hf`, `frontend/vercel.json`, `docker-compose.yml`, `.env.altare.example`, or `.env.production.example`.
+- **Zero-Cost Public Deployment:** Read [docs/Deployment-Altare.md](docs/Deployment-Altare.md), [docs/Deployment-Zero-Cost.md](docs/Deployment-Zero-Cost.md), and [docs/Deployment-PostgreSQL-Plan.md](docs/Deployment-PostgreSQL-Plan.md) before modifying `Dockerfile.altare`, `Dockerfile.hf`, `frontend/vercel.json`, `docker-compose.yml`, `.env.altare.example`, or `.env.production.example`.
 
 ---
 
@@ -28,7 +28,8 @@ Authoritative engineering guide for AI coding agents working in this repository.
    - Keep historical user and assistant turns strictly inside lower-privilege `role="user"` `<untrusted_conversation_history>` data blocks with closing-tag sanitization; `role="system"` remains exclusively server-controlled. Filter prior mixed-scope turns before inference so excluded clauses are not reintroduced via compressed history.
    - Enforce cumulative input-aware `TokenBudgetLedger` preflight checks (`backend/app/agents/token_budget.py`) before every Agentic Tools provider call including forced final synthesis, retaining conservative reservations for missing or partial usage components.
    - Enforce projected spend reservations (`current_spend + reserve_cost_usd <= cap`), nullable `chat_sessions.collection_id` (`ON DELETE SET NULL`), `response_provenance`, `source_message_id`, and `segments_json` (9 `ResponseSegment` variants). Use `resolveTurnOutcome()` (`frontend/src/lib/turn-outcome.ts`) across live SSE, final events, and reloaded history.
-   - Move BYOK outbound URL SSRF validation to the start of `ChatService.prepare_turn()` so invalid URLs fail closed (`403`) regardless of conversation intent.
+   - Split pure `prepare_preflight()` from metered cost-bearing execution (`TurnUsageLedger` + atomic `areserve_stage_spend`), enforcing one logical `usage_id` per turn and never granting `zero_deterministic` exemptions to paid semantic classifier calls (`backend/app/agents/routing/semantic_interpreter.py`, `SEMANTIC_ROUTING_MODE=hybrid`).
+   - Persist bounded clarification state in `pending_clarifications` (`backend/app/agents/routing/clarification_state.py`), derive dynamic workspace discovery from authorized `READY` documents (`GET /api/v1/workspace/discovery`), expose visitor-safe Public Studio reads strictly under `/api/v1/studio/public/*` (`studio_projection.py`) while keeping admin `/api/v1/studio/*` PIN-gated, and enforce server-derived `AccessContext` (`backend/app/core/access_context.py`) plus durable SQLite `ingestion_jobs` (`backend/app/services/ingestion_jobs.py`). Keep optional Redis (`REDIS_ENABLED=false`) and Neo4j GraphRAG (`GRAPH_RAG_ENABLED=false`) disabled by default.
    - Expand domain acronyms safely (`backend/app/agents/retrieval_query.py`) for hybrid search and reranker recovery when raw query scores fall below `tau_high`, keeping default `0.25`/`0.65` gates and explicit collection scope strictly intact.
    - Strip `<think>...</think>` spans on `empero-ai/Qwen3.8-*-Distill-GGUF` outputs and enforce `temperature=0.0` + `"think": false` / JSON mode on `QueryRewriter` and `RelevanceGrader`.
    - Order `GroundedGenerator` messages strictly static-to-dynamic (Static System Prompt + Rules `>= 1,024` tokens for cloud -> Collection Descriptor -> Prior History -> Sorted `ParentChunk` blocks -> Current Question) for DeepSeek Prefix Context Caching (`deepseek-flash`, resolving to `DeepSeek-V4.1-Flash-1214`).
@@ -71,10 +72,10 @@ Every code change follows **Red -> Verify Red -> Green -> Verify Green -> Refact
 
 ---
 
-## 5. Verification Commands (`v3.3.0` Baseline: `428` Tests on `main @ 0d0f860`)
+## 5. Verification Commands (`v3.4.0` RC Baseline: `463` Tests)
 
 ```bash
-# Backend unit, contract, v3.2.2-v3.3.0 routing/budget/provenance/security tests (335 tests, run inside backend/)
+# Backend unit, contract, v3.2.2-v3.4.0 routing/semantic/budget/studio/retrieval/ingestion/security tests (366 tests, run inside backend/)
 ruff check app tests
 pytest tests -q
 
@@ -83,7 +84,7 @@ ruff check eval_harness tests
 pytest tests -q
 python -m eval_harness.runner --dataset datasets/golden_dataset.jsonl --runs 3
 
-# Frontend typecheck, lint, Vitest (40 tests across 10 files) & production build (run inside frontend/)
+# Frontend typecheck, lint, Vitest (44 tests across 13 files) & production build (run inside frontend/)
 npm run typecheck
 npm run lint
 npm test -- --run

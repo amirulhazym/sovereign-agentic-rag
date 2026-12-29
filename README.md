@@ -113,7 +113,7 @@ The [earlier Malay QA prototype](https://github.com/amirulhazym/malay-qa-bot-rag
 
 ### System map
 
-[![System architecture from chat to sources, Studio and evaluation (v3.3.0)](docs/diagrams/architecture.svg)](docs/diagrams/architecture.svg)
+[![System architecture from chat to sources, Studio and evaluation (v3.4.0)](docs/diagrams/architecture.svg)](docs/diagrams/architecture.svg)
 
 [Compact Eraser source](docs/diagrams/compact.eraser.txt) · [Detailed Eraser source](docs/diagrams/system.eraser.txt)
 
@@ -216,7 +216,7 @@ These public-demo quotas are owner-specific cost safeguards rather than universa
 
 ## Run locally
 
-The default `main` branch runs **`v3.3.0`** (bilingual routing, quote-aware mixed-scope splitting, cumulative Agentic token budgets, untrusted-history isolation, typed response segments, and unified UI outcome states).
+The `v3.4.0` release candidate builds on `v3.3.0` (`main` @ `6f9463b`) with monotonic stage-span telemetry, split preflight/metered billing, provider-neutral hybrid semantic intent interpretation, bounded pending clarification state (fixing repeated OPR clarification loops), dynamic authorized workspace discovery, role-aware Public Read-Only Studio, fair multi-collection interleaving with honest fallback traces, server-derived `AccessContext`, durable SQLite ingestion jobs, and feature-flagged optional Redis and Neo4j adapters (both `OFF` by default).
 
 ```bash
 git clone https://github.com/amirulhazym/sovereign-agentic-rag.git
@@ -252,21 +252,20 @@ rag-eval --dataset examples/generic_dataset.jsonl --trace-file examples/generic_
 
 ## Verification and open work
 
-Automated software tests verify code behavior and contracts on **`v3.3.0`** (`main` @ [`0d0f860`](https://github.com/amirulhazym/sovereign-agentic-rag/commit/0d0f860e05925fc042e2a5b12886eacb9df9d706)). They are **not** 428 RAG answer-quality evaluations.
+Automated software tests verify code behavior and contracts on **`v3.4.0` RC** (stacked draft PRs `#11`-`#14`, not yet merged to `main`). They are **not** 463 RAG answer-quality evaluations.
 
 | Check | Evidence | Result |
 | --- | --- | --- |
-| Automated CI suite | [CI run 52309009324](https://github.com/amirulhazym/sovereign-agentic-rag/actions/runs/52309009324) | **428 tests passed**: backend (`335`, `ruff` clean), eval (`53`, `ruff` clean), frontend (`40` across 10 files, `tsc` + `eslint` + `next build` clean) |
-| Backend image & smoke | [GHCR run 52309097011](https://github.com/amirulhazym/sovereign-agentic-rag/actions/runs/52309097011) | `linux/amd64` image (`sha256:b9f406925350`) built, smoke-tested on disposable `/data`, and pushed |
-| Public service health | [`/health`](https://agentic-rag-api.go.altare.global/health) · [`/ready`](https://agentic-rag-api.go.altare.global/ready) · [`/api/v1/capabilities`](https://agentic-rag-api.go.altare.global/api/v1/capabilities) | Serves `3.3.0`, `sqlite=ok`, `qdrant=ok`, `llm=ok`, 2 collections, 4 `READY` docs |
-| Targeted live spot checks | Direct browser checks (not formal eval) | Verified BM intro (`10/10 · 25/25` quota unchanged), DR Runbook Tier-1 RPO `<= 5 min` / RTO `<= 15 min` in Agentic Tools, and mixed trivia + OT query refusing trivia while answering `2.0x` |
+| Automated local suite (`v3.4.0` RC) | Full Backend, Eval software, Frontend & Playwright checks | **463 tests passed**: backend (`366`, `ruff` clean), eval (`53`, `ruff` clean), frontend (`44` across 13 files, `tsc` + `eslint` + `next build` clean) |
+| Responsive & accessibility UI (`v3.4.0` RC) | Headless Chromium Playwright across 6 viewports/zooms (`320`, `390`, `768`, `1440`, `844x390`, `200%` text zoom) | `0px` horizontal overflow, `0` console errors, `0` failed network requests; verified dynamic discovery, grounded SSE, honest trace badge, and Public Read-Only Studio without Admin PIN |
+| Zero-cost local Ollama Qwen smoke (`v3.4.0` RC) | `http://localhost:11434/v1` (`Qwen3.8-4B-Distill-GGUF`, `$0.00` cloud spend) | Probe `ok=True` (`295.8 ms`), grounded streaming synthesis verified (`2.0x` + citation), strict semantic schema safely degraded on extra-key output without crashing |
+| Active production deployment (`v3.3.0`, unchanged) | [`/health`](https://agentic-rag-api.go.altare.global/health) · [`/ready`](https://agentic-rag-api.go.altare.global/ready) · [`/api/v1/capabilities`](https://agentic-rag-api.go.altare.global/api/v1/capabilities) | Currently serves `3.3.0` (`sha256:b9f406925350`); `v3.4.0` deployment awaits separate owner approval |
 
 **Open work and honest limitations:**
-- **Formal `v3.3.0` evaluation:** Not yet executed (on hold pending separate owner authorization).
-- **Backup restore rehearsal:** Pre-`v3.3.0` snapshot backup has not yet been independently integrity- or restore-tested; image-only rollback across schema migrations is not verified sufficient alone.
-- **Targeted latency observation:** Two live Agentic Tools traces recorded `26-35s` inside `hybrid_search` on the 4 GiB free container; profiling embedding/retrieval/reranking remains open work.
-- **Fallback pill label:** Multi-collection searches can display a fallback label even when `fallback_applied=false`.
-- **Additional real-device checks:** Physical iOS/Android virtual-keyboard checks, local Ollama Qwen parity checks, and broader colloquial BM/EN multi-turn acceptance remain open.
+- **Live Redis & Neo4j containers:** `UNVERIFIED` on the development workstation (Docker absent on host); all queue, distributed quota fail-closed, provenance traversal, revocation, and outage contracts were verified via deterministic in-process fakes (`REDIS_ENABLED=false` and `GRAPH_RAG_ENABLED=false` by default).
+- **PostgreSQL adapter:** Portability plan documented in [Deployment-PostgreSQL-Plan.md](docs/Deployment-PostgreSQL-Plan.md); NOT shipped or live-tested against PostgreSQL yet.
+- **Production wall-clock retrieval latency:** Step 7's 10-repetition warm local benchmark verified single-embed reuse, conditional 2nd-pass reranking, round-robin fairness, and memoization under synthetic latencies; real Altare container ONNX wall-clock timings require post-merge measurement.
+- **Formal evaluation & physical handheld testing:** Formal `v3.4.0` evaluation remains on hold pending separate owner authorization, and physical iOS/Android virtual-keyboard checks remain open alongside isolated backup restore rehearsal before rollout.
 
 ## What's changed
 
@@ -274,6 +273,7 @@ Detailed release notes live in [CHANGELOG.md](CHANGELOG.md).
 
 | Version | Milestone | Key improvements |
 | :--- | :--- | :--- |
+| **`3.4.0` (RC)** | Conversational intelligence, Public Studio, fair retrieval & durable ingestion ([PR #11](https://github.com/amirulhazym/sovereign-agentic-rag/pull/11)-[PR #14](https://github.com/amirulhazym/sovereign-agentic-rag/pull/14)) | Monotonic `StageSpan` telemetry, atomic metered preflight (`usage_id`), hybrid `SemanticIntentInterpreter`, persistent `pending_clarifications` & OPR/contact guardrails, dynamic `/api/v1/workspace/discovery`, visitor-safe `/api/v1/studio/public/*`, fair round-robin multi-collection retrieval & honest fallback UI (`V331-F02`), `AccessContext`, durable SQLite `ingestion_jobs`, and optional default-OFF Redis & Neo4j adapters (`463` automated tests). |
 | **`3.3.0`** | Conversational policy, bounded budget, typed outcomes ([PR #7](https://github.com/amirulhazym/sovereign-agentic-rag/pull/7), [PR #9](https://github.com/amirulhazym/sovereign-agentic-rag/pull/9)) | Modular EN/BM/rojak routing, quote-aware mixed-intent splitting, FTS5 metadata probe, untrusted-history isolation, cumulative `TokenBudgetLedger`, adaptive reasoning, 9 typed `ResponseSegment`s, unified `turn-outcome.ts`, nullable sessions & provenance (`428` automated tests). |
 | **`3.2.3`** | Agentic Tools protocol & capability routing ([PR #5](https://github.com/amirulhazym/sovereign-agentic-rag/pull/5), [PR #6](https://github.com/amirulhazym/sovereign-agentic-rag/pull/6)) | Structured `assistant.tool_calls` / `role="tool"` replay, fragmented SSE tool delta accumulation, DeepSeek thinking scoping, bounded EN/BM capability help routing (`277` tests). |
 | **`3.2.2`** | Conversational reliability & public demo UX ([PR #1](https://github.com/amirulhazym/sovereign-agentic-rag/pull/1)–[PR #4](https://github.com/amirulhazym/sovereign-agentic-rag/pull/4)) | Shared pre-retrieval router, `Rara` persona, `/api/v1/capabilities`, acronym expansion, `60/hr` anti-abuse split, OpenRouter Decisions v1 in `eval/`, GHCR build workflow. |
@@ -291,7 +291,7 @@ Detailed release notes live in [CHANGELOG.md](CHANGELOG.md).
 | Trace a request or inspect storage | [Architecture](docs/Architecture.md) |
 | Work on chat and Studio | [Frontend setup](frontend/README.md) · [Design system](docs/Design-System.md) · [Visual evidence](docs/Visual-Evidence.md) |
 | Replay an evaluation without API keys | [Evaluation quickstart](eval/README.md) · [Metric definitions](docs/Eval-Subproject.md) · [Pilot notes](docs/Benchmark-Notes.md) |
-| Operate the demo | [Hosting and costs](docs/Deployment-Zero-Cost.md) · [Altare rollout & rollback](docs/Deployment-Altare.md) |
+| Operate the demo | [Hosting and costs](docs/Deployment-Zero-Cost.md) · [Altare rollout & rollback](docs/Deployment-Altare.md) · [PostgreSQL portability plan](docs/Deployment-PostgreSQL-Plan.md) |
 | Contribute and run checks | [Engineering guide](AGENTS.md) |
 
 Built by [Amirulhazym](https://github.com/amirulhazym) · [Earlier Malay QA prototype](https://github.com/amirulhazym/malay-qa-bot-rag)

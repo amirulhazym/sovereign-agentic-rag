@@ -13,6 +13,11 @@
 | [Mobile home](screenshots/chat-mobile-v32.png), [read-only Rara help](screenshots/chat-mobile-v322-readonly-help.png) and [comparison](screenshots/chat-mobile-v322-dr-matrix.png) | `v3.2` / `v3.2.3` | Compare mobile navigation, `v3.2.3` zero-quota Rara capability reply (`"What can you help me with?"`, 390 x 844, captured 2026-12-22), and wide-table scrolling |
 | [Agentic Tools live trace](screenshots/chat-agentic-tools-v323.png) and [grounded citations](screenshots/chat-agentic-tools-v323-citations.png) | `v3.2.3` | Live production `v3.2.3` (`1440 x 900`, captured 2026-12-22) multi-step DeepSeek execution (`list_kb_documents`, `hybrid_search`, `read_document_section`, `0.93` top reranker, `18.19s`) with verified `DR Runbook` page citations |
 
+## `v3.4.0` RC local Playwright & zero-cost verification (`2026-12-29`, disposable seeded fixture)
+
+- **Headless Chromium Playwright (`6/6` viewports):** Verified `320x568`, `390x844`, `768x1024`, `1440x900`, `844x390` landscape, and `1440x900 @ 200%` text scaling against a local Next.js `15.5.29` build and live FastAPI `v3.4.0` backend (`PUBLIC_DEMO_MODE=true`, `STUDIO_DEV_PIN` enabled, `$0.00` fake LLM). All viewports measured `0px` horizontal overflow, `0` console errors, and `0` failed network requests. Verified dynamic discovery (`Explore documents` / `Show me technical examples`), grounded SSE streaming without false `"Fallback applied"` badges, and Public Read-Only Studio rendering `READY` documents and sanitized visitor traces without Admin PIN.
+- **Physical handheld keyboard limitation:** Real iOS Safari and Android Chrome virtual-keyboard checks remain unverified until tested on physical devices after rollout.
+
 ## Targeted `v3.3.0` live production checks (`2026-12-28`, text-verified; not formal eval)
 
 - **Code-switched introduction (`"hai. introduce sikit pasal kau"`):** Short BM introduction returned in both `Fast RAG` and `Agentic Tools` with hosted quota unchanged (`10/10` hourly, `25/25` daily).
