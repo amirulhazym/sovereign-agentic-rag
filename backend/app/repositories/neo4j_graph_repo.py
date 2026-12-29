@@ -42,15 +42,26 @@ MATCH (start:Entity {tenant_id: $tenant_id})
 WHERE toLower(start.name) = toLower($entity_name)
   AND start.collection_id IN $allowed_collections
 MATCH p = (start)-[rels*1..2]->(target:Entity {tenant_id: $tenant_id})
-WHERE target.collection_id IN $allowed_collections
+WHERE ALL(n IN nodes(p) WHERE n.tenant_id = $tenant_id
+    AND n.workspace_id = $workspace_id AND n.collection_id IN $allowed_collections)
   AND ALL(r IN rels WHERE
     r.tenant_id = $tenant_id
     AND r.collection_id IN $allowed_collections
     AND type(r) IN $relation_types
+    AND r.workspace_id = $workspace_id
+    AND ($allowed_documents IS NULL OR r.doc_id IN $allowed_documents)
+    AND r.revision IS NOT NULL AND r.page_number >= 1
     AND r.doc_id IS NOT NULL
     AND r.chunk_id IS NOT NULL
   )
-RETURN start, rels, target
+RETURN start.tenant_id AS tenant_id, length(p) AS hop_count,
+       start.entity_id AS source_id, start.name AS source_name,
+       coalesce(start.disambiguator, '') AS source_disambiguator,
+       type(last(rels)) AS relation_type,
+       target.entity_id AS target_id, target.name AS target_name,
+       coalesce(target.disambiguator, '') AS target_disambiguator,
+       [r IN rels | r { .edge_id, .doc_id, .collection_id, .revision,
+           .page_number, .chunk_id, .effective_date, relation_type: type(r) }] AS edges
 LIMIT $max_results
 """.strip()
 
@@ -266,8 +277,7 @@ class InMemoryGraphRepository:
             if len(dates) > 1:
                 sorted_dates = ", ".join(sorted(dates))
                 conflict_notes.append(
-                    f"Conflicting effective dates ({sorted_dates}) for "
-                    f"{src_id}-[{rel}]->{dst_id}"
+                    f"Conflicting effective dates ({sorted_dates}) for {src_id}-[{rel}]->{dst_id}"
                 )
 
         return {
@@ -289,8 +299,7 @@ class Neo4jGraphRepository:
 
     def __repr__(self) -> str:
         return (
-            f"Neo4jGraphRepository(uri={self._uri!r}, "
-            f"username={self._username!r}, password='***')"
+            f"Neo4jGraphRepository(uri={self._uri!r}, username={self._username!r}, password='***')"
         )
 
     def _ensure_driver(self) -> Any:
@@ -303,9 +312,7 @@ class Neo4jGraphRepository:
                 "Optional package 'neo4j' is not installed. "
                 "Install neo4j>=5.20 to enable GRAPH_RAG_ENABLED."
             ) from exc
-        self._driver = AsyncGraphDatabase.driver(
-            self._uri, auth=(self._username, self._password)
-        )
+        self._driver = AsyncGraphDatabase.driver(self._uri, auth=(self._username, self._password))
         return self._driver
 
     async def ping(self) -> bool:
@@ -331,21 +338,30 @@ class Neo4jGraphRepository:
         max_results: int = 20,
         timeout_seconds: float = 3.0,
     ) -> dict[str, Any]:
-        _ = max_hops
+        statement = READ_ONLY_NEIGHBORHOOD_CYPHER
+        if max_hops <= 1:
+            statement = statement.replace("*1..2", "*1..1")
         allowed_rels = validate_relation_types(relation_types)
         try:
+            from neo4j import Query
+
             driver = self._ensure_driver()
             async with driver.session(default_access_mode="READ") as session:
                 result = await session.run(
-                    READ_ONLY_NEIGHBORHOOD_CYPHER,
+                    Query(statement, timeout=max(0.5, min(10.0, float(timeout_seconds)))),
                     {
                         "tenant_id": access_context.tenant_id,
                         "entity_name": entity_name,
+                        "workspace_id": access_context.workspace_id,
+                        "allowed_documents": (
+                            list(access_context.allowed_document_ids)
+                            if access_context.allowed_document_ids is not None
+                            else None
+                        ),
                         "allowed_collections": list(access_context.allowed_collection_ids),
                         "relation_types": allowed_rels,
                         "max_results": max(1, min(int(max_results), 50)),
                     },
-                    timeout=max(0.5, float(timeout_seconds)),
                 )
                 records = [r.data() async for r in result]
             return {
