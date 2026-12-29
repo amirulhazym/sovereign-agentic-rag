@@ -278,7 +278,7 @@ export function StudioApp() {
   const [checkingPin, setCheckingPin] = useState(true);
   const [pinInput, setPinInput] = useState("");
   const [pinError, setPinError] = useState<string | null>(null);
-  const [showAdminPinForm, setShowAdminPinForm] = useState(false);
+  const [showAdminPinForm, setShowAdminPinForm] = useState(true);
   const [publicOverview, setPublicOverview] = useState<PublicStudioOverviewResponse | null>(null);
   const [publicDocs, setPublicDocs] = useState<PublicStudioDocumentItem[]>([]);
   const [publicPreview, setPublicPreview] = useState<PublicDocumentPreviewResponse | null>(null);
@@ -898,7 +898,7 @@ export function StudioApp() {
                 type="password"
                 value={pinInput}
                 onChange={(e) => setPinInput(e.target.value)}
-                placeholder="Enter Admin PIN"
+                placeholder="Enter Studio PIN"
                 className="flex-1 rounded-lg border border-borderSubtle bg-canvas px-3 py-1.5 font-mono text-xs text-textPrimary focus:border-sovereign focus:outline-none"
               />
               <button
