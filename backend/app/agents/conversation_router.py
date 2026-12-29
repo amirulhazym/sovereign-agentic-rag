@@ -187,9 +187,10 @@ _PRODUCT_HELP_GENERAL_RE = re.compile(
     r"(?:can|could)\s+you\s+(?:help|assist)(?:\s+(?:me|us))?|"
     r"(?:what\s+(?:are|is)\s+|(?:tell\s+me\s+)?about\s+|describe\s+|explain\s+|share\s+|list\s+)?your\s+(?:[a-z]+\s+){0,2}(?:capabilit(?:y|ies)|features?|functions?|abilities|skills|scope|limitations)|"
     r"what\s+you\s+can\s+do|"
-    r"apa(?:kah)?\s+(?:yang\s+)?(?:anda|awak|kamu|kau)\s+boleh\s+(?:bantu|buat|tolong)|"
+    r"apa(?:kah)?(?:\s+benda)?\s+(?:yang\s+)?(?:anda|awak|kamu|kau)\s+boleh\s+(?:bantu|buat|tolong)|"
     r"(?:anda|awak|kamu|kau)\s+boleh\s+(?:bantu|buat|tolong)(?:\s+(?:saya|aku|kami))?\s+apa|"
-    r"apa(?:kah)?\s+(?:yang\s+)?boleh\s+(?:saya|aku|kami)\s+tanya|"
+    r"apa(?:kah)?(?:\s+benda)?\s+(?:yang\s+)?boleh\s+(?:saya|aku|kami)\s+tanya|"
+    r"apa(?:kah)?(?:\s+benda)?\s+(?:yang\s+)?(?:saya|aku|kami)\s+boleh\s+tanya|"
     r"boleh(?:kah)?\s+(?:bantu|tolong)(?:\s+(?:saya|aku|kami))?|"
     r"apa(?:kah)?\s+(?:fungsi|keupayaan|kelebihan|ciri(?:\s+ciri)?)(?:\s+(?:anda|awak|kamu|kau))?|"
     r"(?:boleh\s+|tolong\s+|can\s+you\s+)?(?:explain|terangkan|jelaskan|ceritakan)\s+"
@@ -244,7 +245,9 @@ _WORKSPACE_METADATA_RE = re.compile(
     r"list\s+(?:all\s+)?(?:the\s+)?(?:available\s+)?(?:documents?|docs|files?|collections?)|"
     r"show\s+(?:me\s+)?(?:the\s+)?(?:available\s+)?(?:documents?|docs|files?|collections?)|"
     r"senarai(?:kan)?\s+(?:dokumen|fail|koleksi)|"
-    r"apa\s+(?:dokumen|fail|koleksi)\s+yang\s+(?:ada|tersedia)"
+    r"apa\s+(?:dokumen|fail|koleksi)\s+yang\s+(?:ada|tersedia)|"
+    r"ada\s+(?:dokumen|fail|koleksi)\s+apa(?:\s+(?:saja|je|ya|di\s+sini))?|"
+    r"(?:dokumen|fail|koleksi)\s+apa\s+(?:yang\s+)?(?:ada|tersedia)"
     r")\b",
     flags=re.IGNORECASE,
 )
