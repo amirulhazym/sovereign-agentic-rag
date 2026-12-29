@@ -17,6 +17,7 @@ from app.core.dependencies import (
 from app.core.rate_limiter import (
     DEFAULT_AGENTIC_RESERVE_USD,
     DEFAULT_FAST_RAG_RESERVE_USD,
+    DEFAULT_SEMANTIC_CLASSIFIER_RESERVE_USD,
     InMemoryIPRateLimiter,
     TurnUsageLedger,
     extract_client_ip,
@@ -104,6 +105,35 @@ async def stream_chat(
         and settings.rate_limit_exempt_local_mode
         and not settings.public_demo_mode
     )
+
+    # 3. Metered Semantic Interpretation (Step 2 + Step 3): reserve spend BEFORE invoking LLM!
+    quota = None
+    if prepared.requires_semantic_interpretation:
+        sem_reserve = (
+            0.0
+            if (effective_mode != "CLOUD_API" or bool(byok_key))
+            else DEFAULT_SEMANTIC_CLASSIFIER_RESERVE_USD
+        )
+        quota = await rate_limiter.areserve_stage_spend(
+            client_ip,
+            usage_id=usage_id,
+            stage="semantic_classifier",
+            reserve_cost_usd=sem_reserve,
+            has_byok_key=bool(byok_key),
+            is_local_mode=is_local_exempt,
+            charge_visible_query=True,
+        )
+        usage_ledger.record_stage_reservation(
+            stage="semantic_classifier",
+            reservation_id=quota.reservation_id,
+            reserved_usd=sem_reserve,
+        )
+        prepared = await chat_service.run_semantic_interpretation(
+            prepared,
+            request=payload,
+            byok_override=byok_override,
+        )
+
     # Decouple billing from `needs_evidence`: use validated backend policy decision!
     is_zero_llm_policy = (
         prepared.policy is not None
@@ -111,9 +141,13 @@ async def stream_chat(
         and not prepared.policy.semantic_classifier_used
         and settings.rate_limit_exempt_deterministic_replies
     )
-    if is_zero_llm_policy:
+    needs_generation_stage = (
+        prepared.policy is not None
+        and prepared.policy.inference_requirement != "none"
+    )
+    if is_zero_llm_policy and quota is None:
         quota = await rate_limiter.ainspect(client_ip, has_byok_key=bool(byok_key))
-    else:
+    elif needs_generation_stage:
         is_effective_agentic = (
             prepared.policy is not None
             and prepared.policy.inference_requirement == "agentic_tools"
@@ -142,6 +176,8 @@ async def stream_chat(
             reservation_id=quota.reservation_id,
             reserved_usd=reserve_cost,
         )
+    elif quota is None:
+        quota = await rate_limiter.ainspect(client_ip, has_byok_key=bool(byok_key))
 
     await chat_service.commit_user_turn(
         prepared,
@@ -179,6 +215,8 @@ async def stream_chat(
             persist_session=prepared.persist_session,
             router_ms=prepared.router_ms,
             workspace_probe_ms=prepared.workspace_probe_ms,
+            semantic_ms=prepared.semantic_ms,
+            semantic_fallback_reason=prepared.semantic_fallback_reason,
             quota_consumed=(
                 False
                 if is_zero_llm_policy

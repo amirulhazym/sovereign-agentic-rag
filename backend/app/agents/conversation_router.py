@@ -126,6 +126,7 @@ class ConversationDecision(BaseModel):
     needs_workspace_probe: bool = False
     has_prior_turn: bool = False
     has_prior_grounded: bool = False
+    semantic_topic: str = ""
 
 
 # Only recognize introductions addressed to the assistant. Keep any second
@@ -1178,14 +1179,38 @@ def build_deterministic_reply(
             has_prior_grounded=decision.has_prior_grounded,
         )
 
+    if decision.action == "clarify" and decision.reason_code == "external_current_info_limit":
+        from app.agents.routing.semantic_interpreter import build_external_current_reply
+
+        return build_external_current_reply(
+            decision.semantic_topic,
+            lang,
+            has_greeting=decision.greeting_prefix_stripped,
+        )
+
     if decision.action == "clarify" and decision.reason_code in {
         "uncertain_scope_needs_probe",
         "uncertain_scope_clarification",
+        "semantic_low_confidence_clarify",
+        "semantic_unclear_clarify",
+        "semantic_fallback_provider_error",
+        "semantic_fallback_invalid_output",
     }:
+        topic = decision.semantic_topic.strip()
         if lang == "ms":
+            if topic:
+                return (
+                    f"Boleh jelaskan sedikit tentang **{topic}**? Adakah anda ingin saya "
+                    "semak maklumat berkaitan dalam dokumen ruang kerja anda?"
+                )
             return (
                 "Boleh jelaskan sedikit? Adakah anda ingin bertanya tentang topik dalam "
                 "dokumen ruang kerja anda?"
+            )
+        if topic:
+            return (
+                f"Could you clarify what you need regarding **{topic}**? Would you like me "
+                "to check your workspace documents for it?"
             )
         return (
             "Could you clarify a bit? Are you asking about a topic or policy inside your "

@@ -108,6 +108,9 @@ class Settings(BaseSettings):
     # Switchable monotonic stage-span telemetry (Step 1)
     telemetry_spans_enabled: bool = True
 
+    # Semantic intent routing mode (Step 3): deterministic | hybrid (default) | semantic_first
+    semantic_routing_mode: Literal["deterministic", "hybrid", "semantic_first"] = "hybrid"
+
     # Adaptive reasoning policies (application-level, translated per provider)
     fast_rag_reasoning_mode: Literal["auto", "disabled", "enabled"] = "auto"
     agentic_reasoning_mode: Literal["auto", "disabled", "enabled"] = "auto"

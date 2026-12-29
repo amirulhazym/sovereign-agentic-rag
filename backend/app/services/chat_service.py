@@ -38,6 +38,11 @@ from app.agents.routing.scope import (
     build_out_of_scope_refusal,
     is_earlier_provenance_reference,
 )
+from app.agents.routing.semantic_interpreter import (
+    SemanticIntentInterpreter,
+    SemanticRoutingMode,
+    map_semantic_to_decision,
+)
 from app.core.exceptions import (
     AppError,
     CollectionNotFoundError,
@@ -105,7 +110,12 @@ class PreparedChatTurn:
     persist_session: bool = True
     router_ms: int | None = None
     workspace_probe_ms: int | None = None
+    semantic_ms: int | None = None
+    semantic_fallback_reason: str | None = None
     policy: ConversationPolicyDecision | None = None
+    requires_semantic_interpretation: bool = False
+    valid_session_message_ids: set[str] = field(default_factory=set)
+    prior_collection_id: str = ""
 
 
 def format_sse(event_name: str, payload: BaseModel) -> str:
@@ -258,6 +268,7 @@ class ChatService:
         agentic_reasoning_max_effort: Literal["low", "high", "max"] = "high",
         monotonic_clock: Callable[[], float] = time.perf_counter,
         telemetry_spans_enabled: bool = True,
+        semantic_routing_mode: SemanticRoutingMode = "hybrid",
     ) -> None:
         self._sqlite = sqlite_repo
         self._vectors = vector_repo
@@ -278,6 +289,8 @@ class ChatService:
         self._agentic_reasoning_max_effort = agentic_reasoning_max_effort
         self._clock = monotonic_clock
         self._telemetry_spans_enabled = telemetry_spans_enabled
+        self._semantic_routing_mode: SemanticRoutingMode = semantic_routing_mode
+        self._semantic_interpreter = SemanticIntentInterpreter(clock=monotonic_clock)
 
     async def _build_prior_turn_context(
         self,
@@ -605,6 +618,9 @@ class ChatService:
                 router_ms=router_ms,
                 workspace_probe_ms=workspace_probe_ms,
                 policy=policy,
+                requires_semantic_interpretation=self._should_invoke_semantic(decision),
+                valid_session_message_ids={r.message_id for r in prior_records},
+                prior_collection_id=prior_collection_id,
             )
 
         # 3. Evidence/LLM turns validate collection & provider strictly
@@ -671,7 +687,138 @@ class ChatService:
             router_ms=router_ms,
             workspace_probe_ms=workspace_probe_ms,
             policy=policy,
+            requires_semantic_interpretation=self._should_invoke_semantic(decision),
+            valid_session_message_ids={r.message_id for r in prior_records},
+            prior_collection_id=prior_collection_id,
         )
+
+    def _should_invoke_semantic(self, decision: ConversationDecision) -> bool:
+        """Determine whether metered semantic interpretation should run for this preflight."""
+        if self._semantic_routing_mode == "deterministic":
+            return False
+        if decision.action == "security_refusal" or decision.script_class != "supported":
+            return False
+        if self._semantic_routing_mode == "semantic_first":
+            return True
+        # Default `hybrid`: invoke semantic interpreter on genuinely ambiguous turns
+        return decision.reason_code == "uncertain_scope_clarification"
+
+    async def run_semantic_interpretation(
+        self,
+        prepared: PreparedChatTurn,
+        *,
+        request: ChatStreamRequest,
+        byok_override: BYOKProviderOverride | None = None,
+        pending_clarification_topic: str | None = None,
+    ) -> PreparedChatTurn:
+        """Run metered provider-neutral semantic interpretation after Step 2 reservation.
+
+        Strictly respects private LOCAL_ONPREM isolation (never falls back to CLOUD_API).
+        """
+        if not prepared.requires_semantic_interpretation:
+            return prepared
+
+        ephemeral_client = None
+        llm_provider: LLMProvider | None = None
+        if byok_override is not None:
+            override_cfg = self._llm_registry.resolve_override_config(byok_override)
+            llm_provider, ephemeral_client = self._llm_registry.build_ephemeral_adapter(
+                override_cfg
+            )
+        else:
+            # Strict private isolation: LOCAL_ONPREM only reads LOCAL_ONPREM; NEVER CLOUD_API!
+            llm_provider = self._llm_providers.get(prepared.mode)
+
+        if llm_provider is None:
+            prepared.semantic_fallback_reason = "semantic_fallback_provider_unavailable"
+            return prepared
+
+        try:
+            all_cols = await self._sqlite.list_collections()
+            authorized_topics = [
+                friendly_collection_name(c.id, c.name) for c in all_cols
+            ]
+            recent_lines = [
+                f"{'User' if m.role == 'user' else 'Assistant'}: {m.content[:160]}"
+                for m in prepared.chat_history[-4:]
+                if m.role in {"user", "assistant"} and m.content.strip()
+            ]
+            outcome = await self._semantic_interpreter.interpret(
+                llm_provider=llm_provider,
+                user_message=request.question,
+                authorized_topics=authorized_topics,
+                recent_context=recent_lines,
+                pending_clarification_topic=pending_clarification_topic,
+                valid_session_message_ids=prepared.valid_session_message_ids,
+            )
+        finally:
+            if ephemeral_client is not None:
+                await ephemeral_client.aclose()
+
+        prepared.semantic_ms = outcome.latency_ms
+        if not outcome.ok or outcome.result is None:
+            prepared.semantic_fallback_reason = outcome.fallback_reason
+            # Preserve safe deterministic preflight decision while billing classifier call
+            prepared.policy = build_policy_decision(
+                action=prepared.decision.action,
+                intent_route=prepared.decision.intent_route,
+                language=prepared.decision.language,
+                reason_code=prepared.decision.reason_code,
+                needs_evidence=prepared.decision.needs_evidence,
+                social_subtype=prepared.decision.social_subtype,
+                rag_mode=request.rag_mode,
+                inference_mode=prepared.mode,
+                has_byok_key=bool(byok_override and byok_override.api_key),
+                fast_reasoning_mode=self._fast_reasoning_mode,
+                agentic_reasoning_mode=self._agentic_reasoning_mode,
+                fast_reasoning_max_effort=self._fast_reasoning_max_effort,
+                agentic_reasoning_max_effort=self._agentic_reasoning_max_effort,
+                semantic_classifier_used=True,
+            )
+            return prepared
+
+        explicit_scope = request.collection_id not in {"auto", "all"}
+        mapped_decision = map_semantic_to_decision(
+            outcome.result,
+            original_text=request.question,
+            scope="auto" if not explicit_scope else request.collection_id,
+            has_prior_turn=bool(prepared.chat_history),
+            has_prior_grounded=bool(prepared.prior_ctx.prior_grounded_answer),
+        )
+        prepared.decision = mapped_decision
+        prepared.policy = build_policy_decision(
+            action=mapped_decision.action,
+            intent_route=mapped_decision.intent_route,
+            language=mapped_decision.language,
+            reason_code=mapped_decision.reason_code,
+            needs_evidence=mapped_decision.needs_evidence,
+            social_subtype=mapped_decision.social_subtype,
+            rag_mode=request.rag_mode,
+            inference_mode=prepared.mode,
+            has_byok_key=bool(byok_override and byok_override.api_key),
+            fast_reasoning_mode=self._fast_reasoning_mode,
+            agentic_reasoning_mode=self._agentic_reasoning_mode,
+            fast_reasoning_max_effort=self._fast_reasoning_max_effort,
+            agentic_reasoning_max_effort=self._agentic_reasoning_max_effort,
+            semantic_classifier_used=True,
+        )
+
+        # If semantic interpretation upgraded the turn to require retrieval, resolve collection now
+        if mapped_decision.needs_evidence and prepared.collection is None:
+            if explicit_scope:
+                prepared.collection = await self._sqlite.get_collection(request.collection_id)
+            else:
+                cols = await self._sqlite.list_collections()
+                if not cols:
+                    raise CollectionNotFoundError(request.collection_id)
+                selection_query = mapped_decision.factual_subquery or request.question
+                prepared.collection = await auto_select_collection(
+                    question=selection_query,
+                    collections=cols,
+                    sqlite_repo=self._sqlite,
+                    embedding_provider=self._embedder,
+                )
+        return prepared
 
     async def commit_user_turn(
         self,
@@ -780,6 +927,8 @@ class ChatService:
         persist_session: bool = True,
         router_ms: int | None = None,
         workspace_probe_ms: int | None = None,
+        semantic_ms: int | None = None,
+        semantic_fallback_reason: str | None = None,
         quota_consumed: bool | None = None,
         policy: ConversationPolicyDecision | None = None,
         request_id: str = "",
@@ -826,6 +975,15 @@ class ChatService:
                 parent_stage="routing",
                 start_ms=probe_start,
                 end_ms=probe_start + workspace_probe_ms,
+            )
+        if semantic_ms is not None:
+            sem_start = (resolved_router_ms or 0) + (workspace_probe_ms or 0)
+            recorder.record_manual_span(
+                stage="semantic_interpretation",
+                parent_stage="routing",
+                start_ms=sem_start,
+                end_ms=sem_start + semantic_ms,
+                fallback_reason=semantic_fallback_reason,
             )
 
         # Zero-LLM deterministic path shared across BOTH Fast RAG and Agentic Tools
@@ -999,6 +1157,7 @@ class ChatService:
                 ),
                 workspace_probe_ms=workspace_probe_ms,
                 router_ms=resolved_router_ms,
+                semantic_ms=semantic_ms,
                 embedding_ms=None,
                 retrieval_ms=None,
                 reranker_ms=None,
@@ -1014,11 +1173,30 @@ class ChatService:
                 reasoning_mode="none",
                 reasoning_effort="none",
                 estimated_cost_usd=0.0,
-                cost_source="zero_deterministic",
-                quota_consumed=False if quota_consumed is None else quota_consumed,
+                cost_source=(
+                    "estimated"
+                    if (policy is not None and policy.semantic_classifier_used)
+                    else "zero_deterministic"
+                ),
+                quota_consumed=(
+                    True
+                    if (
+                        policy is not None
+                        and policy.semantic_classifier_used
+                        and policy.billing_responsibility == "hosted_quota"
+                    )
+                    else (False if quota_consumed is None else quota_consumed)
+                ),
                 cold_start=None,
                 spans=recorder.spans,
             )
+            if (
+                usage_ledger is not None
+                and self._rate_limiter is not None
+                and mode == "CLOUD_API"
+                and (byok_override is None or not byok_override.api_key)
+            ):
+                await usage_ledger.reconcile_once(self._rate_limiter, stage_actual_costs={})
 
             det_segment_type: Literal[
                 "social_text",
@@ -1591,6 +1769,7 @@ class ChatService:
                         response_provenance=computed_provenance,
                         workspace_probe_ms=workspace_probe_ms,
                         router_ms=resolved_router_ms,
+                        semantic_ms=semantic_ms,
                         embedding_ms=None,
                         retrieval_ms=retrieval_ms_total,
                         reranker_ms=reranker_ms_total,
