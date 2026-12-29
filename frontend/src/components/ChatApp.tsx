@@ -43,7 +43,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AutoHideEvidenceDrawer } from "@/components/AutoHideEvidenceDrawer";
 import { DocumentUploader } from "@/components/DocumentUploader";
 import { formatFriendlyDocLabel, MarkdownAnswer } from "@/components/MarkdownAnswer";
-import { resolveTurnOutcome, shouldShowNoVerifiedMatchesCard } from "@/lib/turn-outcome";
+import {
+  buildCollapsedTraceSummary,
+  resolveTurnOutcome,
+  shouldShowNoVerifiedMatchesCard,
+} from "@/lib/turn-outcome";
 import { ProviderSettingsDrawer } from "@/components/ProviderSettingsDrawer";
 import {
   ApiClientError,
@@ -384,52 +388,24 @@ function extractRewrittenQueries(turn: ChatTurn): string[] {
 }
 
 function buildCollapsedTraceLabel(turn: ChatTurn): string {
-  const sourceCount = turn.citations.length;
-  const sourceWord = sourceCount === 1 ? "source" : "sources";
   const checkedNames =
     turn.searchedCollectionNames && turn.searchedCollectionNames.length > 0
       ? turn.searchedCollectionNames
       : turn.routedCollectionName
         ? [turn.routedCollectionName]
         : [];
-
-  const outcome = resolveTurnOutcome(turn);
-  if (outcome === "grounded_transform") {
-    return sourceCount > 0
-      ? `Explained previous answer · Verified (${sourceCount} ${sourceWord})`
-      : "Explained previous answer";
-  }
-  if (
-    outcome === "social" ||
-    outcome === "product_metadata" ||
-    outcome === "clarification" ||
-    outcome === "out_of_scope" ||
-    outcome === "security_refusal"
-  ) {
-    return "Direct response";
-  }
-  if (outcome === "budget_exhausted") {
-    return "Budget limit reached";
-  }
-  if (turn.intentRoute === "direct") {
-    return "Direct response";
-  }
-  if (turn.fallbackApplied || checkedNames.length > 1) {
-    const count = Math.max(checkedNames.length, turn.searchedCollections?.length ?? 2);
-    return outcome === "no_verified_matches"
-      ? `Checked ${count} collections · 0 verified matches`
-      : `Checked ${count} collections · Fallback applied`;
-  }
-  const scopeLabel = checkedNames[0] || "Workspace";
-  if (outcome === "no_verified_matches") {
-    return `Searched ${scopeLabel} · 0 verified matches`;
-  }
-  if (outcome === "retrieved_references") {
-    return `Searched ${scopeLabel} · Retrieved references (${sourceCount} ${sourceWord})`;
-  }
-  return sourceCount > 0
-    ? `Searched ${scopeLabel} · Verified (${sourceCount} ${sourceWord})`
-    : `Searched ${scopeLabel}`;
+  const toolCount = (turn.agentTrace ?? []).filter(
+    (s) => s.node.startsWith("Tool:") && s.status === "completed",
+  ).length;
+  return buildCollapsedTraceSummary({
+    citationsCount: turn.citations.length,
+    outcome: resolveTurnOutcome(turn),
+    searchedCollectionNames: checkedNames,
+    searchedCollectionsCount: turn.searchedCollections?.length ?? checkedNames.length,
+    fallbackApplied: Boolean(turn.fallbackApplied),
+    intentRoute: turn.intentRoute,
+    toolCount,
+  });
 }
 
 function groupSessionsByDate(sessions: ChatSessionRead[]): Array<{

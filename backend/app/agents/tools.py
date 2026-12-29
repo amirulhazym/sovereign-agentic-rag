@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import Any
 
@@ -159,6 +160,8 @@ class AgenticToolBox:
         allowed_collection_ids: list[str],
         language_filter: str | None = None,
         doc_type_filter: str | None = None,
+        tau_high: float = 0.65,
+        search_timeout_seconds: float | None = None,
     ) -> None:
         self._sqlite = sqlite_repo
         self._vectors = vector_repo
@@ -167,7 +170,10 @@ class AgenticToolBox:
         self._allowed = list(dict.fromkeys(allowed_collection_ids))
         self._language_filter = language_filter
         self._doc_type_filter = doc_type_filter
+        self._tau_high = float(tau_high)
+        self._search_timeout_seconds = search_timeout_seconds
         self._parents_by_id: dict[str, ScoredParent] = {}
+        self._request_search_cache: dict[tuple[Any, ...], dict[str, Any]] = {}
         self.searched_collections: list[str] = []
 
     @property
@@ -255,34 +261,116 @@ class AgenticToolBox:
         top_k = max(1, min(int(args.get("top_k") or 5), 8))
         doc_type = args.get("doc_type") or self._doc_type_filter
 
+        # Request-local memoization keyed strictly by authorized scope + filters + query
+        cache_key = (
+            tuple(sorted(scope)),
+            self._language_filter,
+            doc_type,
+            top_k,
+            query.lower(),
+        )
+        cached = self._request_search_cache.get(cache_key)
+        if cached is not None:
+            return cached
+
         effective_query = expand_retrieval_query(query)
-        dense_vecs = await self._embedder.embed_dense([effective_query])
-        sparse_vecs = await self._embedder.embed_sparse([effective_query])
+        # Single dense+sparse embedding reused across ALL collections in scope
+        dense_vecs, sparse_vecs = await asyncio.gather(
+            self._embedder.embed_dense([effective_query]),
+            self._embedder.embed_sparse([effective_query]),
+        )
         dense_vec = dense_vecs[0]
         sparse_vec = sparse_vecs[0]
 
-        parent_ids: list[str] = []
+        per_collection_hits: dict[str, list[Any]] = {}
+        timed_out_collections: list[str] = []
+        per_col_limit = max(top_k * 3, 12)
+
         for col_id in scope:
             if col_id not in self.searched_collections:
                 self.searched_collections.append(col_id)
-            hits = await self._vectors.hybrid_search(
+            coro = self._vectors.hybrid_search(
                 collection_id=col_id,
                 dense_vector=dense_vec,
                 sparse_vector=sparse_vec,
-                top_k=max(top_k * 3, 12),
+                top_k=per_col_limit,
                 language=self._language_filter,
                 doc_type=doc_type,
             )
-            for hit in hits:
-                if hit.parent_id not in parent_ids:
-                    parent_ids.append(hit.parent_id)
+            try:
+                if self._search_timeout_seconds is not None:
+                    hits = await asyncio.wait_for(coro, timeout=self._search_timeout_seconds)
+                else:
+                    hits = await coro
+            except TimeoutError:
+                timed_out_collections.append(col_id)
+                hits = []
+            per_collection_hits[col_id] = list(hits)
 
-        if not parent_ids:
-            return {"query": query, "hits": []}
+        # Fair round-robin interleaving across collections BEFORE capping at 20 unique parents
+        # so collection order NEVER starves strong hits in later collections (Step 7).
+        max_candidates = 20
+        interleaved_parent_ids: list[str] = []
+        seen_identity: set[tuple[str, str, str]] = set()
+        queues = [list(per_collection_hits.get(cid, [])) for cid in scope]
+        while len(interleaved_parent_ids) < max_candidates and any(queues):
+            for q in queues:
+                if not q:
+                    continue
+                hit = q.pop(0)
+                if hit.collection_id not in scope:
+                    continue
+                identity = (hit.collection_id, hit.doc_id, hit.parent_id)
+                if identity in seen_identity:
+                    continue
+                seen_identity.add(identity)
+                interleaved_parent_ids.append(hit.parent_id)
+                if len(interleaved_parent_ids) >= max_candidates:
+                    break
 
-        parents = await self._sqlite.get_parent_chunks_by_ids(parent_ids[:20])
+        if not interleaved_parent_ids:
+            empty_result: dict[str, Any] = {
+                "query": query,
+                "hits": [],
+                "search_incomplete": bool(timed_out_collections),
+                "timed_out_collections": timed_out_collections,
+            }
+            if not timed_out_collections:
+                self._request_search_cache[cache_key] = empty_result
+            return empty_result
+
+        raw_parents = await self._sqlite.get_parent_chunks_by_ids(interleaved_parent_ids)
+        # Re-verify collection authorization and READY status before ranking/hydration
+        ready_doc_ids: set[str] = set()
+        for col_id in scope:
+            for d in await self._sqlite.list_collection_documents(col_id):
+                if d.status == DocumentStatus.READY:
+                    ready_doc_ids.add(d.doc_id)
+        parents = [
+            p
+            for p in raw_parents
+            if p.collection_id in scope and p.doc_id in ready_doc_ids
+        ]
+        if not parents:
+            return {
+                "query": query,
+                "hits": [],
+                "search_incomplete": bool(timed_out_collections),
+                "timed_out_collections": timed_out_collections,
+            }
+
         ranked = await self._reranker.rerank(query, parents, top_k=len(parents))
-        if effective_query != query:
+        top_pass1_score = ranked[0].score if ranked else 0.0
+        # Conditional 2nd rerank pass ONLY when expansion differs AND pass 1 is below tau_high
+        def _rank_key(sp: ScoredParent) -> tuple[float, str, str, str]:
+            return (
+                -sp.score,
+                sp.parent.collection_id,
+                sp.parent.doc_id,
+                sp.parent.parent_id,
+            )
+
+        if effective_query != query and top_pass1_score < self._tau_high:
             expanded_ranked = await self._reranker.rerank(
                 effective_query, parents, top_k=len(parents)
             )
@@ -291,7 +379,9 @@ class AgenticToolBox:
                 pid = sp.parent.parent_id
                 if pid not in best_by_pid or sp.score > best_by_pid[pid].score:
                     best_by_pid[pid] = sp
-            ranked = sorted(best_by_pid.values(), key=lambda x: x.score, reverse=True)
+            ranked = sorted(best_by_pid.values(), key=_rank_key)
+        else:
+            ranked = sorted(ranked, key=_rank_key)
         ranked = ranked[:top_k]
 
         hits_out: list[dict[str, Any]] = []
@@ -312,7 +402,15 @@ class AgenticToolBox:
                     "snippet": snippet,
                 }
             )
-        return {"query": query, "hits": hits_out}
+        result_payload: dict[str, Any] = {
+            "query": query,
+            "hits": hits_out,
+            "search_incomplete": bool(timed_out_collections),
+            "timed_out_collections": timed_out_collections,
+        }
+        if not timed_out_collections:
+            self._request_search_cache[cache_key] = result_payload
+        return result_payload
 
     async def _read_document_section(self, args: dict[str, Any]) -> dict[str, Any]:
         doc_id = str(args.get("doc_id") or "").strip()
