@@ -223,7 +223,7 @@ class LocalOnPremLLMAdapter:
                     "messages": payload_messages,
                     "stream": False,
                     "think": False,
-                    "format": "json",
+                    "format": schema.model_json_schema(),
                     "options": {
                         "temperature": 0.0,
                         "num_ctx": self._num_ctx,
