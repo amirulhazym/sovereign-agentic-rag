@@ -434,6 +434,61 @@ export interface StudioPinVerifyResponse {
   auth_token?: string | null;
 }
 
+export interface PublicStudioDocumentItem {
+  doc_id: string;
+  collection_id: string;
+  filename: string;
+  doc_type: string;
+  language: string;
+  page_count: number;
+  chunk_count: number;
+  created_at: string;
+}
+
+export interface PublicDocumentPageSnippet {
+  page_number: number;
+  section_header: string;
+  breadcrumb: string;
+  snippet: string;
+}
+
+export interface PublicDocumentPreviewResponse {
+  doc_id: string;
+  collection_id: string;
+  filename: string;
+  page_count: number;
+  pages: PublicDocumentPageSnippet[];
+}
+
+export interface PublicTraceSummary {
+  trace_id: string;
+  session_id: string;
+  collection_id: string;
+  inference_mode: string;
+  intent_route: string;
+  searched_collections: string[];
+  fallback_applied: boolean;
+  citation_count: number;
+  refusal_triggered: boolean;
+  total_latency_ms: number;
+  tool_names: string[];
+  created_at: string;
+}
+
+export interface PublicStudioOverviewResponse {
+  app_version: string;
+  public_demo_mode: boolean;
+  studio_mode: "public_readonly" | "admin";
+  accessible_collection_count: number;
+  ready_document_count: number;
+  published_eval_summary: {
+    generated_at: string;
+    sample_count: number;
+    pass_rate: number;
+    judge_count: number;
+  } | null;
+}
+
 export interface ReadinessResponse {
   status: "ready" | "degraded";
   checks: Record<string, string>;

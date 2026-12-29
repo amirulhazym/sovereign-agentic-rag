@@ -41,6 +41,10 @@ import {
   fetchDocumentChunks,
   fetchProviderPresets,
   fetchProviderQuota,
+  fetchPublicDocumentPreview,
+  fetchPublicStudioDocuments,
+  fetchPublicStudioOverview,
+  fetchPublicStudioTraces,
   fetchStudioEvalReports,
   fetchStudioFeedback,
   fetchStudioHealth,
@@ -76,6 +80,10 @@ import type {
   InferenceMode,
   LanguageCode,
   NodeStatusEventPayload,
+  PublicDocumentPreviewResponse,
+  PublicStudioDocumentItem,
+  PublicStudioOverviewResponse,
+  PublicTraceSummary,
   RagMode,
   RateLimitQuotaStatus,
   SessionBYOKConfig,
@@ -270,6 +278,11 @@ export function StudioApp() {
   const [checkingPin, setCheckingPin] = useState(true);
   const [pinInput, setPinInput] = useState("");
   const [pinError, setPinError] = useState<string | null>(null);
+  const [showAdminPinForm, setShowAdminPinForm] = useState(false);
+  const [publicOverview, setPublicOverview] = useState<PublicStudioOverviewResponse | null>(null);
+  const [publicDocs, setPublicDocs] = useState<PublicStudioDocumentItem[]>([]);
+  const [publicPreview, setPublicPreview] = useState<PublicDocumentPreviewResponse | null>(null);
+  const [publicTraces, setPublicTraces] = useState<PublicTraceSummary[]>([]);
 
   // Shared collections & evidence drawer
   const [collections, setCollections] = useState<CollectionRead[]>([]);
@@ -436,6 +449,24 @@ export function StudioApp() {
     setLoadingHealth(false);
   }, []);
 
+  const loadPublicStudioData = useCallback(async () => {
+    const [ovRes, docsRes, trRes] = await Promise.allSettled([
+      fetchPublicStudioOverview(),
+      fetchPublicStudioDocuments(),
+      fetchPublicStudioTraces(20),
+    ]);
+    if (ovRes.status === "fulfilled") setPublicOverview(ovRes.value);
+    if (docsRes.status === "fulfilled") {
+      setPublicDocs(docsRes.value);
+      if (docsRes.value.length > 0) {
+        void fetchPublicDocumentPreview(docsRes.value[0].doc_id)
+          .then(setPublicPreview)
+          .catch(() => {});
+      }
+    }
+    if (trRes.status === "fulfilled") setPublicTraces(trRes.value);
+  }, []);
+
   const loadBootstrap = useCallback(async () => {
     setCheckingPin(true);
     try {
@@ -445,6 +476,7 @@ export function StudioApp() {
       setCheckingPin(false);
       if (!pinRes.authorized) {
         setLoadingHealth(false);
+        await loadPublicStudioData();
         return;
       }
       await loadProtectedStudioData();
@@ -458,7 +490,7 @@ export function StudioApp() {
         "Unable to reach the Studio PIN service right now. Check the API connection and retry.",
       );
     }
-  }, [loadProtectedStudioData]);
+  }, [loadProtectedStudioData, loadPublicStudioData]);
 
   useEffect(() => {
     if (new URLSearchParams(window.location.search).get("tab") === "kb") setActiveTab("kb");
@@ -819,39 +851,188 @@ export function StudioApp() {
 
   if (pinRequired && !pinAuthorized) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-canvas p-4 text-textPrimary">
-        <form
-          onSubmit={(e) => void handlePinSubmit(e)}
-          className="w-full max-w-sm space-y-4 rounded-2xl border border-borderSubtle bg-surface p-6 shadow-2xl"
-        >
-          <div className="flex items-center gap-2">
-            <Lock className="h-5 w-5 text-sovereign" aria-hidden="true" />
-            <h1 className="text-base font-semibold">Developer Studio PIN</h1>
-          </div>
-          <p className="text-xs text-textSecondary">
-            Enter the local `STUDIO_DEV_PIN` configured in `.env` to unlock glass-box developer
-            controls.
-          </p>
-          <input
-            type="password"
-            value={pinInput}
-            onChange={(e) => setPinInput(e.target.value)}
-            placeholder="Enter Studio PIN"
-            className="w-full rounded-lg border border-borderSubtle bg-canvas px-3 py-2 font-mono text-sm text-textPrimary focus:border-sovereign focus:outline-none"
-          />
-          {pinError && <p className="text-xs text-danger">{pinError}</p>}
-          <div className="flex items-center justify-between">
-            <Link href="/chat" className="text-xs text-textSecondary hover:text-textPrimary">
-              &lt;- Back to Chat
-            </Link>
-            <button
-              type="submit"
-              className="rounded-lg bg-sovereign px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-400"
+      <div className="studio flex min-h-screen flex-col bg-canvas text-textPrimary">
+        <header className="flex flex-wrap items-center justify-between gap-3 border-b border-borderSubtle bg-surface px-4 py-3">
+          <div className="flex items-center gap-3">
+            <Link
+              href="/chat"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-borderSubtle bg-canvas px-2.5 py-1.5 text-xs font-medium text-textSecondary transition hover:border-sovereign/50 hover:text-textPrimary"
             >
-              Unlock Studio
-            </button>
+              <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Back to Chat</span>
+            </Link>
+            <div>
+              <div className="flex items-center gap-2">
+                <Terminal className="h-4 w-4 text-sovereign" aria-hidden="true" />
+                <h1 className="text-base font-semibold">Knowledge Base &amp; Public Studio</h1>
+                <span className="rounded bg-sovereign/15 px-2 py-0.5 font-mono text-[10px] font-medium text-sovereign">
+                  Read-only
+                </span>
+              </div>
+              <p className="text-[11px] text-textSecondary">
+                Public visitor view: authorized READY documents and your own sanitized traces.
+              </p>
+            </div>
           </div>
-        </form>
+          <button
+            type="button"
+            onClick={() => setShowAdminPinForm((prev) => !prev)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-borderSubtle bg-canvas px-3 py-1.5 text-xs font-medium text-textSecondary hover:border-sovereign/50 hover:text-textPrimary"
+          >
+            <Lock className="h-3.5 w-3.5 text-sovereign" aria-hidden="true" />
+            <span>{showAdminPinForm ? "Hide Admin PIN" : "Admin Unlock"}</span>
+          </button>
+        </header>
+
+        {showAdminPinForm && (
+          <div className="border-b border-borderSubtle bg-surface/80 px-4 py-3">
+            <form
+              onSubmit={(e) => void handlePinSubmit(e)}
+              className="mx-auto flex max-w-2xl flex-wrap items-center gap-2"
+            >
+              <label htmlFor="studio-admin-pin" className="text-xs font-medium text-textSecondary">
+                Developer Studio PIN:
+              </label>
+              <input
+                id="studio-admin-pin"
+                type="password"
+                value={pinInput}
+                onChange={(e) => setPinInput(e.target.value)}
+                placeholder="Enter Admin PIN"
+                className="flex-1 rounded-lg border border-borderSubtle bg-canvas px-3 py-1.5 font-mono text-xs text-textPrimary focus:border-sovereign focus:outline-none"
+              />
+              <button
+                type="submit"
+                className="rounded-lg bg-sovereign px-3.5 py-1.5 text-xs font-semibold text-white"
+              >
+                Unlock Studio
+              </button>
+              {pinError && (
+                <p role="alert" className="w-full text-xs text-danger">
+                  {pinError}
+                </p>
+              )}
+            </form>
+          </div>
+        )}
+
+        <main className="mx-auto grid w-full max-w-6xl flex-1 gap-4 p-4 lg:grid-cols-12">
+          <section
+            aria-label="Authorized documents"
+            className="space-y-3 rounded-2xl border border-borderSubtle bg-surface p-4 lg:col-span-5"
+          >
+            <div className="flex items-center justify-between">
+              <h2 className="text-sm font-semibold">Indexed Documents</h2>
+              <span className="font-mono text-[11px] text-textSecondary">
+                {publicOverview?.ready_document_count ?? publicDocs.length} READY
+              </span>
+            </div>
+            {publicDocs.length === 0 ? (
+              <p className="text-xs text-textSecondary">
+                No indexed documents available in this public workspace scope.
+              </p>
+            ) : (
+              <ul className="space-y-2">
+                {publicDocs.map((doc) => (
+                  <li key={doc.doc_id}>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void fetchPublicDocumentPreview(doc.doc_id)
+                          .then(setPublicPreview)
+                          .catch(() => {});
+                      }}
+                      className={`w-full rounded-xl border p-3 text-left transition ${
+                        publicPreview?.doc_id === doc.doc_id
+                          ? "border-sovereign bg-sovereign/5"
+                          : "border-borderSubtle bg-canvas hover:border-sovereign/40"
+                      }`}
+                    >
+                      <p className="truncate text-xs font-semibold text-textPrimary">
+                        {doc.filename}
+                      </p>
+                      <p className="mt-0.5 font-mono text-[10px] text-textSecondary">
+                        {doc.collection_id} · {doc.page_count} pages · {doc.doc_type.toUpperCase()}
+                      </p>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+
+            {publicOverview?.published_eval_summary && (
+              <div className="rounded-xl border border-borderSubtle bg-canvas p-3 text-xs">
+                <p className="font-semibold text-textPrimary">Published Evaluation Summary</p>
+                <p className="mt-1 font-mono text-[11px] text-textSecondary">
+                  Samples: {publicOverview.published_eval_summary.sample_count} · Pass rate:{" "}
+                  {(publicOverview.published_eval_summary.pass_rate * 100).toFixed(1)}%
+                </p>
+              </div>
+            )}
+          </section>
+
+          <section
+            aria-label="Document preview and your sanitized traces"
+            className="space-y-4 lg:col-span-7"
+          >
+            <div className="rounded-2xl border border-borderSubtle bg-surface p-4">
+              <h2 className="text-sm font-semibold">
+                {publicPreview ? `Document Preview: ${publicPreview.filename}` : "Document Preview"}
+              </h2>
+              {publicPreview && publicPreview.pages.length > 0 ? (
+                <div className="mt-3 space-y-2.5">
+                  {publicPreview.pages.map((pg, idx) => (
+                    <article
+                      key={`${pg.page_number}-${idx}`}
+                      className="rounded-xl border border-borderSubtle bg-canvas p-3"
+                    >
+                      <div className="flex items-center justify-between gap-2 font-mono text-[10px] text-textSecondary">
+                        <span>{pg.section_header || pg.breadcrumb}</span>
+                        <span>Page {pg.page_number}</span>
+                      </div>
+                      <p className="mt-1.5 whitespace-pre-wrap text-xs leading-relaxed text-textPrimary">
+                        {pg.snippet}
+                      </p>
+                    </article>
+                  ))}
+                </div>
+              ) : (
+                <p className="mt-2 text-xs text-textSecondary">
+                  Select an authorized document to inspect sanitized page excerpts.
+                </p>
+              )}
+            </div>
+
+            <div className="rounded-2xl border border-borderSubtle bg-surface p-4">
+              <h2 className="text-sm font-semibold">Your Recent Traces (Sanitized)</h2>
+              {publicTraces.length === 0 ? (
+                <p className="mt-2 text-xs text-textSecondary">
+                  Your session has no recorded execution traces yet. Ask a question in Chat to view
+                  your own sanitized timing and tool summary here.
+                </p>
+              ) : (
+                <ul className="mt-2 space-y-2">
+                  {publicTraces.map((tr) => (
+                    <li
+                      key={tr.trace_id}
+                      className="rounded-xl border border-borderSubtle bg-canvas p-3 text-xs"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px]">
+                        <span className="font-semibold text-textPrimary">{tr.intent_route}</span>
+                        <span className="text-textSecondary">{tr.total_latency_ms} ms</span>
+                      </div>
+                      <p className="mt-1 font-mono text-[10px] text-textSecondary">
+                        Sources: {tr.citation_count} · Tools:{" "}
+                        {tr.tool_names.length > 0 ? tr.tool_names.join(", ") : "none"} · Fallback:{" "}
+                        {tr.fallback_applied ? "yes" : "no"}
+                      </p>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          </section>
+        </main>
       </div>
     );
   }

@@ -12,6 +12,10 @@ import type {
   MessageFeedbackRead,
   ProviderPresetsResponse,
   ProviderTestResponse,
+  PublicDocumentPreviewResponse,
+  PublicStudioDocumentItem,
+  PublicStudioOverviewResponse,
+  PublicTraceSummary,
   RateLimitQuotaStatus,
   ReadinessResponse,
   RuntimeCapabilities,
@@ -413,6 +417,61 @@ export function fetchStudioHealth(
   fetchFn?: typeof fetch,
 ): Promise<StudioHealthResponse> {
   return requestJson<StudioHealthResponse>("/api/v1/studio/health", {}, baseUrl, fetchFn);
+}
+
+export function fetchPublicStudioOverview(
+  baseUrl?: string,
+  fetchFn?: typeof fetch,
+): Promise<PublicStudioOverviewResponse> {
+  return requestJson<PublicStudioOverviewResponse>(
+    "/api/v1/studio/public/overview",
+    {},
+    baseUrl,
+    fetchFn,
+  );
+}
+
+export function fetchPublicStudioDocuments(
+  collectionId?: string,
+  baseUrl?: string,
+  fetchFn?: typeof fetch,
+): Promise<PublicStudioDocumentItem[]> {
+  const qs =
+    collectionId && collectionId !== "auto"
+      ? `?collection_id=${encodeURIComponent(collectionId)}`
+      : "";
+  return requestJson<PublicStudioDocumentItem[]>(
+    `/api/v1/studio/public/documents${qs}`,
+    {},
+    baseUrl,
+    fetchFn,
+  );
+}
+
+export function fetchPublicDocumentPreview(
+  docId: string,
+  baseUrl?: string,
+  fetchFn?: typeof fetch,
+): Promise<PublicDocumentPreviewResponse> {
+  return requestJson<PublicDocumentPreviewResponse>(
+    `/api/v1/studio/public/documents/${encodeURIComponent(docId)}/preview`,
+    {},
+    baseUrl,
+    fetchFn,
+  );
+}
+
+export function fetchPublicStudioTraces(
+  limit = 20,
+  baseUrl?: string,
+  fetchFn?: typeof fetch,
+): Promise<PublicTraceSummary[]> {
+  return requestJson<PublicTraceSummary[]>(
+    `/api/v1/studio/public/traces?limit=${limit}`,
+    {},
+    baseUrl,
+    fetchFn,
+  );
 }
 
 export async function verifyStudioPin(

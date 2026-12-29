@@ -1755,6 +1755,38 @@ class SQLiteRepository:
                     )
                 )
 
+    async def list_visitor_execution_traces(
+        self,
+        *,
+        visitor_id: str,
+        session_id: str | None = None,
+        limit: int = 30,
+    ) -> list[ExecutionTraceRead]:
+        """Return execution traces strictly owned by `visitor_id` (empty if visitor_id blank)."""
+        if not visitor_id:
+            return []
+        async with self._session_factory() as session:
+            stmt = (
+                select(ExecutionTraceORM)
+                .where(ExecutionTraceORM.visitor_id == visitor_id)
+                .order_by(ExecutionTraceORM.created_at.desc())
+                .limit(limit)
+            )
+            if session_id:
+                stmt = stmt.where(ExecutionTraceORM.session_id == session_id)
+            rows = (await session.execute(stmt)).scalars().all()
+            return [self._to_execution_trace_read(r) for r in rows]
+
+    async def get_execution_trace_with_owner(
+        self, trace_id: str
+    ) -> tuple[ExecutionTraceRead, str]:
+        """Return `(ExecutionTraceRead, owner_visitor_id)` or raise TraceNotFoundError."""
+        async with self._session_factory() as session:
+            row = await session.get(ExecutionTraceORM, trace_id)
+            if row is None:
+                raise TraceNotFoundError(trace_id)
+            return self._to_execution_trace_read(row), row.visitor_id
+
     @staticmethod
     def _to_execution_trace_read(row: ExecutionTraceORM) -> ExecutionTraceRead:
         return ExecutionTraceRead(
