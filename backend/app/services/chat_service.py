@@ -1616,6 +1616,7 @@ class ChatService:
                     max_output_tokens=resolved_policy.response_budget,
                     allowed_tools=resolved_policy.allowed_tools,
                     detected_language_override=resolved_decision.language,
+                    graph_parent_ids=verified_graph_parent_ids,
                 )
             else:
                 pol_rmode_fast: Literal["auto", "disabled", "enabled"] = (

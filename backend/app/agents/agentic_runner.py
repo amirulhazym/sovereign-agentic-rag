@@ -155,6 +155,7 @@ class AgenticToolRunner:
         require_output_cap_support: bool = False,
         budget_ledger: TokenBudgetLedger | None = None,
         detected_language_override: Literal["en", "ms", "mixed"] | None = None,
+        graph_parent_ids: list[str] | None = None,
     ) -> AsyncIterator[WorkflowEvent]:
         """Run bounded ReAct / native tool-calling loop and stream typed WorkflowEvents."""
         start_time = time.perf_counter()
@@ -219,6 +220,25 @@ class AgenticToolRunner:
             if allowed_tools is not None
             else list(AGENTIC_TOOL_DEFINITIONS)
         )
+        graph_scored_parents: list[ScoredParent] = []
+        graph_context_block = ""
+        if graph_parent_ids:
+            hydrated_graph = await self._sqlite.get_parent_chunks_by_ids(graph_parent_ids)
+            if hydrated_graph:
+                graph_scored_parents = [
+                    ScoredParent(parent=p, score=0.90) for p in hydrated_graph
+                ]
+                graph_lines = [
+                    f"[{p.doc_id}:p{p.page_number}] ({p.filename}): {p.content}"
+                    for p in hydrated_graph
+                ]
+                graph_context_block = (
+                    "<verified_graph_evidence>\n"
+                    + "\n".join(graph_lines)
+                    + "\n</verified_graph_evidence>\n\n"
+                )
+
+        user_payload = f"{graph_context_block}{question}"
         if chat_history:
             ctx_note = _build_clean_context_note(chat_history)
             if ctx_note:
@@ -227,14 +247,15 @@ class AgenticToolRunner:
                         role="user",
                         content=(
                             f"{ctx_note}\n\n"
+                            f"{graph_context_block}"
                             f"Current User Request:\n{question}"
                         ),
                     )
                 )
             else:
-                messages.append(ChatMessage(role="user", content=question))
+                messages.append(ChatMessage(role="user", content=user_payload))
         else:
-            messages.append(ChatMessage(role="user", content=question))
+            messages.append(ChatMessage(role="user", content=user_payload))
 
         supports_tools = _supports_tools_kwarg(self._llm)
         supports_reasoning = _supports_kwarg(self._llm, "reasoning_mode")
@@ -559,7 +580,13 @@ class AgenticToolRunner:
                         )
                     final_text = "".join(synth_parts).strip()
 
-        collected_parents = toolbox.collected_parents or list(prior_grounded_parents or [])
+        collected_parents = list(toolbox.collected_parents or list(prior_grounded_parents or []))
+        if graph_scored_parents:
+            seen_pids = {sp.parent.parent_id for sp in collected_parents}
+            for gsp in graph_scored_parents:
+                if gsp.parent.parent_id not in seen_pids:
+                    collected_parents.append(gsp)
+                    seen_pids.add(gsp.parent.parent_id)
         refusal_triggered = False
         refusal_reason = ""
         citation_mode: Literal["inline", "retrieved_reference", "none"] = "none"

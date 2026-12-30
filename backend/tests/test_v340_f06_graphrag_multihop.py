@@ -18,11 +18,12 @@ import json
 from pathlib import Path
 from typing import Any
 
+import pytest
 from fastapi.testclient import TestClient
 
 from app.core.config import Settings
 from app.main import create_app
-from app.providers.base import ChatMessage, LLMProvider, StreamChunk
+from app.providers.base import ChatMessage, LLMProvider, StreamChunk, ToolCallChunk
 from app.providers.embeddings import FakeEmbeddingProvider, RerankerProvider, ScoredParent
 from app.repositories.neo4j_graph_repo import (
     GraphEdge,
@@ -52,9 +53,30 @@ class _GraphAwareFakeLLM(LLMProvider):
         raise NotImplementedError(name)
 
     async def stream_answer(
-        self, messages: list[ChatMessage], *, temperature: float = 0.2, **kwargs
+        self,
+        messages: list[ChatMessage],
+        *,
+        temperature: float = 0.2,
+        tools: list[dict[str, Any]] | None = None,
+        **kwargs,
     ):
         joined = "\n".join(m.content for m in messages)
+        if tools and "node-delta-7" not in joined:
+            yield StreamChunk(
+                delta="",
+                tool_calls=[
+                    ToolCallChunk(
+                        id="call_graph_fb",
+                        name="hybrid_search",
+                        arguments_json=json.dumps({"query": "Team Orion", "top_k": 4}),
+                    )
+                ],
+                finish_reason="tool_calls",
+                is_final=True,
+                prompt_tokens=60,
+                completion_tokens=15,
+            )
+            return
         if "Director K. Lim" in joined and "escalation_matrix.md" in joined:
             yield StreamChunk(
                 delta=(
@@ -162,14 +184,16 @@ def test_f06_default_settings_keep_graph_rag_disabled() -> None:
     assert Settings().graph_rag_enabled is False
 
 
+@pytest.mark.parametrize("rag_mode", ["fast", "agentic"])
 def test_f06_multihop_graph_injects_verified_second_hop_parent_and_degrades_on_outage(
     tmp_path: Path,
+    rag_mode: str,
 ) -> None:
     graph_repo = InMemoryGraphRepository()
     asyncio.run(_seed_nexusgrid_graph(graph_repo))
 
     settings = Settings(
-        sqlite_url=f"sqlite+aiosqlite:///{tmp_path / 'f06_graph.db'}",
+        sqlite_url=f"sqlite+aiosqlite:///{tmp_path / f'f06_graph_{rag_mode}.db'}",
         default_inference_mode="CLOUD_API",
         public_demo_mode=True,
         graph_rag_enabled=True,
@@ -289,7 +313,7 @@ def test_f06_multihop_graph_injects_verified_second_hop_parent_and_degrades_on_o
                 "question": "What is the escalation path for Team Orion?",
                 "collection_id": "nexusgrid_ops",
                 "inference_mode": "CLOUD_API",
-                "rag_mode": "fast",
+                "rag_mode": rag_mode,
             },
             headers={"X-Visitor-Token": vtok},
         )
@@ -314,7 +338,7 @@ def test_f06_multihop_graph_injects_verified_second_hop_parent_and_degrades_on_o
                 "question": "What is the escalation path for Team Orion?",
                 "collection_id": "nexusgrid_ops",
                 "inference_mode": "CLOUD_API",
-                "rag_mode": "fast",
+                "rag_mode": rag_mode,
             },
             headers={"X-Visitor-Token": vtok},
         )
