@@ -229,6 +229,7 @@ def create_app(
             payload_store=payload_store,
         )
         await ingestion_executor.recover_and_process_pending()
+        ingestion_executor.start_background_recovery(interval_seconds=15.0)
         app.state.payload_store = payload_store
         app.state.ingestion_service = ingestion_service
         app.state.ingestion_executor = ingestion_executor
@@ -314,6 +315,7 @@ def create_app(
         try:
             yield
         finally:
+            await ingestion_executor.stop_background_recovery()
             if owned_graph_repo is not None:
                 await owned_graph_repo.close()
             if owned_redis_client is not None and hasattr(owned_redis_client, "aclose"):

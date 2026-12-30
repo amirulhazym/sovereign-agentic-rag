@@ -8,6 +8,8 @@ resurrected by stale queued jobs.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import hashlib
 import time
 from typing import Any, Literal
@@ -76,6 +78,39 @@ class DurableIngestionExecutor:
         self._lease_seconds = max(1.0, float(lease_seconds))
         self._max_attempts = max(1, int(max_attempts))
         self._base_backoff_seconds = max(0.5, float(base_backoff_seconds))
+        self._bg_stop: asyncio.Event | None = None
+        self._bg_task: asyncio.Task[None] | None = None
+
+    def start_background_recovery(self, *, interval_seconds: float = 10.0) -> None:
+        """Start a single bounded background recovery loop for expired leases and retries."""
+        if self._bg_task is not None and not self._bg_task.done():
+            return
+        self._bg_stop = asyncio.Event()
+        interval = max(0.05, float(interval_seconds))
+
+        async def _loop() -> None:
+            assert self._bg_stop is not None
+            while not self._bg_stop.is_set():
+                with contextlib.suppress(Exception):
+                    await self.recover_and_process_pending()
+                try:
+                    await asyncio.wait_for(self._bg_stop.wait(), timeout=interval)
+                except TimeoutError:
+                    continue
+
+        self._bg_task = asyncio.create_task(_loop(), name=f"ingestion_recovery_{self._worker_id}")
+
+    async def stop_background_recovery(self) -> None:
+        """Gracefully stop the background recovery loop during application shutdown."""
+        if self._bg_stop is not None:
+            self._bg_stop.set()
+        if self._bg_task is not None:
+            if not self._bg_task.done():
+                self._bg_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await self._bg_task
+            self._bg_task = None
+            self._bg_stop = None
 
     async def enqueue(
         self,
@@ -106,13 +141,25 @@ class DurableIngestionExecutor:
             and file_bytes is not None
             and job.status not in ("completed", "cancelled")
         ):
-            await self._payload_store.save_payload(
-                job_id=job.job_id,
-                filename=filename or "uploaded_document.txt",
-                content_hash=revision,
-                payload=file_bytes,
-                now_epoch=ts,
-            )
+            try:
+                await self._payload_store.save_payload(
+                    job_id=job.job_id,
+                    filename=filename or "uploaded_document.txt",
+                    content_hash=revision,
+                    payload=file_bytes,
+                    now_epoch=ts,
+                )
+            except Exception as exc:  # noqa: BLE001
+                await self._sqlite.update_ingestion_job(
+                    job.job_id,
+                    status="cancelled",
+                    lease_owner="",
+                    lease_expires_at=0.0,
+                    error_category="payload_staging_failed",
+                    error_message=str(exc),
+                    now_epoch=ts,
+                )
+                raise
         return job
 
     async def resume_job(
@@ -173,17 +220,30 @@ class DurableIngestionExecutor:
             now_epoch=ts,
         )
 
-    async def recover_and_process_pending(self, *, now_epoch: float | None = None) -> int:
-        """Recover expired leases, replay pending durable jobs, and clean orphan payloads."""
+    async def recover_and_process_pending(
+        self,
+        *,
+        now_epoch: float | None = None,
+        max_jobs_per_sweep: int = 200,
+    ) -> int:
+        """Recover expired leases, replay pending durable jobs (>20 safe), and clean orphans."""
         ts = float(now_epoch if now_epoch is not None else time.time())
         await self.recover_stranded(now_epoch=ts)
-        runnable = await self._sqlite.list_runnable_ingestion_jobs(now_epoch=ts)
         processed = 0
-        for job in runnable:
+        seen_ids: set[str] = set()
+        while processed < max_jobs_per_sweep:
             if self._payload_store is None:
                 break
-            await self.resume_job(job_id=job.job_id, now_epoch=ts)
-            processed += 1
+            batch = await self._sqlite.list_runnable_ingestion_jobs(now_epoch=ts, limit=20)
+            fresh = [j for j in batch if j.job_id not in seen_ids]
+            if not fresh:
+                break
+            for job in fresh:
+                if processed >= max_jobs_per_sweep:
+                    break
+                seen_ids.add(job.job_id)
+                await self.resume_job(job_id=job.job_id, now_epoch=ts)
+                processed += 1
         if self._payload_store is not None:
             await self._payload_store.cleanup_orphaned_payloads()
         return processed
@@ -237,17 +297,36 @@ class DurableIngestionExecutor:
                 now_epoch=ts,
             )
 
-        # Acquire lease & increment attempt count
-        attempt = job.attempt + 1
-        leased = await self._sqlite.update_ingestion_job(
-            job_id,
-            status="running",
-            attempt=attempt,
-            lease_owner=self._worker_id,
-            lease_expires_at=ts + self._lease_seconds,
+        # Atomic claim: prevents duplicate processing when another worker holds an active lease
+        leased = await self._sqlite.claim_ingestion_job(
+            job_id=job_id,
+            worker_id=self._worker_id,
+            lease_seconds=self._lease_seconds,
             now_epoch=ts,
         )
+        if leased is None:
+            current = await self._sqlite.get_ingestion_job(job_id)
+            return current or job
 
+        # Periodic lease renewal heartbeat for long-running ingestion
+        renew_stop = asyncio.Event()
+        renew_interval = max(0.5, self._lease_seconds * 0.5)
+
+        async def _heartbeat() -> None:
+            while not renew_stop.is_set():
+                try:
+                    await asyncio.wait_for(renew_stop.wait(), timeout=renew_interval)
+                except TimeoutError:
+                    with contextlib.suppress(Exception):
+                        await self._sqlite.renew_ingestion_job_lease(
+                            job_id=leased.job_id,
+                            expected_lease_owner=self._worker_id,
+                            expected_attempt=leased.attempt,
+                            lease_seconds=self._lease_seconds,
+                            now_epoch=time.time(),
+                        )
+
+        hb_task = asyncio.create_task(_heartbeat())
         try:
             processed = await self._ingestion.process_document(
                 doc_id=leased.doc_id,
@@ -256,20 +335,32 @@ class DurableIngestionExecutor:
                 file_bytes=file_bytes,
             )
         except Exception as exc:  # noqa: BLE001
+            renew_stop.set()
+            hb_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await hb_task
             return await self._handle_failure(
                 leased,
                 error_category=type(exc).__name__,
                 error_message=str(exc),
                 now_epoch=ts,
             )
+        finally:
+            renew_stop.set()
+            if not hb_task.done():
+                hb_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await hb_task
 
         # Guard 2: Verify document was not deleted/superseded concurrently during processing
         if not await self._is_document_current(leased):
             await self._vectors.delete_document(leased.collection_id, leased.doc_id)
             if self._payload_store is not None:
                 await self._payload_store.delete_payload(job_id)
-            return await self._sqlite.update_ingestion_job(
+            fenced = await self._sqlite.fenced_update_ingestion_job(
                 job_id,
+                expected_lease_owner=self._worker_id,
+                expected_attempt=leased.attempt,
                 status="cancelled",
                 lease_owner="",
                 lease_expires_at=0.0,
@@ -277,12 +368,15 @@ class DurableIngestionExecutor:
                 error_message="Document deleted or superseded during indexing.",
                 now_epoch=ts,
             )
+            return fenced or (await self._sqlite.get_ingestion_job(job_id) or leased)
 
         if processed.status == DocumentStatus.READY:
             if self._payload_store is not None:
                 await self._payload_store.delete_payload(job_id)
-            return await self._sqlite.update_ingestion_job(
+            fenced = await self._sqlite.fenced_update_ingestion_job(
                 job_id,
+                expected_lease_owner=self._worker_id,
+                expected_attempt=leased.attempt,
                 status="completed",
                 lease_owner="",
                 lease_expires_at=0.0,
@@ -290,6 +384,7 @@ class DurableIngestionExecutor:
                 error_message="",
                 now_epoch=ts,
             )
+            return fenced or (await self._sqlite.get_ingestion_job(job_id) or leased)
 
         return await self._handle_failure(
             leased,

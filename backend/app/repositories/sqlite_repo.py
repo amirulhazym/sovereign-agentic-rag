@@ -2046,6 +2046,138 @@ class SQLiteRepository:
                         removed += 1
                 return removed
 
+    async def claim_ingestion_job(
+        self,
+        *,
+        job_id: str,
+        worker_id: str,
+        lease_seconds: float,
+        now_epoch: float,
+    ) -> Any:
+        """Atomically claim a specific job via single conditional SQL UPDATE (zero race)."""
+        from sqlalchemy import or_, update
+
+        from app.services.ingestion_jobs import IngestionJobRecord
+
+        new_exp = float(now_epoch) + max(1.0, float(lease_seconds))
+        async with self._session_factory() as session:
+            async with session.begin():
+                stmt = (
+                    update(IngestionJobORM)
+                    .where(
+                        IngestionJobORM.job_id == job_id,
+                        or_(
+                            (IngestionJobORM.status.in_(("queued", "retrying")))
+                            & (IngestionJobORM.next_run_after <= float(now_epoch)),
+                            (IngestionJobORM.status == "running")
+                            & (IngestionJobORM.lease_expires_at <= float(now_epoch)),
+                        ),
+                    )
+                    .values(
+                        status="running",
+                        attempt=IngestionJobORM.attempt + 1,
+                        lease_owner=worker_id,
+                        lease_expires_at=new_exp,
+                        updated_at_epoch=float(now_epoch),
+                    )
+                )
+                res = await session.execute(stmt)
+                if not res.rowcount:
+                    return None
+                row = await session.get(IngestionJobORM, job_id)
+                return (
+                    self._to_ingestion_job_record(row, IngestionJobRecord)
+                    if row is not None
+                    else None
+                )
+
+    async def renew_ingestion_job_lease(
+        self,
+        *,
+        job_id: str,
+        expected_lease_owner: str,
+        expected_attempt: int,
+        lease_seconds: float,
+        now_epoch: float,
+    ) -> bool:
+        """Atomically extend lease_expires_at only if this worker still owns the active attempt."""
+        from sqlalchemy import update
+
+        new_exp = float(now_epoch) + max(1.0, float(lease_seconds))
+        async with self._session_factory() as session:
+            async with session.begin():
+                res = await session.execute(
+                    update(IngestionJobORM)
+                    .where(
+                        IngestionJobORM.job_id == job_id,
+                        IngestionJobORM.status == "running",
+                        IngestionJobORM.lease_owner == expected_lease_owner,
+                        IngestionJobORM.attempt == int(expected_attempt),
+                    )
+                    .values(
+                        lease_expires_at=new_exp,
+                        updated_at_epoch=float(now_epoch),
+                    )
+                )
+                return bool(res.rowcount)
+
+    async def fenced_update_ingestion_job(
+        self,
+        job_id: str,
+        *,
+        expected_lease_owner: str,
+        expected_attempt: int,
+        status: str | None = None,
+        lease_owner: str | None = None,
+        lease_expires_at: float | None = None,
+        error_category: str | None = None,
+        error_message: str | None = None,
+        next_run_after: float | None = None,
+        now_epoch: float | None = None,
+    ) -> Any:
+        """Atomically update job state ONLY if lease_owner and attempt still match."""
+        from sqlalchemy import update
+
+        from app.services.ingestion_jobs import IngestionJobRecord
+
+        values: dict[str, Any] = {}
+        if status is not None:
+            values["status"] = status
+        if lease_owner is not None:
+            values["lease_owner"] = lease_owner
+        if lease_expires_at is not None:
+            values["lease_expires_at"] = float(lease_expires_at)
+        if error_category is not None:
+            values["error_category"] = error_category[:128]
+        if error_message is not None:
+            values["error_message"] = error_message[:500]
+        if next_run_after is not None:
+            values["next_run_after"] = float(next_run_after)
+        if now_epoch is not None:
+            values["updated_at_epoch"] = float(now_epoch)
+        if not values:
+            return await self.get_ingestion_job(job_id)
+
+        async with self._session_factory() as session:
+            async with session.begin():
+                res = await session.execute(
+                    update(IngestionJobORM)
+                    .where(
+                        IngestionJobORM.job_id == job_id,
+                        IngestionJobORM.lease_owner == expected_lease_owner,
+                        IngestionJobORM.attempt == int(expected_attempt),
+                    )
+                    .values(**values)
+                )
+                if not res.rowcount:
+                    return None
+                row = await session.get(IngestionJobORM, job_id)
+                return (
+                    self._to_ingestion_job_record(row, IngestionJobRecord)
+                    if row is not None
+                    else None
+                )
+
     async def claim_next_ingestion_job(
         self,
         *,
