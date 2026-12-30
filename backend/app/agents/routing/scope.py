@@ -89,6 +89,9 @@ _CODE_GEN_RE = re.compile(
     r"(?:python|javascript|typescript|java|go|sql|bash|powershell|php|ruby|untuk|to|that|for|bagi)|"
     r"(?:write|create|generate|implement|tulis|buatkan)\s+(?:a\s+|an\s+|satu\s+)?"
     r"(?:function|script|code|algorithm|program|regex|kod|fungsi|skrip)\s+(?:to|that|for|untuk|bagi)|"
+    r"(?:code|program|build|write|create|develop|buatkan|tuliskan)\s+"
+    r"(?:me\s+|us\s+|saya\s+)?(?:a\s+|an\s+|satu\s+)?(?:\w+\s+){0,2}"
+    r"(?:calculator|converter|bot|web\s*app|mobile\s*app|game|cli\s+tool|kalkulator)\b|"
     r"coding\s+help|debug\s+my\s+code|solve\s+this\s+leetcode"
     r")\b",
     flags=re.IGNORECASE,
@@ -128,7 +131,7 @@ _PERSONAL_ADVICE_RE = re.compile(
 
 _TRIVIA_AND_MATH_RE = re.compile(
     r"^(?:"
-    r"(?:what(?:'s|\s+is)\s+)?(?:the\s+)?capital\s+of\s+[a-z][a-z\s]{1,30}|"
+    r"(?:(?:what|which)(?:'s|\s+(?:city\s+)?is)\s+)?(?:the\s+)?capital\s+of\s+[a-z][a-z\s]{1,30}|"
     r"[a-z][a-z\s]{1,30}\s+is\s+the\s+capital\s+of\s+(?:which|what)\s+country|"
     r"(?:apa(?:kah)?\s+)?ibu\s+negara\s+[a-z][a-z\s]{1,30}|"
     r"[a-z][a-z\s]{1,24}\s+(?:tu|itu|ni|ini)?\s*ibu\s+negara\s+(?:mana|apa)|"

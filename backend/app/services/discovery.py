@@ -87,12 +87,28 @@ def _humanize_filename(filename: str) -> str:
     return " ".join(words)
 
 
+def _doc_corpus_text(documents: list[DocumentDiscoveryItem]) -> str:
+    parts: list[str] = []
+    for d in documents:
+        parts.append(d.filename)
+        parts.append(d.title)
+        parts.extend(d.headings)
+    return " ".join(parts).lower()
+
+
 def _curated_demo_starters(
     collection_id: str,
+    documents: list[DocumentDiscoveryItem],
 ) -> tuple[list[StarterQuestion], list[StarterQuestion]]:
+    corpus = _doc_corpus_text(documents)
+
+    def _matches(keywords: tuple[str, ...]) -> bool:
+        return any(kw in corpus for kw in keywords)
+
     if collection_id == "malaysian_enterprise_policy":
-        return (
-            [
+        beg_candidates = [
+            (
+                ("overtime", "hr", "handbook", "leave", "policy"),
                 StarterQuestion(
                     title="Overtime claims",
                     prompt="How do I claim overtime for working on a public holiday?",
@@ -102,6 +118,9 @@ def _curated_demo_starters(
                         "Explain the eligibility conditions simply in Bahasa Melayu."
                     ),
                 ),
+            ),
+            (
+                ("travel", "allowance", "mileage", "claim", "hr", "handbook"),
                 StarterQuestion(
                     title="Travel allowances (BM)",
                     prompt=(
@@ -111,8 +130,11 @@ def _curated_demo_starters(
                     collection_id=collection_id,
                     audience="beginner",
                 ),
-            ],
-            [
+            ),
+        ]
+        tech_candidates = [
+            (
+                ("pdpa", "privacy", "data protection", "personal data"),
                 StarterQuestion(
                     title="PDPA confidential tiers",
                     prompt=(
@@ -122,6 +144,9 @@ def _curated_demo_starters(
                     collection_id=collection_id,
                     audience="technical",
                 ),
+            ),
+            (
+                ("pdpa", "privacy", "data protection", "personal data"),
                 StarterQuestion(
                     title="PDPA Section 12B deadline",
                     prompt=(
@@ -131,11 +156,16 @@ def _curated_demo_starters(
                     collection_id=collection_id,
                     audience="technical",
                 ),
-            ],
+            ),
+        ]
+        return (
+            [q for kws, q in beg_candidates if _matches(kws)],
+            [q for kws, q in tech_candidates if _matches(kws)],
         )
     if collection_id == "it_infra_sops":
-        return (
-            [
+        beg_candidates = [
+            (
+                ("disaster", "recovery", "rpo", "rto", "dr", "sop"),
                 StarterQuestion(
                     title="Disaster recovery targets",
                     prompt="What are the RPO and RTO targets for Tier-1 Critical workloads?",
@@ -143,6 +173,9 @@ def _curated_demo_starters(
                     audience="beginner",
                     suggested_followup="What about Tier-3?",
                 ),
+            ),
+            (
+                ("nvme", "hardware", "drive", "storage", "bay"),
                 StarterQuestion(
                     title="NVMe hot-swap safety",
                     prompt=(
@@ -152,8 +185,11 @@ def _curated_demo_starters(
                     collection_id=collection_id,
                     audience="beginner",
                 ),
-            ],
-            [
+            ),
+        ]
+        tech_candidates = [
+            (
+                ("nvme", "hardware", "drive", "storage", "bay"),
                 StarterQuestion(
                     title="Compare NVMe drive specs",
                     prompt=(
@@ -163,6 +199,9 @@ def _curated_demo_starters(
                     collection_id=collection_id,
                     audience="technical",
                 ),
+            ),
+            (
+                ("nvme", "hardware", "drive", "storage", "bay"),
                 StarterQuestion(
                     title="ERR_NVME_0x04 resolution",
                     prompt=(
@@ -172,7 +211,11 @@ def _curated_demo_starters(
                     collection_id=collection_id,
                     audience="technical",
                 ),
-            ],
+            ),
+        ]
+        return (
+            [q for kws, q in beg_candidates if _matches(kws)],
+            [q for kws, q in tech_candidates if _matches(kws)],
         )
     return ([], [])
 
@@ -263,54 +306,59 @@ async def build_workspace_discovery(
         if not ready_docs:
             continue
 
-        cur_beg, cur_tech = _curated_demo_starters(col.id)
-        if cur_beg or cur_tech:
+        cur_beg, cur_tech = _curated_demo_starters(col.id, doc_items)
+        if cur_beg:
             beginner_starters.extend(cur_beg)
+        if cur_tech:
             technical_starters.extend(cur_tech)
-        else:
-            # Dynamically derive beginner & technical starters from arbitrary unfamiliar docs
+        if not cur_beg or not cur_tech:
+            # Dynamically derive missing beginner/technical starters from actual READY docs
             first_doc = doc_items[0]
             if first_doc.headings:
                 first_heading = first_doc.headings[0]
-                beginner_starters.append(
-                    StarterQuestion(
-                        title=first_heading[:36],
-                        prompt=f"What does {first_doc.title} say about {first_heading}?",
-                        collection_id=col.id,
-                        audience="beginner",
+                if not cur_beg:
+                    beginner_starters.append(
+                        StarterQuestion(
+                            title=first_heading[:36],
+                            prompt=f"What does {first_doc.title} say about {first_heading}?",
+                            collection_id=col.id,
+                            audience="beginner",
+                        )
                     )
-                )
-                technical_starters.append(
-                    StarterQuestion(
-                        title=f"Details: {first_heading[:28]}",
-                        prompt=(
-                            f"List the exact rules, thresholds, or steps under "
-                            f"{first_heading} in {first_doc.title}."
-                        ),
-                        collection_id=col.id,
-                        audience="technical",
+                if not cur_tech:
+                    technical_starters.append(
+                        StarterQuestion(
+                            title=f"Details: {first_heading[:28]}",
+                            prompt=(
+                                f"List the exact rules, thresholds, or steps under "
+                                f"{first_heading} in {first_doc.title}."
+                            ),
+                            collection_id=col.id,
+                            audience="technical",
+                        )
                     )
-                )
             else:
-                beginner_starters.append(
-                    StarterQuestion(
-                        title=first_doc.title[:36],
-                        prompt=f"Summarize the main points in {first_doc.title}.",
-                        collection_id=col.id,
-                        audience="beginner",
+                if not cur_beg:
+                    beginner_starters.append(
+                        StarterQuestion(
+                            title=first_doc.title[:36],
+                            prompt=f"Summarize the main points in {first_doc.title}.",
+                            collection_id=col.id,
+                            audience="beginner",
+                        )
                     )
-                )
-                technical_starters.append(
-                    StarterQuestion(
-                        title=f"Key figures: {first_doc.title[:24]}",
-                        prompt=(
-                            f"List the key limits, figures, or requirements in "
-                            f"{first_doc.title}."
-                        ),
-                        collection_id=col.id,
-                        audience="technical",
+                if not cur_tech:
+                    technical_starters.append(
+                        StarterQuestion(
+                            title=f"Key figures: {first_doc.title[:24]}",
+                            prompt=(
+                                f"List the key limits, figures, or requirements in "
+                                f"{first_doc.title}."
+                            ),
+                            collection_id=col.id,
+                            audience="technical",
+                        )
                     )
-                )
 
     revision_hash = hashlib.sha256("|".join(hash_parts).encode("utf-8")).hexdigest()[:16]
     return WorkspaceDiscoveryResponse(

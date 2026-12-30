@@ -245,9 +245,10 @@ _WORKSPACE_METADATA_RE = re.compile(
     r"list\s+(?:all\s+)?(?:the\s+)?(?:available\s+)?(?:documents?|docs|files?|collections?)|"
     r"show\s+(?:me\s+)?(?:the\s+)?(?:available\s+)?(?:documents?|docs|files?|collections?)|"
     r"senarai(?:kan)?\s+(?:dokumen|fail|koleksi)|"
-    r"apa\s+(?:dokumen|fail|koleksi)\s+yang\s+(?:ada|tersedia)|"
+    r"apa\s+(?:dokumen|fail|koleksi)\s+yang\s+(?:ada|tersedia|disimpan|simpan)|"
     r"ada\s+(?:dokumen|fail|koleksi)\s+apa(?:\s+(?:saja|je|ya|di\s+sini))?|"
-    r"(?:dokumen|fail|koleksi)\s+apa\s+(?:yang\s+)?(?:ada|tersedia)"
+    r"(?:dokumen|fail|koleksi)\s+apa(?:\s+(?:je|saja|sahaja|ye|ya))?\s+"
+    r"(?:yang\s+)?(?:(?:awak|anda|kamu|kau|rara|sistem)\s+)?(?:ada|tersedia|simpan|disimpan|dimuat|diindeks)"
     r")\b",
     flags=re.IGNORECASE,
 )
@@ -1126,6 +1127,7 @@ def decide_conversation_action(
             needs_evidence=True,
             reason_code="factual_retrieval",
             greeting_prefix_stripped=greeting_stripped,
+            social_intro_needed=greeting_stripped,
             script_class=script_class,
             original_text=original,
             has_prior_turn=has_any_prior,
