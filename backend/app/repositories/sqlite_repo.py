@@ -15,6 +15,7 @@ from sqlalchemy import (
     Float,
     ForeignKey,
     Integer,
+    LargeBinary,
     String,
     Text,
     UniqueConstraint,
@@ -290,6 +291,19 @@ class IngestionJobORM(Base):
     updated_at_epoch: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
 
 
+class IngestionPayloadORM(Base):
+    """Durable staged upload bytes keyed by ingestion job_id for crash-restart recovery."""
+
+    __tablename__ = "ingestion_payloads"
+
+    job_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    filename: Mapped[str] = mapped_column(String(255), nullable=False)
+    content_hash: Mapped[str] = mapped_column(String(128), nullable=False)
+    payload: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    byte_size: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    created_at_epoch: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+
+
 class SQLiteRepository:
     """Async persistence adapter for workspace state, parent chunks, traces, and chat history."""
 
@@ -404,6 +418,16 @@ class SQLiteRepository:
                 ),
                 {
                     "ver": "v340_clarifications_and_ingestion_jobs",
+                    "ts": _utc_now().isoformat(),
+                },
+            )
+            await conn.execute(
+                text(
+                    "INSERT OR IGNORE INTO schema_migrations (version, applied_at) "
+                    "VALUES (:ver, :ts)"
+                ),
+                {
+                    "ver": "v340_durable_upload_payloads",
                     "ts": _utc_now().isoformat(),
                 },
             )
@@ -1910,6 +1934,117 @@ class SQLiteRepository:
                 stmt = stmt.where(IngestionJobORM.doc_id == doc_id)
             rows = (await session.execute(stmt)).scalars().all()
             return [self._to_ingestion_job_record(r, IngestionJobRecord) for r in rows]
+
+    async def list_runnable_ingestion_jobs(
+        self,
+        *,
+        now_epoch: float,
+        limit: int = 20,
+    ) -> list[Any]:
+        """Return queued/retrying jobs eligible to execute at or before `now_epoch`."""
+        from app.services.ingestion_jobs import IngestionJobRecord
+
+        async with self._session_factory() as session:
+            stmt = (
+                select(IngestionJobORM)
+                .where(
+                    IngestionJobORM.status.in_(("queued", "retrying")),
+                    IngestionJobORM.next_run_after <= now_epoch,
+                )
+                .order_by(IngestionJobORM.created_at_epoch.asc())
+                .limit(limit)
+            )
+            rows = (await session.execute(stmt)).scalars().all()
+            return [self._to_ingestion_job_record(r, IngestionJobRecord) for r in rows]
+
+    async def get_total_ingestion_payload_bytes(self) -> int:
+        async with self._session_factory() as session:
+            res = await session.execute(
+                select(func.coalesce(func.sum(IngestionPayloadORM.byte_size), 0))
+            )
+            return int(res.scalar() or 0)
+
+    async def save_ingestion_payload(
+        self,
+        *,
+        job_id: str,
+        filename: str,
+        content_hash: str,
+        payload: bytes,
+        now_epoch: float,
+    ) -> None:
+        async with self._session_factory() as session:
+            async with session.begin():
+                existing = await session.get(IngestionPayloadORM, job_id)
+                if existing is not None:
+                    existing.filename = filename[:255]
+                    existing.content_hash = content_hash[:128]
+                    existing.payload = payload
+                    existing.byte_size = len(payload)
+                    existing.created_at_epoch = float(now_epoch)
+                else:
+                    session.add(
+                        IngestionPayloadORM(
+                            job_id=job_id,
+                            filename=filename[:255],
+                            content_hash=content_hash[:128],
+                            payload=payload,
+                            byte_size=len(payload),
+                            created_at_epoch=float(now_epoch),
+                        )
+                    )
+
+    async def load_ingestion_payload(self, job_id: str) -> dict[str, Any] | None:
+        async with self._session_factory() as session:
+            row = await session.get(IngestionPayloadORM, job_id)
+            if row is None:
+                return None
+            return {
+                "job_id": row.job_id,
+                "filename": row.filename,
+                "content_hash": row.content_hash,
+                "payload": bytes(row.payload),
+                "byte_size": int(row.byte_size),
+                "created_at_epoch": float(row.created_at_epoch),
+            }
+
+    async def delete_ingestion_payload(self, job_id: str) -> bool:
+        async with self._session_factory() as session:
+            async with session.begin():
+                row = await session.get(IngestionPayloadORM, job_id)
+                if row is None:
+                    return False
+                await session.delete(row)
+                return True
+
+    async def cleanup_orphaned_ingestion_payloads(self) -> int:
+        """Delete staged payloads whose job no longer exists or is completed/cancelled."""
+        async with self._session_factory() as session:
+            async with session.begin():
+                active_ids = set(
+                    (
+                        await session.execute(
+                            select(IngestionJobORM.job_id).where(
+                                IngestionJobORM.status.in_(
+                                    ("queued", "running", "retrying", "quarantined")
+                                )
+                            )
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+                payload_ids = list(
+                    (await session.execute(select(IngestionPayloadORM.job_id))).scalars().all()
+                )
+                removed = 0
+                for pid in payload_ids:
+                    if pid not in active_ids:
+                        await session.execute(
+                            delete(IngestionPayloadORM).where(IngestionPayloadORM.job_id == pid)
+                        )
+                        removed += 1
+                return removed
 
     async def claim_next_ingestion_job(
         self,

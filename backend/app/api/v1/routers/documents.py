@@ -63,12 +63,12 @@ async def upload_document(
         collection_id=collection_id,
         doc_id=result.document.doc_id,
         revision=result.document.content_hash,
-    )
-    background_tasks.add_task(
-        ingestion_executor.run_job,
-        job_id=job.job_id,
         filename=filename,
         file_bytes=file_bytes,
+    )
+    background_tasks.add_task(
+        ingestion_executor.resume_job,
+        job_id=job.job_id,
     )
     return result
 

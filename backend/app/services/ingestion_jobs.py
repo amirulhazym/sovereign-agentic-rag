@@ -8,8 +8,9 @@ resurrected by stale queued jobs.
 
 from __future__ import annotations
 
+import hashlib
 import time
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -61,6 +62,7 @@ class DurableIngestionExecutor:
         sqlite_repo: SQLiteRepository,
         vector_repo: VectorRepository,
         ingestion_service: DocumentIngestionService,
+        payload_store: Any | None = None,
         worker_id: str = "local_worker_1",
         lease_seconds: float = 60.0,
         max_attempts: int = 3,
@@ -69,6 +71,7 @@ class DurableIngestionExecutor:
         self._sqlite = sqlite_repo
         self._vectors = vector_repo
         self._ingestion = ingestion_service
+        self._payload_store = payload_store
         self._worker_id = worker_id
         self._lease_seconds = max(1.0, float(lease_seconds))
         self._max_attempts = max(1, int(max_attempts))
@@ -84,10 +87,12 @@ class DurableIngestionExecutor:
         stage: str = "core_index",
         max_attempts: int | None = None,
         now_epoch: float | None = None,
+        filename: str = "",
+        file_bytes: bytes | None = None,
     ) -> IngestionJobRecord:
-        """Persist an idempotent job entry keyed by `(tenant, collection, doc, revision, stage)`."""
+        """Persist an idempotent job entry and optional durable source payload before work."""
         ts = float(now_epoch if now_epoch is not None else time.time())
-        return await self._sqlite.enqueue_ingestion_job(
+        job = await self._sqlite.enqueue_ingestion_job(
             tenant_id=tenant_id,
             collection_id=collection_id,
             doc_id=doc_id,
@@ -96,6 +101,92 @@ class DurableIngestionExecutor:
             max_attempts=max_attempts or self._max_attempts,
             now_epoch=ts,
         )
+        if (
+            self._payload_store is not None
+            and file_bytes is not None
+            and job.status not in ("completed", "cancelled")
+        ):
+            await self._payload_store.save_payload(
+                job_id=job.job_id,
+                filename=filename or "uploaded_document.txt",
+                content_hash=revision,
+                payload=file_bytes,
+                now_epoch=ts,
+            )
+        return job
+
+    async def resume_job(
+        self,
+        *,
+        job_id: str,
+        now_epoch: float | None = None,
+    ) -> IngestionJobRecord:
+        """Resume a persisted job strictly from its durable PayloadStore bytes (crash recovery)."""
+        ts = float(now_epoch if now_epoch is not None else time.time())
+        job = await self._sqlite.get_ingestion_job(job_id)
+        if job is None:
+            raise ValueError(f"Unknown ingestion job: {job_id}")
+        if job.status in ("completed", "cancelled", "quarantined"):
+            return job
+        if not await self._is_document_current(job):
+            await self._vectors.delete_document(job.collection_id, job.doc_id)
+            if self._payload_store is not None:
+                await self._payload_store.delete_payload(job_id)
+            return await self._sqlite.update_ingestion_job(
+                job_id,
+                status="cancelled",
+                lease_owner="",
+                lease_expires_at=0.0,
+                error_category="obsolete_or_deleted",
+                error_message="Document deleted or superseded before recovery.",
+                now_epoch=ts,
+            )
+        if self._payload_store is None:
+            raise RuntimeError("No payload_store configured for durable job recovery.")
+        stored = await self._payload_store.load_payload(job_id)
+        if stored is None:
+            return await self._sqlite.update_ingestion_job(
+                job_id,
+                status="quarantined",
+                lease_owner="",
+                lease_expires_at=0.0,
+                error_category="missing_payload",
+                error_message="Staged upload payload missing during recovery.",
+                now_epoch=ts,
+            )
+        actual_hash = hashlib.sha256(stored.payload).hexdigest()
+        if actual_hash != job.revision:
+            await self._payload_store.delete_payload(job_id)
+            return await self._sqlite.update_ingestion_job(
+                job_id,
+                status="quarantined",
+                lease_owner="",
+                lease_expires_at=0.0,
+                error_category="payload_hash_mismatch",
+                error_message="Persisted upload payload hash did not match job revision.",
+                now_epoch=ts,
+            )
+        return await self.run_job(
+            job_id=job_id,
+            filename=stored.filename,
+            file_bytes=stored.payload,
+            now_epoch=ts,
+        )
+
+    async def recover_and_process_pending(self, *, now_epoch: float | None = None) -> int:
+        """Recover expired leases, replay pending durable jobs, and clean orphan payloads."""
+        ts = float(now_epoch if now_epoch is not None else time.time())
+        await self.recover_stranded(now_epoch=ts)
+        runnable = await self._sqlite.list_runnable_ingestion_jobs(now_epoch=ts)
+        processed = 0
+        for job in runnable:
+            if self._payload_store is None:
+                break
+            await self.resume_job(job_id=job.job_id, now_epoch=ts)
+            processed += 1
+        if self._payload_store is not None:
+            await self._payload_store.cleanup_orphaned_payloads()
+        return processed
 
     async def recover_stranded(self, *, now_epoch: float | None = None) -> int:
         """Return expired running leases to `queued` (or quarantine if attempts exhausted)."""
@@ -134,6 +225,8 @@ class DurableIngestionExecutor:
         # Guard 1: Obsolete or deleted document MUST NEVER be indexed or resurrected
         if not await self._is_document_current(job):
             await self._vectors.delete_document(job.collection_id, job.doc_id)
+            if self._payload_store is not None:
+                await self._payload_store.delete_payload(job_id)
             return await self._sqlite.update_ingestion_job(
                 job_id,
                 status="cancelled",
@@ -173,6 +266,8 @@ class DurableIngestionExecutor:
         # Guard 2: Verify document was not deleted/superseded concurrently during processing
         if not await self._is_document_current(leased):
             await self._vectors.delete_document(leased.collection_id, leased.doc_id)
+            if self._payload_store is not None:
+                await self._payload_store.delete_payload(job_id)
             return await self._sqlite.update_ingestion_job(
                 job_id,
                 status="cancelled",
@@ -184,6 +279,8 @@ class DurableIngestionExecutor:
             )
 
         if processed.status == DocumentStatus.READY:
+            if self._payload_store is not None:
+                await self._payload_store.delete_payload(job_id)
             return await self._sqlite.update_ingestion_job(
                 job_id,
                 status="completed",

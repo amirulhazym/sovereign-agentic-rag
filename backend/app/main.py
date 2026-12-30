@@ -216,12 +216,20 @@ def create_app(
             embedding_provider=resolved_embedder,
             parser=parser_registry.get_parser(),
         )
+        from app.repositories.payload_store import SQLitePayloadStore
+
+        payload_store = SQLitePayloadStore(
+            sqlite_repo=db_repo,
+            max_payload_bytes=resolved_settings.max_upload_bytes,
+        )
         ingestion_executor = DurableIngestionExecutor(
             sqlite_repo=db_repo,
             vector_repo=resolved_vector_repo,
             ingestion_service=ingestion_service,
+            payload_store=payload_store,
         )
-        await ingestion_executor.recover_stranded()
+        await ingestion_executor.recover_and_process_pending()
+        app.state.payload_store = payload_store
         app.state.ingestion_service = ingestion_service
         app.state.ingestion_executor = ingestion_executor
 
