@@ -5,7 +5,7 @@ import threading
 import time
 from collections import deque
 from collections.abc import Callable
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 from fastapi import Request
@@ -74,15 +74,23 @@ class TurnUsageLedger:
         rate_limiter: "InMemoryIPRateLimiter | None",
         *,
         stage_actual_costs: dict[str, float] | None = None,
+        redis_quota_store: Any | None = None,
     ) -> None:
-        """Settle every recorded stage reservation exactly once (unknown -> keep reservation)."""
-        if self._reconciled or rate_limiter is None:
+        """Settle every recorded stage reservation exactly once across SQLite or Redis."""
+        if self._reconciled:
             return
         self._reconciled = True
         actuals = stage_actual_costs or {}
         for att in self._attempts:
             actual = max(float(actuals.get(att.stage, 0.0)), 0.0)
-            await rate_limiter.asettle_spend(att.reservation_id, actual)
+            if att.reservation_id.startswith("redis:") and redis_quota_store is not None:
+                await redis_quota_store.reconcile_stage_spend(
+                    usage_id=self.usage_id,
+                    stage=att.stage,
+                    actual_cost_usd=actual,
+                )
+            elif rate_limiter is not None:
+                await rate_limiter.asettle_spend(att.reservation_id, actual)
 
 
 class RateLimitQuotaStatus(BaseModel):

@@ -277,6 +277,7 @@ class ChatService:
         telemetry_spans_enabled: bool = True,
         semantic_routing_mode: SemanticRoutingMode = "hybrid",
         graph_augmentation_service: Any | None = None,
+        redis_quota_store: Any | None = None,
     ) -> None:
         self._sqlite = sqlite_repo
         self._vectors = vector_repo
@@ -300,6 +301,7 @@ class ChatService:
         self._semantic_routing_mode: SemanticRoutingMode = semantic_routing_mode
         self._semantic_interpreter = SemanticIntentInterpreter(clock=monotonic_clock)
         self._graph_aug = graph_augmentation_service
+        self._redis_quota_store = redis_quota_store
 
     async def _build_prior_turn_context(
         self,
@@ -1902,6 +1904,7 @@ class ChatService:
                             await usage_ledger.reconcile_once(
                                 self._rate_limiter,
                                 stage_actual_costs={stage_key: turn_cost},
+                                redis_quota_store=self._redis_quota_store,
                             )
                             reservation_settled = True
                         elif spend_reservation_id and not reservation_settled:
@@ -2041,7 +2044,11 @@ class ChatService:
                 if usage_ledger is not None:
                     with contextlib.suppress(Exception):
                         await asyncio.shield(
-                            usage_ledger.reconcile_once(self._rate_limiter, stage_actual_costs={})
+                            usage_ledger.reconcile_once(
+                                self._rate_limiter,
+                                stage_actual_costs={},
+                                redis_quota_store=self._redis_quota_store,
+                            )
                         )
                 elif spend_reservation_id:
                     with contextlib.suppress(Exception):

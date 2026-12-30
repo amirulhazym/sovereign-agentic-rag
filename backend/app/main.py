@@ -245,6 +245,7 @@ def create_app(
                 redis_client=owned_redis_client,
                 daily_spend_cap_usd=resolved_settings.global_daily_spend_cap_usd,
                 queries_per_hour=resolved_settings.rate_limit_queries_per_hour,
+                queries_per_day=resolved_settings.rate_limit_queries_per_day,
             )
         app.state.redis_quota_store = resolved_redis_quota
 
@@ -307,6 +308,7 @@ def create_app(
             telemetry_spans_enabled=resolved_settings.telemetry_spans_enabled,
             semantic_routing_mode=resolved_settings.semantic_routing_mode,
             graph_augmentation_service=resolved_graph_aug,
+            redis_quota_store=resolved_redis_quota,
         )
 
         try:

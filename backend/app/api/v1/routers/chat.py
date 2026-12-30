@@ -57,6 +57,18 @@ async def _reserve_paid_stage(
     charge_visible_query: bool,
 ) -> RateLimitQuotaStatus:
     """Route paid reservations to authoritative Redis when enabled (zero SQLite double-count)."""
+    if not settings.rate_limit_enabled:
+        return RateLimitQuotaStatus(
+            enabled=False,
+            hourly_limit=settings.rate_limit_queries_per_hour,
+            hourly_used=0,
+            hourly_remaining=settings.rate_limit_queries_per_hour,
+            daily_limit=settings.rate_limit_queries_per_day,
+            daily_used=0,
+            daily_remaining=settings.rate_limit_queries_per_day,
+            bypassed_byok=has_byok_key,
+            reservation_id="",
+        )
     if (
         redis_quota_store is not None
         and not has_byok_key
@@ -84,11 +96,11 @@ async def _reserve_paid_stage(
             )
         return RateLimitQuotaStatus(
             hourly_limit=settings.rate_limit_queries_per_hour,
-            hourly_used=1,
-            hourly_remaining=max(0, settings.rate_limit_queries_per_hour - 1),
+            hourly_used=outcome.hourly_used,
+            hourly_remaining=max(0, settings.rate_limit_queries_per_hour - outcome.hourly_used),
             daily_limit=settings.rate_limit_queries_per_day,
-            daily_used=1,
-            daily_remaining=max(0, settings.rate_limit_queries_per_day - 1),
+            daily_used=outcome.daily_used,
+            daily_remaining=max(0, settings.rate_limit_queries_per_day - outcome.daily_used),
             bypassed_byok=False,
             reservation_id=f"redis:{usage_id}:{stage}",
         )
