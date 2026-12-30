@@ -64,7 +64,9 @@ def create_app(
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         """Wire stateful storage and lazy providers inside lifespan (no import side effects)."""
-        db_repo = sqlite_repo or SQLiteRepository(resolved_settings.sqlite_url)
+        db_repo = sqlite_repo or SQLiteRepository(
+            resolved_settings.database_url or resolved_settings.sqlite_url
+        )
         await db_repo.init_schema()
 
         qdrant_client: AsyncQdrantClient | None = None

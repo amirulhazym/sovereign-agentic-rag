@@ -76,6 +76,7 @@ class Settings(BaseSettings):
     qdrant_local_path: str = ""
     qdrant_collection_name: str = "sovereign_rag_chunks"
     fastembed_cache_dir: str = ""
+    database_url: str = ""
     sqlite_url: str = "sqlite+aiosqlite:///./sovereign_rag.db"
     seed_collections_dir: str = ""
     eval_reports_dir: str = ""

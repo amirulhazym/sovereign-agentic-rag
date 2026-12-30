@@ -311,13 +311,18 @@ class SQLiteRepository:
     def __init__(self, sqlite_url: str) -> None:
         self._engine: AsyncEngine = create_async_engine(sqlite_url, future=True)
 
-        @event.listens_for(self._engine.sync_engine, "connect")
+        self._pg = self._engine.dialect.name == "postgresql"
+        if self._engine.dialect.name not in {"sqlite", "postgresql"}:
+            raise ValueError("Unsupported storage dialect")
+
         def _set_sqlite_pragma(dbapi_conn: Any, _connection_record: Any) -> None:
             cursor = dbapi_conn.cursor()
             cursor.execute("PRAGMA foreign_keys=ON")
             cursor.execute("PRAGMA journal_mode=WAL")
             cursor.close()
 
+        if not self._pg:
+            event.listen(self._engine.sync_engine, "connect", _set_sqlite_pragma)
         self._session_factory: async_sessionmaker[AsyncSession] = async_sessionmaker(
             self._engine, expire_on_commit=False
         )
@@ -325,6 +330,33 @@ class SQLiteRepository:
 
     async def init_schema(self) -> None:
         """Create tables and run versioned idempotent schema migrations (incl. v3.3.0 FTS5)."""
+        if self._pg:
+            from sqlalchemy import inspect
+
+            async with self._engine.begin() as conn:
+                await conn.execute(text("SELECT pg_advisory_xact_lock(34001)"))
+                await conn.run_sync(Base.metadata.create_all)
+
+                def check_schema(sync):
+                    inspector = inspect(sync)
+                    for table in Base.metadata.sorted_tables:
+                        existing = {c["name"] for c in inspector.get_columns(table.name)}
+                        if set(table.columns.keys()) - existing:
+                            raise RuntimeError(f"Incompatible PostgreSQL schema: {table.name}")
+
+                await conn.run_sync(check_schema)
+                await conn.execute(text("""
+                    CREATE TABLE IF NOT EXISTS workspace_docs_fts (
+                        doc_id text PRIMARY KEY REFERENCES documents(doc_id) ON DELETE CASCADE,
+                        collection_id text NOT NULL, filename text NOT NULL,
+                        section_headers text NOT NULL, content_preview text NOT NULL,
+                        tokens tsvector GENERATED ALWAYS AS (to_tsvector('simple',
+                          filename || ' ' || section_headers || ' ' || content_preview)) STORED)
+                """))
+                await conn.execute(text("CREATE INDEX IF NOT EXISTS workspace_tokens_idx "
+                                        "ON workspace_docs_fts USING gin(tokens)"))
+            self.fts5_enabled = True
+            return
         async with self._engine.begin() as conn:
             await conn.run_sync(Base.metadata.create_all)
             await conn.execute(
@@ -1338,6 +1370,8 @@ class SQLiteRepository:
         day_cutoff = now_epoch - 86400.0
         async with self._session_factory() as session:
             async with session.begin():
+                if self._pg:
+                    await session.execute(text("SELECT pg_advisory_xact_lock(34002)"))
                 await session.execute(
                     delete(RateLimitEventORM).where(
                         RateLimitEventORM.created_at_epoch <= day_cutoff
@@ -1873,6 +1907,8 @@ class SQLiteRepository:
         ts = float(now_epoch or _utc_now().timestamp())
         async with self._session_factory() as session:
             async with session.begin():
+                if self._pg:
+                    await session.execute(text("SELECT pg_advisory_xact_lock(34003)"))
                 existing = (
                     await session.execute(
                         select(IngestionJobORM).where(
@@ -2087,6 +2123,14 @@ class SQLiteRepository:
         new_exp = float(now_epoch) + max(1.0, float(lease_seconds))
         async with self._session_factory() as session:
             async with session.begin():
+                if self._pg:
+                    locked = await session.scalar(
+                        select(IngestionJobORM.job_id)
+                        .where(IngestionJobORM.job_id == job_id)
+                        .with_for_update(skip_locked=True)
+                    )
+                    if locked is None:
+                        return None
                 stmt = (
                     update(IngestionJobORM)
                     .where(
@@ -2106,10 +2150,7 @@ class SQLiteRepository:
                         updated_at_epoch=float(now_epoch),
                     )
                 )
-                res = await session.execute(stmt)
-                if not res.rowcount:
-                    return None
-                row = await session.get(IngestionJobORM, job_id)
+                row = (await session.execute(stmt.returning(IngestionJobORM))).scalar_one_or_none()
                 return (
                     self._to_ingestion_job_record(row, IngestionJobRecord)
                     if row is not None
