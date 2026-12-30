@@ -131,7 +131,8 @@ import asyncio, os
 from pathlib import Path
 from app.providers.embeddings import FakeEmbeddingProvider
 from app.repositories.payload_store import SQLitePayloadStore
-from app.repositories.qdrant_repo import InMemoryVectorRepository
+from app.repositories.qdrant_repo import QdrantHybridRepository
+from qdrant_client import AsyncQdrantClient
 from app.repositories.sqlite_repo import SQLiteRepository
 from app.schemas.workspace import CollectionCreate, DocumentStatus
 from app.services.ingestion import DocumentIngestionService
@@ -147,11 +148,13 @@ async def main():
     repo = SQLiteRepository("sqlite+aiosqlite:///{db_path.as_posix()}")
     await repo.init_schema()
     pstore = SQLitePayloadStore(sqlite_repo=repo)
-    vec = InMemoryVectorRepository()
+    client = AsyncQdrantClient(path={str(tmp_path / "disk")!r})
+    vec = QdrantHybridRepository(client, dense_dim=16, is_local_path=True)
     emb = _CrashingEmbed()
     ingest = DocumentIngestionService(sqlite_repo=repo, vector_repo=vec, embedding_provider=emb)
     await repo.create_collection(CollectionCreate(id="ops", name="Ops", description="Ops"))
     raw = b"# Crash Test\\nRecovered cleanly from durable payload after {crash_stage}.\\n"
+    raw *= 100
     disp = await ingest.prepare_upload(collection_id="ops", filename="crash.md", file_bytes=raw)
     ex = DurableIngestionExecutor(
         sqlite_repo=repo,
@@ -177,8 +180,10 @@ async def main():
             os._exit(9)
         ingest._parser.parse = stop_in_parser
     if {crash_stage!r} == "during_vector_write":
+        original = vec.upsert_chunks
         async def stop_in_upsert(items):
-            assert items
+            assert len(items)>1
+            await original(items[:1])
             os._exit(9)
         vec.upsert_chunks = stop_in_upsert
     if {crash_stage!r} == "before_ready":
@@ -206,7 +211,8 @@ asyncio.run(main())
 import asyncio
 from app.providers.embeddings import FakeEmbeddingProvider
 from app.repositories.payload_store import SQLitePayloadStore
-from app.repositories.qdrant_repo import InMemoryVectorRepository
+from app.repositories.qdrant_repo import QdrantHybridRepository
+from qdrant_client import AsyncQdrantClient
 from app.repositories.sqlite_repo import SQLiteRepository
 from app.schemas.workspace import DocumentStatus
 from app.services.ingestion import DocumentIngestionService
@@ -216,7 +222,8 @@ async def main():
     repo = SQLiteRepository("sqlite+aiosqlite:///{db_path.as_posix()}")
     await repo.init_schema()
     pstore = SQLitePayloadStore(sqlite_repo=repo)
-    vec = InMemoryVectorRepository()
+    client = AsyncQdrantClient(path={str(tmp_path / "disk")!r})
+    vec = QdrantHybridRepository(client, dense_dim=16, is_local_path=True)
     emb = FakeEmbeddingProvider()
     ingest = DocumentIngestionService(sqlite_repo=repo, vector_repo=vec, embedding_provider=emb)
     ex = DurableIngestionExecutor(
@@ -228,6 +235,14 @@ async def main():
         lease_seconds=30.0,
         max_attempts=3,
     )
+    if {crash_stage!r} == "during_vector_write":
+        assert (await client.count("sovereign_rag_chunks")).count == 1
+    written = []
+    upsert = vec.upsert_chunks
+    async def record(items):
+        written.extend(item.chunk.child_id for item in items)
+        await upsert(items)
+    vec.upsert_chunks = record
     processed = await ex.recover_and_process_pending(now_epoch=200.0)
     assert processed == 1, f"Expected 1 recovered job, got {{processed}}"
     docs = await repo.list_collection_documents("ops")
@@ -236,6 +251,11 @@ async def main():
     assert jobs[0].status == "completed"
     assert await pstore.load_payload(jobs[0].job_id) is None
     await repo.close()
+    records, offset = await client.scroll("sovereign_rag_chunks", limit=len(written)+1)
+    assert written and offset is None
+    assert sorted(written) == sorted(r.payload["child_id"] for r in records)
+    assert len(written) == len(set(written))
+    await client.close()
     print("RECOVERY_OK")
 
 asyncio.run(main())
