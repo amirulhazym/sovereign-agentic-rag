@@ -257,6 +257,7 @@ class AgenticToolRunner:
         else:
             messages.append(ChatMessage(role="user", content=user_payload))
 
+        invoked_tools = []
         supports_tools = _supports_tools_kwarg(self._llm)
         supports_reasoning = _supports_kwarg(self._llm, "reasoning_mode")
         supports_max_tokens = _supports_kwarg(self._llm, "max_output_tokens")
@@ -428,6 +429,7 @@ class AgenticToolRunner:
                             else:
                                 step_queries.append(f"{tc.name}({json.dumps(parsed_args)[:80]})")
                             try:
+                                invoked_tools.append(tc.name)
                                 tool_output = await toolbox.execute(tc.name, parsed_args)
                             except Exception as exc:
                                 tool_output = json.dumps(
@@ -461,7 +463,7 @@ class AgenticToolRunner:
                     AttemptTraceRecord(
                         attempt=step,
                         rewritten_queries=step_queries,
-                        collections_searched=list(toolbox.searched_collections or allowed_col_ids),
+                        collections_searched=list(toolbox.searched_collections),
                         retrieved_count=len(toolbox.collected_parents),
                         reranker_candidates=[
                             RerankerCandidateTrace(
@@ -670,7 +672,7 @@ class AgenticToolRunner:
             citation_mode=citation_mode,
         )
 
-        searched_cols = toolbox.searched_collections or allowed_col_ids
+        searched_cols = list(toolbox.searched_collections)
         searched_names = [col_names_by_id.get(cid, cid) for cid in searched_cols]
 
         total_latency_ms = int((time.perf_counter() - start_time) * 1000)
@@ -680,8 +682,10 @@ class AgenticToolRunner:
             status="completed",
             attempt=steps_used,
             latency_ms=total_latency_ms,
-            detail=f"Synthesized grounded answer after {steps_used} agent tool step(s).",
-            metadata={"rag_mode": "agentic", "tool_steps": steps_used},
+            detail="Insufficient evidence" if refusal_triggered else "Answer generated",
+            metadata={"rag_mode": "agentic", "tool_steps": steps_used,
+                "tool_names_used": invoked_tools, "tool_calls_count": len(invoked_tools),
+                "retrieval_executed": bool(searched_cols)},
         )
 
         yield WorkflowEvent(

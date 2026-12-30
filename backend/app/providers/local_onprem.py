@@ -6,9 +6,11 @@ as a defensive safety net across arbitrary streaming chunk boundaries.
 """
 
 import json
+import os
 import re
+import time
 from collections.abc import AsyncIterator
-from typing import TypeVar
+from typing import Any, TypeVar
 
 import httpx
 from pydantic import BaseModel
@@ -18,6 +20,7 @@ from app.providers.base import (
     ChatMessage,
     ProviderProbeResult,
     StreamChunk,
+    ToolCallChunk,
     classify_probe_response,
     extract_json_object,
 )
@@ -121,6 +124,13 @@ def _normalize_messages_for_qwen_template(
             system_parts.append(msg.content)
         else:
             entry = msg.model_dump(exclude_none=True, exclude={"reasoning_content"})
+            if msg.tool_calls:
+                entry["tool_calls"] = [
+                    {"function": {"name": c.name, "arguments": json.loads(c.arguments_json)}}
+                    for c in msg.tool_calls
+                ]
+            if msg.role == "tool":
+                entry = {"role": "tool", "tool_name": msg.name, "content": msg.content}
             non_system.append(entry)
     normalized: list[dict[str, object]] = []
     if system_parts:
@@ -142,6 +152,8 @@ class LocalOnPremLLMAdapter:
     ) -> None:
         self._client = client
         self._model = model
+        self._caps_until = 0.0
+        self._caps: set[str] = set()
         self._api_key = api_key
         self._num_ctx = num_ctx
 
@@ -252,15 +264,48 @@ class LocalOnPremLLMAdapter:
         cleaned = strip_thinking_blocks(raw_content)
         return schema.model_validate(extract_json_object(cleaned))
 
+    async def model_capabilities(self) -> set[str]:
+        if time.monotonic() >= self._caps_until:
+            response = await self._client.post(
+                self._endpoint("/api/show"),
+                headers={"Authorization": f"Bearer {self._api_key}"},
+                json={"model": self._model},
+                timeout=5,
+            )
+            response.raise_for_status()
+            self._caps = set(response.json().get("capabilities") or [])
+            self._caps_until = time.monotonic() + 60
+        return self._caps.copy()
+
     async def stream_answer(
         self,
         messages: list[ChatMessage],
+        tools: list[dict[str, Any]] | None = None,
+        max_output_tokens: int = 320,
     ) -> AsyncIterator[StreamChunk]:
         """Stream answer tokens via native `/api/chat` NDJSON with `think: false`."""
         think_filter = StreamingThinkFilter()
         prompt_tokens = 0
         completion_tokens = 0
+        calls = []
+        finished = False
         try:
+            caps = await self.model_capabilities() if tools else set()
+            if tools and "tools" not in caps:
+                raise ProviderError(
+                    code="CAPABILITY_UNSUPPORTED",
+                    provider_type="ollama",
+                    model=self._model,
+                    status_code=422,
+                    message="Tools unavailable. / Alat tidak tersedia. Pilih Fast RAG.",
+                )
+            mode = os.getenv(
+                "OLLAMA_AGENTIC_THINKING" if tools else "OLLAMA_FAST_THINKING",
+                "auto" if tools else "disabled",
+            )
+            think = mode == "enabled" or (
+                mode == "auto" and "thinking" in caps and max_output_tokens >= 768
+            )
             async with self._client.stream(
                 "POST",
                 self._endpoint("/api/chat"),
@@ -269,11 +314,12 @@ class LocalOnPremLLMAdapter:
                     "model": self._model,
                     "messages": _normalize_messages_for_qwen_template(messages),
                     "stream": True,
-                    "think": False,
+                    "think": think,
+                    **({"tools": tools} if tools else {}),
                     "options": {
                         "temperature": 0.15,
                         "num_ctx": self._num_ctx,
-                        "num_predict": 320,
+                        "num_predict": min(max_output_tokens, 1536 if tools else 320),
                         "repeat_penalty": 1.08,
                     },
                 },
@@ -288,6 +334,28 @@ class LocalOnPremLLMAdapter:
                         if stripped == "[DONE]":
                             break
                     event = json.loads(stripped)
+                    for raw in (event.get("message") or {}).get("tool_calls") or []:
+                        fn = raw.get("function") or {}
+                        args = fn.get("arguments", {})
+                        if (
+                            not tools
+                            or not isinstance(args, dict)
+                            or not fn.get("name")
+                            or len(calls) >= 8
+                        ):
+                            raise ProviderError(
+                                code="INVALID_TOOL_CALL",
+                                provider_type="ollama",
+                                message="Invalid local tool call",
+                            )
+                        calls.append(
+                            ToolCallChunk(
+                                id=raw.get("id") or f"local_{len(messages)}_{len(calls)}",
+                                index=len(calls),
+                                name=fn["name"],
+                                arguments_json=json.dumps(args),
+                            )
+                        )
                     delta = ""
                     if isinstance(event.get("message"), dict):
                         delta = str(event["message"].get("content", ""))
@@ -300,6 +368,7 @@ class LocalOnPremLLMAdapter:
                             yield StreamChunk(delta=safe_text)
 
                     if event.get("done") is True:
+                        finished = event.get("done_reason") != "length"
                         prompt_tokens = int(event.get("prompt_eval_count", 0) or 0)
                         completion_tokens = int(event.get("eval_count", 0) or 0)
         except httpx.HTTPError as exc:
@@ -314,6 +383,14 @@ class LocalOnPremLLMAdapter:
                 upstream_status=upstream_status,
             ) from exc
 
+        if tools and not finished:
+            raise ProviderError(
+                code="INCOMPLETE_TOOL_STREAM",
+                provider_type="ollama",
+                message="Incomplete local tool stream",
+            )
+        if calls:
+            yield StreamChunk(tool_calls=calls)
         tail = think_filter.flush()
         if tail:
             yield StreamChunk(delta=tail, provider="ollama", model=self._model)
