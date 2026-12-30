@@ -133,6 +133,7 @@ class AgenticRAGWorkflow:
         reasoning_effort: Literal["none", "low", "high", "max"] = "none",
         max_output_tokens: int = 768,
         detected_language_override: Literal["en", "ms", "mixed"] | None = None,
+        graph_parent_ids: list[str] | None = None,
     ) -> AsyncIterator[WorkflowEvent]:
         """Execute LangGraph workflow and yield live node_status, token, citations, and done."""
         start_time = time.perf_counter()
@@ -173,6 +174,7 @@ class AgenticRAGWorkflow:
             "rewritten_queries": [],
             "previous_queries": [],
             "candidate_parents": [],
+            "graph_parent_ids": list(graph_parent_ids or []),
             "reranked_parents": [],
             "relevant_parents": [],
             "retry_count": 0,

@@ -1502,6 +1502,84 @@ class ChatService:
         reservation_settled = False
         event_stream = None
         try:
+            verified_graph_parent_ids: list[str] = []
+            if self._graph_aug is not None:
+                from app.agents.graph_augmentation import is_relationship_query
+                from app.core.access_context import build_access_context
+
+                if is_relationship_query(effective_question):
+                    allowed_cols = (
+                        [c.id for c in await self._sqlite.list_collections()]
+                        if was_auto_routed
+                        else [collection.id]
+                    )
+                    access_ctx = build_access_context(
+                        principal_id=visitor_id or "anonymous",
+                        allowed_collection_ids=allowed_cols,
+                    )
+                    ready_doc_ids: set[str] = set()
+                    for cid in allowed_cols:
+                        for d in await self._sqlite.list_collection_documents(cid):
+                            if d.status == DocumentStatus.READY:
+                                ready_doc_ids.add(d.doc_id)
+                    phrase_seeds = re.findall(
+                        r"\b[A-Z][A-Za-z0-9\-]*(?:\s+[A-Z][A-Za-z0-9\-]*){1,3}\b",
+                        effective_question,
+                    )
+                    token_seeds = re.findall(
+                        r"[A-Za-z0-9][A-Za-z0-9_\-]{2,48}", effective_question
+                    )
+                    seed_tokens = list(dict.fromkeys([*phrase_seeds, *token_seeds]))[:6]
+                    g_res = await self._graph_aug.augment(
+                        query=effective_question,
+                        seed_entities=seed_tokens,
+                        access_context=access_ctx,
+                        active_doc_ids=ready_doc_ids,
+                    )
+                    edge_meta_by_chunk: dict[str, dict[str, Any]] = {}
+                    for path in g_res.verified_paths:
+                        for edge in path.get("edges", []):
+                            cid_edge = str(edge.get("chunk_id") or "")
+                            if cid_edge and cid_edge not in edge_meta_by_chunk:
+                                edge_meta_by_chunk[cid_edge] = edge
+                    if edge_meta_by_chunk:
+                        hydrated = await self._sqlite.get_parent_chunks_by_ids(
+                            list(edge_meta_by_chunk.keys())
+                        )
+                        for parent in hydrated:
+                            edge_m = edge_meta_by_chunk.get(parent.parent_id)
+                            if (
+                                edge_m is not None
+                                and parent.doc_id == str(edge_m.get("doc_id", ""))
+                                and parent.collection_id == str(edge_m.get("collection_id", ""))
+                                and parent.doc_id in ready_doc_ids
+                                and access_ctx.can_access_document(
+                                    parent.collection_id, parent.doc_id
+                                )
+                            ):
+                                verified_graph_parent_ids.append(parent.parent_id)
+                    yield format_sse(
+                        "node_status",
+                        NodeStatusEventPayload(
+                            node="GraphAugmentation",
+                            status="completed" if g_res.graph_available else "degraded",
+                            attempt=1,
+                            latency_ms=0,
+                            detail=(
+                                g_res.note
+                                or f"Verified {len(g_res.verified_paths)} graph paths "
+                                f"({len(verified_graph_parent_ids)} parents)"
+                            ),
+                            metadata={
+                                "graph_available": g_res.graph_available,
+                                "incomplete_coverage": g_res.incomplete_coverage,
+                                "verified_paths": len(g_res.verified_paths),
+                                "verified_parent_ids": len(verified_graph_parent_ids),
+                                "conflict_notes": list(g_res.conflict_notes),
+                            },
+                        ),
+                    )
+
             if use_agentic:
                 runner = AgenticToolRunner(
                     sqlite_repo=self._sqlite,
@@ -1565,56 +1643,8 @@ class ChatService:
                     reasoning_effort=resolved_policy.reasoning_policy.effort,
                     max_output_tokens=resolved_policy.response_budget,
                     detected_language_override=resolved_decision.language,
+                    graph_parent_ids=verified_graph_parent_ids,
                 )
-
-            if self._graph_aug is not None:
-                from app.agents.graph_augmentation import is_relationship_query
-                from app.core.access_context import build_access_context
-
-                if is_relationship_query(effective_question):
-                    allowed_cols = (
-                        [c.id for c in await self._sqlite.list_collections()]
-                        if was_auto_routed
-                        else [collection.id]
-                    )
-                    access_ctx = build_access_context(
-                        principal_id=visitor_id or "anonymous",
-                        allowed_collection_ids=allowed_cols,
-                    )
-                    ready_doc_ids: set[str] = set()
-                    for cid in allowed_cols:
-                        for d in await self._sqlite.list_collection_documents(cid):
-                            if d.status == DocumentStatus.READY:
-                                ready_doc_ids.add(d.doc_id)
-                    seed_tokens = list(
-                        dict.fromkeys(
-                            re.findall(r"[A-Za-z0-9][A-Za-z0-9_\-]{2,48}", effective_question)
-                        )
-                    )[:6]
-                    g_res = await self._graph_aug.augment(
-                        query=effective_question,
-                        seed_entities=seed_tokens,
-                        access_context=access_ctx,
-                        active_doc_ids=ready_doc_ids,
-                    )
-                    yield format_sse(
-                        "node_status",
-                        NodeStatusEventPayload(
-                            node="GraphAugmentation",
-                            status="completed" if g_res.graph_available else "degraded",
-                            attempt=1,
-                            latency_ms=0,
-                            detail=(
-                                g_res.note
-                                or f"Verified {len(g_res.verified_paths)} graph paths"
-                            ),
-                            metadata={
-                                "graph_available": g_res.graph_available,
-                                "incomplete_coverage": g_res.incomplete_coverage,
-                                "verified_paths": len(g_res.verified_paths),
-                            },
-                        ),
-                    )
 
             user_visible_ttft_ms: int | None = None
             tool_call_count = 0

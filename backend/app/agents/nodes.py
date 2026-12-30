@@ -1222,6 +1222,9 @@ class RAGAgentNodes:
         for hit in all_hits:
             if hit.parent_id not in parent_ids:
                 parent_ids.append(hit.parent_id)
+        for gp_id in state.get("graph_parent_ids") or []:
+            if gp_id not in parent_ids:
+                parent_ids.append(gp_id)
 
         hydrated_parents = await self._sqlite.get_parent_chunks_by_ids(parent_ids)
 

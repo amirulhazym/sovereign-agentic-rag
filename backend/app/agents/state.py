@@ -146,6 +146,7 @@ class RAGGraphState(TypedDict):
     rewritten_queries: list[str]
     previous_queries: list[str]
     candidate_parents: list[ParentChunkRecord]
+    graph_parent_ids: list[str]
     reranked_parents: list[ScoredParent]
     relevant_parents: list[ScoredParent]
     retry_count: int
