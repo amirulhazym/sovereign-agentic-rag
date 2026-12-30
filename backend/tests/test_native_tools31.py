@@ -21,7 +21,7 @@ async def test_local_native_tools():
             if len(requests) == 1
             else {"content": "ok"}
         )
-        return httpx.Response(200, json={"message": msg, "done": True})
+        return httpx.Response(200, json={"message": msg, "done": True, "load_duration": 500000000})
 
     async with httpx.AsyncClient(
         transport=httpx.MockTransport(handler), base_url="http://localhost:11434"
@@ -30,6 +30,7 @@ async def test_local_native_tools():
         tools = [{"type": "function", "function": {"name": "search"}}]
         msgs = [ChatMessage(role="user", content="policy")]
         chunks = [c async for c in provider.stream_answer(msgs, tools=tools)]
+        assert chunks[-1].local_timings_ms["model_load_ms"] == 500
         assert "hidden" not in str(chunks)
         call = next(c.tool_calls[0] for c in chunks if c.tool_calls)
         msgs.extend(

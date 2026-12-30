@@ -287,6 +287,8 @@ class LocalOnPremLLMAdapter:
         think_filter = StreamingThinkFilter()
         prompt_tokens = 0
         completion_tokens = 0
+        timings = {}
+        started = time.perf_counter()
         calls = []
         finished = False
         try:
@@ -367,7 +369,17 @@ class LocalOnPremLLMAdapter:
                         if safe_text:
                             yield StreamChunk(delta=safe_text)
 
+                    if delta or calls:
+                        timings.setdefault("ttft_ms", (time.perf_counter() - started) * 1000)
                     if event.get("done") is True:
+                        for key, label in (
+                            ("load_duration", "model_load_ms"),
+                            ("prompt_eval_duration", "prompt_eval_ms"),
+                            ("eval_duration", "generation_ms"),
+                            ("total_duration", "total_ms"),
+                        ):
+                            if isinstance(event.get(key), (float, int)):
+                                timings[label] = event[key] / 1_000_000
                         finished = event.get("done_reason") != "length"
                         prompt_tokens = int(event.get("prompt_eval_count", 0) or 0)
                         completion_tokens = int(event.get("eval_count", 0) or 0)
@@ -397,6 +409,7 @@ class LocalOnPremLLMAdapter:
         yield StreamChunk(
             delta="",
             is_final=True,
+            local_timings_ms=timings,
             cache_hit_tokens=0,
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
