@@ -278,20 +278,24 @@ async def stream_chat(
             DEFAULT_AGENTIC_RESERVE_USD if is_effective_agentic else DEFAULT_FAST_RAG_RESERVE_USD
         )
         stage_name = "agentic_execution" if is_effective_agentic else "rag_generation"
-        quota = await _reserve_paid_stage(
-            redis_quota_store=redis_quota_store,
-            rate_limiter=rate_limiter,
-            settings=settings,
-            client_ip=client_ip,
-            usage_id=usage_id,
-            stage=stage_name,
-            reserve_cost_usd=(
-                0.0 if (effective_mode != "CLOUD_API" or bool(byok_key)) else reserve_cost
-            ),
-            has_byok_key=bool(byok_key),
-            is_local_mode=is_local_exempt,
-            charge_visible_query=True,
-        )
+        try:
+            quota = await _reserve_paid_stage(
+                redis_quota_store=redis_quota_store,
+                rate_limiter=rate_limiter,
+                settings=settings,
+                client_ip=client_ip,
+                usage_id=usage_id,
+                stage=stage_name,
+                reserve_cost_usd=(
+                    0.0 if (effective_mode != "CLOUD_API" or bool(byok_key)) else reserve_cost
+                ),
+                has_byok_key=bool(byok_key),
+                is_local_mode=is_local_exempt,
+                charge_visible_query=True,
+            )
+        except (asyncio.CancelledError, Exception):
+            await usage_ledger.settle_interrupted(rate_limiter, redis_quota_store=redis_quota_store)
+            raise
         usage_ledger.record_stage_reservation(
             stage=stage_name,
             reservation_id=quota.reservation_id,

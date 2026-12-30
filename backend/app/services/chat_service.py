@@ -2105,12 +2105,8 @@ class ChatService:
                 reservation_settled = True
                 if usage_ledger is not None:
                     with contextlib.suppress(Exception):
-                        await asyncio.shield(
-                            usage_ledger.reconcile_once(
-                                self._rate_limiter,
-                                stage_actual_costs={},
-                                redis_quota_store=self._redis_quota_store,
-                            )
+                        await usage_ledger.settle_interrupted(
+                            self._rate_limiter, redis_quota_store=self._redis_quota_store
                         )
                 elif spend_reservation_id:
                     with contextlib.suppress(Exception):

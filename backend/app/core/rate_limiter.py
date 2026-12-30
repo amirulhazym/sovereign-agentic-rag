@@ -41,6 +41,7 @@ class TurnUsageLedger:
         self.usage_id = usage_id
         self._attempts: list[TurnUsageAttempt] = []
         self._reconciled = False
+        self._settlement_lock = asyncio.Lock()
 
     @property
     def attempts(self) -> list[TurnUsageAttempt]:
@@ -77,22 +78,33 @@ class TurnUsageLedger:
         redis_quota_store: Any | None = None,
     ) -> None:
         """Settle every recorded stage reservation exactly once across SQLite or Redis."""
-        if self._reconciled:
-            return
-        actuals = stage_actual_costs or {}
-        for att in self._attempts:
-            # Structured classification currently has no provider usage receipt.
-            fallback = att.reserved_usd if att.stage == "semantic_classifier" else 0.0
-            actual = max(float(actuals.get(att.stage, fallback)), 0.0)
-            if att.reservation_id.startswith("redis:") and redis_quota_store is not None:
-                await redis_quota_store.reconcile_stage_spend(
-                    usage_id=self.usage_id,
-                    stage=att.stage,
-                    actual_cost_usd=actual,
-                )
-            elif rate_limiter is not None:
-                await rate_limiter.asettle_spend(att.reservation_id, actual)
-        self._reconciled = True
+        async with self._settlement_lock:
+            if self._reconciled:
+                return
+            actuals = stage_actual_costs or {}
+            for att in self._attempts:
+                # Structured classification currently has no provider usage receipt.
+                fallback = att.reserved_usd if att.stage == "semantic_classifier" else 0.0
+                actual = max(float(actuals.get(att.stage, fallback)), 0.0)
+                if att.reservation_id.startswith("redis:") and redis_quota_store is not None:
+                    await redis_quota_store.reconcile_stage_spend(
+                        usage_id=self.usage_id,
+                        stage=att.stage,
+                        actual_cost_usd=actual,
+                    )
+                elif rate_limiter is not None:
+                    await rate_limiter.asettle_spend(att.reservation_id, actual)
+            self._reconciled = True
+
+    async def settle_interrupted(self, rate_limiter, *, redis_quota_store=None):
+        """Conservatively retain reservations if an interrupted provider gave no receipt."""
+        await asyncio.shield(
+            self.reconcile_once(
+                rate_limiter,
+                redis_quota_store=redis_quota_store,
+                stage_actual_costs={a.stage: a.reserved_usd for a in self._attempts},
+            )
+        )
 
 
 class RateLimitQuotaStatus(BaseModel):
@@ -236,9 +248,7 @@ class InMemoryIPRateLimiter:
             self._prune_spend(now)
             direct_spend = sum(cost for _, cost in self._global_spend_ledger)
             stage_spend = sum(
-                cost
-                for ts, cost, _ in self._stage_reservations.values()
-                if ts > now - _DAY_SECONDS
+                cost for ts, cost, _ in self._stage_reservations.values() if ts > now - _DAY_SECONDS
             )
             return round(direct_spend + stage_spend, 6)
 
@@ -443,9 +453,7 @@ class InMemoryIPRateLimiter:
                 return status.model_copy(update={"reservation_id": stage_ref})
             self._prune_spend(now)
             current_spend = sum(cost for _, cost in self._global_spend_ledger) + sum(
-                cost
-                for ts, cost, _ in self._stage_reservations.values()
-                if ts > now - _DAY_SECONDS
+                cost for ts, cost, _ in self._stage_reservations.values() if ts > now - _DAY_SECONDS
             )
             reserved = max(float(reserve_cost_usd), 0.0)
             if (
