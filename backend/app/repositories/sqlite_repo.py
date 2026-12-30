@@ -2136,6 +2136,7 @@ class SQLiteRepository:
                     .where(
                         IngestionJobORM.job_id == job_id,
                         IngestionJobORM.status == "running",
+                        IngestionJobORM.lease_expires_at > now_epoch,
                         IngestionJobORM.lease_owner == expected_lease_owner,
                         IngestionJobORM.attempt == int(expected_attempt),
                     )

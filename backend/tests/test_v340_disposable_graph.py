@@ -22,7 +22,7 @@ async def test_real_graph_scoped_two_hops():
     async with neo4j.AsyncGraphDatabase.driver(uri, auth=("neo4j", pw)) as driver:
         async with driver.session() as s:
             try:
-                await s.run(
+                result_write = await s.run(
                     """
                 CREATE (a:Entity {name:'Orion',entity_id:'a'}),
                        (b:Entity {name:'Delta',entity_id:'b'}),
@@ -36,6 +36,7 @@ async def test_real_graph_scoped_two_hops():
                 """,
                     ws=space,
                 )
+                await result_write.consume()
 
                 async def paths(scope, hops):
                     res = await repo.query_entity_neighborhood(
@@ -74,12 +75,16 @@ async def test_real_graph_scoped_two_hops():
                     == 1
                 )
                 assert not await paths(ctx.model_copy(update={"workspace_id": space + "x"}), 2)
-                await s.run(
+                result_write = await s.run(
                     "MATCH (b:Entity {workspace_id:$ws, entity_id:'b'}) "
                     "SET b.collection_id='other'",
                     ws=space,
                 )
+                await result_write.consume()
                 assert not await paths(ctx, 2)
             finally:
                 await repo.close()
-                await s.run("MATCH (n:Entity {workspace_id:$ws}) DETACH DELETE n", ws=space)
+                result_write = await s.run(
+                    "MATCH (n:Entity {workspace_id:$ws}) DETACH DELETE n", ws=space
+                )
+                await result_write.consume()

@@ -187,7 +187,7 @@ class DurableIngestionExecutor:
         if job.status in ("completed", "cancelled", "quarantined"):
             return job
         if not await self._is_document_current(job):
-            await self._vectors.delete_document(job.collection_id, job.doc_id)
+            await self._cleanup_deleted(job)
             if self._payload_store is not None:
                 await self._payload_store.delete_payload(job_id)
             return await self._sqlite.update_ingestion_job(
@@ -264,6 +264,13 @@ class DurableIngestionExecutor:
         ts = float(now_epoch if now_epoch is not None else time.time())
         return await self._sqlite.recover_stranded_ingestion_jobs(now_epoch=ts)
 
+    async def _cleanup_deleted(self, job: IngestionJobRecord) -> None:
+        """Never purge vectors for an existing successor revision."""
+        try:
+            await self._sqlite.get_document(job.doc_id)
+        except DocumentNotFoundError:
+            await self._vectors.delete_document(job.collection_id, job.doc_id)
+
     async def _is_document_current(self, job: IngestionJobRecord) -> bool:
         """Return True iff the target document still exists in the same collection & revision."""
         try:
@@ -295,7 +302,7 @@ class DurableIngestionExecutor:
 
         # Guard 1: Obsolete or deleted document MUST NEVER be indexed or resurrected
         if not await self._is_document_current(job):
-            await self._vectors.delete_document(job.collection_id, job.doc_id)
+            await self._cleanup_deleted(job)
             if self._payload_store is not None:
                 await self._payload_store.delete_payload(job_id)
             return await self._sqlite.update_ingestion_job(
@@ -365,7 +372,7 @@ class DurableIngestionExecutor:
 
         # Guard 2: Verify document was not deleted/superseded concurrently during processing
         if not await self._is_document_current(leased):
-            await self._vectors.delete_document(leased.collection_id, leased.doc_id)
+            await self._cleanup_deleted(leased)
             if self._payload_store is not None:
                 await self._payload_store.delete_payload(job_id)
             fenced = await self._sqlite.fenced_update_ingestion_job(

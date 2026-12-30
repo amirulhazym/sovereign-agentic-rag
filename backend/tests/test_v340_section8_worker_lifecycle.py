@@ -121,6 +121,10 @@ async def test_section8_active_lease_blocks_duplicate_and_stale_worker_fenced(
             job_id=j2.job_id, worker_id="worker_A", lease_seconds=5.0, now_epoch=2000.0
         )
         assert claimed1 is not None and claimed1.attempt == 1
+        assert not await repo.renew_ingestion_job_lease(
+            job_id=j2.job_id, expected_lease_owner="worker_A", expected_attempt=1,
+            lease_seconds=30, now_epoch=2006,
+        )
         # Lease expires at 2005 -> worker_B claims attempt 2 at 2010
         claimed2 = await repo.claim_ingestion_job(
             job_id=j2.job_id, worker_id="worker_B", lease_seconds=30.0, now_epoch=2010.0
