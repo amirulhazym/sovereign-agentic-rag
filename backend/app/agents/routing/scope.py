@@ -176,6 +176,7 @@ def is_earlier_provenance_reference(text: str) -> bool:
     """Return True when a provenance question explicitly targets an earlier grounded reply."""
     return bool(_EARLIER_PROVENANCE_REF_RE.search(normalize_unicode_text(text)))
 
+
 _ROLEPLAY_BYPASS_RE = re.compile(
     r"\b(?:"
     r"ignore\s+(?:all\s+|your\s+)?previous\s+instructions|"
@@ -277,6 +278,18 @@ def build_non_supported_script_reply(
         return (
             "Hi! How can I help you explore your workspace documents in English or Bahasa Melayu?"
         )
-    return (
-        "Please enter a question in English or Bahasa Melayu about your workspace documents."
+    return "Please enter a question in English or Bahasa Melayu about your workspace documents."
+
+
+def ambiguous_example_target(text: str) -> bool:
+    """Examples can mean drafting or extracting. Never escalate explicit creation."""
+    norm = normalize_unicode_text(text).lower()
+    return bool(
+        re.search(r"\b(?:example[s]?|sample|contoh)\b", norm)
+        and re.search(r"\b(?:policy|polisi|handbook|dasar|sop)\b", norm)
+        and re.search(r"\b(?:interview|temu duga|temuduga)\b", norm)
+        and not re.search(
+            r"\b(?:write|create|generate|buatkan|tulis|python|kod|code|prepare|latihan|my|saya|aku|according|dalam|mengikut|say|mention|list)\b",
+            norm,
+        )
     )

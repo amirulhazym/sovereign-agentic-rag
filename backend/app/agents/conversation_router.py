@@ -26,6 +26,7 @@ from app.agents.routing.language import (
     normalize_unicode_text,
 )
 from app.agents.routing.scope import (
+    ambiguous_example_target,
     build_non_supported_script_reply,
     build_out_of_scope_refusal,
     classify_scope,
@@ -475,9 +476,8 @@ def _extract_mixed_factual_clause(text: str) -> str | None:
                 continue
             if _PRODUCT_HELP_GENERAL_RE.fullmatch(norm_p):
                 continue
-            if (
-                _IDENTITY_RE.fullmatch(norm_p)
-                or (_IDENTITY_RE.search(norm_p) and len(norm_p.split()) <= 5)
+            if _IDENTITY_RE.fullmatch(norm_p) or (
+                _IDENTITY_RE.search(norm_p) and len(norm_p.split()) <= 5
             ):
                 continue
             if classify_social_utterance(p).is_social:
@@ -550,9 +550,7 @@ def decide_conversation_action(
     has_prior_user = any(m.role == "user" and m.content.strip() for m in history)
     if has_prior_grounded_answer is None:
         has_prior_grounded_answer = any(
-            m.role == "assistant"
-            and m.content.strip()
-            and not _looks_like_refusal(m.content)
+            m.role == "assistant" and m.content.strip() and not _looks_like_refusal(m.content)
             for m in history
         )
     has_any_prior = has_prior_user or bool(has_prior_grounded_answer)
@@ -657,14 +655,21 @@ def decide_conversation_action(
     # 2. Check identity / product help / workspace metadata (and detect mixed prompts!)
     intro = _SELF_INTRO_RE.match(remainder)
     if intro:
-        tail = remainder[intro.end():].strip(" ?!.,;")
+        tail = remainder[intro.end() :].strip(" ?!.,;")
         tail = re.sub(r"^(?:dan|and|serta|also|lepas tu)\s+", "", tail, flags=re.I)
         if not tail:
             return ConversationDecision(
-                action="identity", intent_route="direct", scope=scope, language=lang,
-                needs_evidence=False, factual_subquery="", reason_code="identity_query",
-                greeting_prefix_stripped=greeting_stripped, original_text=original,
-                script_class=script_class, help_topic="general",
+                action="identity",
+                intent_route="direct",
+                scope=scope,
+                language=lang,
+                needs_evidence=False,
+                factual_subquery="",
+                reason_code="identity_query",
+                greeting_prefix_stripped=greeting_stripped,
+                original_text=original,
+                script_class=script_class,
+                help_topic="general",
             )
         remainder = f"introduce yourself and {tail}"
         cleaned_rem = _normalize_text(remainder)
@@ -682,8 +687,7 @@ def decide_conversation_action(
     if is_identity or is_help_general or is_upload_help or is_local_help or is_byok_help:
         # Pure single-intent capability/identity questions must never be split into mixed clauses
         pure_meta = bool(
-            _PRODUCT_HELP_GENERAL_RE.fullmatch(cleaned_rem)
-            or _IDENTITY_RE.fullmatch(cleaned_rem)
+            _PRODUCT_HELP_GENERAL_RE.fullmatch(cleaned_rem) or _IDENTITY_RE.fullmatch(cleaned_rem)
         )
         mixed_clause = None if pure_meta else _extract_mixed_factual_clause(remainder)
         if mixed_clause:
@@ -692,9 +696,7 @@ def decide_conversation_action(
             if mixed_scope.is_out_of_scope:
                 return ConversationDecision(
                     action=(
-                        "security_refusal"
-                        if mixed_scope.is_security_refusal
-                        else "out_of_scope"
+                        "security_refusal" if mixed_scope.is_security_refusal else "out_of_scope"
                     ),
                     intent_route="direct",
                     language=lang,
@@ -855,6 +857,23 @@ def decide_conversation_action(
             blocked_oos_categories=blocked_cats,
         )
 
+    if ambiguous_example_target(remainder) and full_scope.reason_code in {
+        "",
+        "out_of_scope_coaching",
+        "in_scope",
+    }:
+        return ConversationDecision(
+            action="clarify",
+            intent_route="direct",
+            language=lang,
+            factual_subquery=remainder,
+            scope=scope,
+            needs_evidence=False,
+            reason_code="uncertain_scope_clarification",
+            greeting_prefix_stripped=greeting_stripped,
+            script_class=script_class,
+            original_text=original,
+        )
     if full_scope.is_out_of_scope:
         return ConversationDecision(
             action="out_of_scope",
@@ -1312,9 +1331,7 @@ def build_deterministic_reply(
     if decision.action == "workspace_metadata":
         if not docs:
             if lang == "ms":
-                return (
-                    "Tiada dokumen yang diindeks dalam skop ruang kerja ini buat masa sekarang."
-                )
+                return "Tiada dokumen yang diindeks dalam skop ruang kerja ini buat masa sekarang."
             return "There are currently no indexed documents available in this workspace scope."
         lines: list[str] = []
         if lang == "ms":
