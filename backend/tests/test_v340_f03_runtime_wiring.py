@@ -201,6 +201,8 @@ def test_f03_redis_quota_runtime_wiring_no_double_count_and_fail_closed_503(
             },
         )
         assert r_ok.status_code == 200
+        inspected = client.get("/api/v1/providers/quota", headers=hdrs).json()
+        assert inspected["hourly_used"] == inspected["daily_used"] == 1
         assert asyncio.run(redis_backend.get("f03_test:quota:daily_spend_usd")) is not None
 
         # Verify zero double-counting in SQLite spend ledger

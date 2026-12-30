@@ -231,7 +231,10 @@ async def stream_chat(
         and prepared.policy.inference_requirement != "none"
     )
     if is_zero_llm_policy and quota is None:
-        quota = await rate_limiter.ainspect(client_ip, has_byok_key=bool(byok_key))
+        if redis_quota_store is not None and settings.rate_limit_enabled and not byok_key:
+            quota = await redis_quota_store.inspect_quota(client_ip)
+        else:
+            quota = await rate_limiter.ainspect(client_ip, has_byok_key=bool(byok_key))
     elif needs_generation_stage:
         is_effective_agentic = (
             prepared.policy is not None
@@ -265,7 +268,10 @@ async def stream_chat(
             reserved_usd=reserve_cost,
         )
     elif quota is None:
-        quota = await rate_limiter.ainspect(client_ip, has_byok_key=bool(byok_key))
+        if redis_quota_store is not None and settings.rate_limit_enabled and not byok_key:
+            quota = await redis_quota_store.inspect_quota(client_ip)
+        else:
+            quota = await rate_limiter.ainspect(client_ip, has_byok_key=bool(byok_key))
 
     await chat_service.commit_user_turn(
         prepared,

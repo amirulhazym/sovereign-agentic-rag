@@ -26,16 +26,17 @@ _ATOMIC_STAGE = """
 redis.replicate_commands()
 local now = tonumber(redis.call('TIME')[1])
 local day = math.floor(now / 86400)
-local hour = math.floor(now / 3600)
+local usage = ARGV[7]
 local rec = redis.call('GET', KEYS[3])
 local r = rec and cjson.decode(rec) or nil
 local bucket = KEYS[1] .. ':' .. (r and r.day or day)
-local ip_h = KEYS[2] .. ':' .. hour
-local ip_d = KEYS[4] .. ':' .. day
+local hits = KEYS[4] .. ':turns'
 local total = tonumber(redis.call('GET', bucket) or '0')
 local amount = tonumber(ARGV[2])
-local cur_h = tonumber(redis.call('GET', ip_h) or '0')
-local cur_d = tonumber(redis.call('GET', ip_d) or '0')
+redis.call('ZREMRANGEBYSCORE', hits, '-inf', now - 86400)
+local cur_h = redis.call('ZCOUNT', hits, '(' .. (now - 3600), '+inf')
+local cur_d = redis.call('ZCARD', hits)
+if ARGV[1] == 'inspect' then return {1, total, 0, cur_h, cur_d} end
 if ARGV[1] == 'settle' then
     if r and not r.done then
         total = math.max(0, total - r.amount + amount)
@@ -47,7 +48,7 @@ if ARGV[1] == 'settle' then
     return {1, total, 0, cur_h, cur_d}
 end
 if r then return {2, total, r.amount, cur_h, cur_d} end
-local visible = ARGV[5] == '1'
+local visible = ARGV[5] == '1' and not redis.call('ZSCORE', hits, usage)
 if visible and cur_h >= tonumber(ARGV[4]) then
     return {-1, total, 0, cur_h, cur_d}
 end
@@ -58,10 +59,10 @@ end
 local cap = tonumber(ARGV[3])
 if cap > 0 and total + amount > cap then return {-2, total, 0, cur_h, cur_d} end
 if visible then
-    cur_h = redis.call('INCR', ip_h)
-    redis.call('EXPIRE', ip_h, 3600)
-    cur_d = redis.call('INCR', ip_d)
-    redis.call('EXPIRE', ip_d, 86400)
+    redis.call('ZADD', hits, now, usage)
+    redis.call('EXPIRE', hits, 86400)
+    cur_h = cur_h + 1
+    cur_d = cur_d + 1
 end
 redis.call('SET', bucket, total + amount, 'EX', 259200)
 redis.call('SET', KEYS[3], cjson.encode({day=day, amount=amount, done=false}), 'EX', 172800)
@@ -122,6 +123,7 @@ class RedisDistributedQuotaStore:
                 self._queries_per_hour,
                 int(visible),
                 self._queries_per_day,
+                usage,
             )
         except Exception as exc:
             raise QuotaStoreUnavailableError("Redis quota transaction failed.") from exc
@@ -137,6 +139,28 @@ class RedisDistributedQuotaStore:
 
     def _ip_day_count_key(self, client_ip: str) -> str:
         return f"{self._ns}:quota:ip:{client_ip}:daily"
+
+    async def inspect_quota(self, client_ip: str):
+        """Read the same counters used by reservation without charging a turn."""
+        from app.core.exceptions import QuotaStoreUnavailableHttpError
+        from app.core.rate_limiter import RateLimitQuotaStatus
+
+        try:
+            if isinstance(self._redis, InMemoryRedisBackend):
+                hour = int(await self._redis.get(self._ip_count_key(client_ip)) or "0")
+                day = int(await self._redis.get(self._ip_day_count_key(client_ip)) or "0")
+            else:
+                _, _, _, hour, day = await self._atomic("inspect", "", "", 0, client_ip)
+        except (QuotaStoreUnavailableError, RedisUnavailableError) as exc:
+            raise QuotaStoreUnavailableHttpError("Quota unavailable") from exc
+        return RateLimitQuotaStatus(
+            hourly_limit=self._queries_per_hour,
+            hourly_used=hour,
+            hourly_remaining=max(0, self._queries_per_hour - hour),
+            daily_limit=self._queries_per_day,
+            daily_used=day,
+            daily_remaining=max(0, self._queries_per_day - day),
+        )
 
     async def reserve_stage_spend(
         self,
@@ -194,6 +218,9 @@ class RedisDistributedQuotaStore:
                         daily_used=ip_day_count,
                     )
 
+                visible_key = f"{self._ns}:visible:{client_ip}:{usage_id}"
+                if count_visible_query and await self._redis.get(visible_key):
+                    count_visible_query = False
                 if count_visible_query:
                     if ip_count >= self._queries_per_hour:
                         return DistributedReservationOutcome(
@@ -224,6 +251,7 @@ class RedisDistributedQuotaStore:
 
                 await self._redis.set(self._totals_key(), f"{projected:.8f}", ex=86400)
                 if count_visible_query:
+                    await self._redis.set(visible_key, "1", ex=86400)
                     ip_count += 1
                     ip_day_count += 1
                     await self._redis.set(

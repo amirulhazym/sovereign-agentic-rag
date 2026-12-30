@@ -53,3 +53,29 @@ async def test_two_replicas_share_one_budget_and_one_settlement():
     finally:
         for client in clients:
             await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_one_visible_query_across_classifier_and_answer():
+    url = os.getenv("DISPOSABLE_TEST_REDIS")
+    if not url:
+        pytest.skip("requires disposable Redis")
+    redis = pytest.importorskip("redis.asyncio")
+    async with redis.from_url(url, decode_responses=True) as client:
+        store = RedisDistributedQuotaStore(
+            redis_client=client, namespace=uuid4().hex, queries_per_hour=1, queries_per_day=1
+        )
+        for stage in ("semantic_classifier", "rag_generation"):
+            res = await store.reserve_stage_spend(
+                client_ip="local",
+                usage_id="one",
+                stage=stage,
+                estimated_cost_usd=0.01,
+                count_visible_query=True,
+            )
+            assert res.allowed
+            assert res.hourly_used == res.daily_used == 1
+        assert res.total_spend_usd == pytest.approx(0.02)
+        for _ in range(2):
+            status = await store.inspect_quota("local")
+            assert status.hourly_used == status.daily_used == 1

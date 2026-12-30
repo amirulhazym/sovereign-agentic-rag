@@ -9,6 +9,7 @@ from app.core.config import Settings
 from app.core.dependencies import (
     get_llm_registry,
     get_rate_limiter,
+    get_redis_quota_store,
     get_security_manager,
     get_settings,
 )
@@ -103,6 +104,9 @@ async def get_provider_quota(
         trusted_proxy_hops=settings.trusted_proxy_hops,
     )
     has_byok = bool(request.headers.get("X-LLM-API-Key", "").strip())
+    redis_store = get_redis_quota_store(request)
+    if settings.rate_limit_enabled and not has_byok and redis_store is not None:
+        return await redis_store.inspect_quota(client_ip)
     return await rate_limiter.ainspect(client_ip, has_byok_key=has_byok)
 
 

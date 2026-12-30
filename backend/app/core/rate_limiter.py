@@ -79,10 +79,11 @@ class TurnUsageLedger:
         """Settle every recorded stage reservation exactly once across SQLite or Redis."""
         if self._reconciled:
             return
-        self._reconciled = True
         actuals = stage_actual_costs or {}
         for att in self._attempts:
-            actual = max(float(actuals.get(att.stage, 0.0)), 0.0)
+            # Structured classification currently has no provider usage receipt.
+            fallback = att.reserved_usd if att.stage == "semantic_classifier" else 0.0
+            actual = max(float(actuals.get(att.stage, fallback)), 0.0)
             if att.reservation_id.startswith("redis:") and redis_quota_store is not None:
                 await redis_quota_store.reconcile_stage_spend(
                     usage_id=self.usage_id,
@@ -91,6 +92,7 @@ class TurnUsageLedger:
                 )
             elif rate_limiter is not None:
                 await rate_limiter.asettle_spend(att.reservation_id, actual)
+        self._reconciled = True
 
 
 class RateLimitQuotaStatus(BaseModel):
