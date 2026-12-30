@@ -29,3 +29,26 @@ edges for the document in the projection transaction. Reads still check the SQL
 document and parent revision. Failed projection can leave stale physical records.
 Rebuild from current authorized text after an outage. No automatic backfill,
 general entity resolution or model-assisted extraction. Leave GRAPH_LLM_EXTRACTION_ENABLED=false.
+
+## Reproducing the Linux acceptance checks
+
+Use Python 3.12 with backend requirements plus the optional drivers. The sandbox
+used SQLAlchemy 2.1.10, redis 8.2.1, neo4j 6.4.1, asyncpg 0.32.0 and
+qdrant-client 1.21.0. Start empty disposable services only. The integration
+tests write and delete fixture data. Supply DISPOSABLE_TEST_REDIS,
+DISPOSABLE_NEO4J_URI, DISPOSABLE_NEO4J_PASSWORD and DISPOSABLE_POSTGRES_URL
+in the test process. Do not point these at production or a shared instance.
+Keep DATABASE_URL empty for the main suite. The PostgreSQL tests explicitly
+select the disposable database. Run the following from the repository root.
+
+```sh
+(cd backend && ruff check app tests && python -m pytest -q -rs tests)
+(cd eval && ruff check eval_harness tests && python -m pytest -q tests)
+(cd frontend && npm run typecheck && npm run lint && npm test -- --no-file-parallelism --testTimeout=30000 && npm run build)
+```
+
+Use OLLAMA_FAST_THINKING=disabled and OLLAMA_AGENTIC_THINKING=auto in the
+process environment. A heartbeat shows connection activity only. Test Stop
+during classification and during tool execution. Confirm the upstream work
+stops, reservation settlement is idempotent and a new request still works.
+Never publish reasoning text, credentials, private prompts or raw visitor IDs.

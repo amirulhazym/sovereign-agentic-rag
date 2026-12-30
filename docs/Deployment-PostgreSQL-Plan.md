@@ -1,6 +1,16 @@
 # PostgreSQL Portability Plan (`v3.4.0`)
 
-> **Status:** Architecture and contract portability plan only. **A PostgreSQL database adapter is NOT shipped or live-tested in `v3.4.0`.** Production and reference demo deployments continue running async SQLite WAL (`aiosqlite`) plus embedded or server Qdrant. Claiming live PostgreSQL support requires dedicated PostgreSQL migration, concurrency, and restore verification against a real PostgreSQL instance.
+The RC includes an optional PostgreSQL path through the shared SQLAlchemy repository.
+SQLite WAL remains the default. Install `backend/requirements-postgres.txt` in addition to the runtime dependencies.
+Set `DATABASE_URL` to a private `postgresql+asyncpg://` DSN for an isolated, empty database.
+The application creates missing tables and rejects missing ORM columns on existing tables.
+It does not migrate production data. Keep this variable empty on Altare.
+
+PostgreSQL 16.2 sandbox tests covered repeated schema initialization, scoped GIN text search,
+worker contention and takeover, plus API upload to READY and document deletion.
+Set `DISPOSABLE_POSTGRES_URL` to a disposable instance and run `python -m pytest tests/test_optional_pg.py`
+from backend. Never point these tests at production. Full PostgreSQL parity, upgrades from existing
+databases and restore drills remain open. The mapping below includes future targets.
 
 ## 1. Repository Protocol Boundaries Prepared in `v3.4.0`
 
@@ -27,7 +37,7 @@ Server-derived tenant, workspace, and collection authorization is centralized in
 | Atomic quota & spend reservations | SQLite `BEGIN IMMEDIATE` transaction (or optional Redis `RedisDistributedQuotaStore`) | Advisory lock / `SERIALIZABLE` or atomic `UPDATE` ledger row per `(tenant_id, day_bucket)` (or authoritative Redis when `REDIS_ENABLED=true`) | Never double-count between PostgreSQL and Redis; pick exactly one authoritative quota ledger. |
 | JSON columns | `TEXT` (`citations_json`, `segments_json`, `attempts_json`) | `JSONB` with GIN indexes where queried | Enables indexed filtering on `segments` or `searched_collections` without full table scans. |
 
-## 3. Prerequisites Before Shipping a PostgreSQL Adapter
+## 3. Remaining qualification before production use
 
 1. Stand up disposable PostgreSQL 16+ container in CI and local verification.
 2. Verify Alembic fresh install, populated upgrade, repeated invocation, and rollback rehearsal.
