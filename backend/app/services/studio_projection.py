@@ -112,18 +112,10 @@ class PublicStudioOverviewResponse(BaseModel):
 
 def extract_public_tool_names(trace: ExecutionTraceRead) -> list[str]:
     """Extract only allowlisted tool names executed during the trace (never raw arguments)."""
-    found: list[str] = []
-    for att in trace.attempts:
-        reason = str(att.get("grader_reason", ""))
-        for tool_name in _DECLARED_PUBLIC_TOOLS:
-            if tool_name in reason and tool_name not in found:
-                found.append(tool_name)
-        for q in att.get("rewritten_queries", []) or []:
-            q_str = str(q)
-            for tool_name in _DECLARED_PUBLIC_TOOLS:
-                if q_str.startswith(f"{tool_name}(") and tool_name not in found:
-                    found.append(tool_name)
-    return found
+    return [
+        name for att in trace.attempts for name in att.get("executed_tools", [])
+        if name in _DECLARED_PUBLIC_TOOLS
+    ]
 
 
 def project_public_document(doc: DocumentRead) -> PublicStudioDocumentItem:

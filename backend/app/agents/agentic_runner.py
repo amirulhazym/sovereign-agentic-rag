@@ -397,6 +397,7 @@ class AgenticToolRunner:
                     )
                 )
 
+                step_start = len(invoked_tools)
                 step_queries: list[str] = []
                 for tc in normalized_calls:
                     t0 = time.perf_counter()
@@ -463,6 +464,7 @@ class AgenticToolRunner:
                     AttemptTraceRecord(
                         attempt=step,
                         rewritten_queries=step_queries,
+                        executed_tools=invoked_tools[step_start:],
                         collections_searched=list(toolbox.searched_collections),
                         retrieved_count=len(toolbox.collected_parents),
                         reranker_candidates=[

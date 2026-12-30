@@ -1022,8 +1022,10 @@ export function StudioApp() {
                         <span className="text-textSecondary">{tr.total_latency_ms} ms</span>
                       </div>
                       <p className="mt-1 font-mono text-[10px] text-textSecondary">
-                        Sources: {tr.citation_count} · Tools:{" "}
-                        {tr.tool_names.length > 0 ? tr.tool_names.join(", ") : "none"} · Fallback:{" "}
+                        {tr.refusal_triggered ? "Declined" : tr.citation_count ? "With sources" : "No citations"}
+                        {" · "}Collections searched: {tr.searched_collections?.join(", ") || "none recorded"}
+                        {" · "}Sources: {tr.citation_count} · Tools:{" "}
+                        {tr.tool_names?.join(", ") || "none recorded"} · Fallback:{" "}
                         {tr.fallback_applied ? "yes" : "no"}
                       </p>
                     </li>

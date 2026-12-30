@@ -1785,14 +1785,8 @@ class ChatService:
                         event.routed_collection_name
                         or friendly_collection_name(collection.id, collection.name)
                     )
-                    searched_cols = event.searched_collections or (
-                        [final_collection_id]
-                        if final_collection_id and final_collection_id not in {"auto", "all"}
-                        else []
-                    )
-                    searched_names = event.searched_collection_names or (
-                        [final_collection_name] if final_collection_name else []
-                    )
+                    searched_cols = list(event.searched_collections or [])
+                    searched_names = list(event.searched_collection_names or [])
 
                     # R2-05: Distinguish inline verified citations vs un-cited retrieved references!
                     has_inline_citations = (

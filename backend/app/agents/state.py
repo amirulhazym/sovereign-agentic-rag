@@ -67,6 +67,7 @@ class AttemptTraceRecord(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
+    executed_tools: list[str] = Field(default_factory=list)
     attempt: int
     rewritten_queries: list[str] = Field(default_factory=list)
     collections_searched: list[str] = Field(default_factory=list)
