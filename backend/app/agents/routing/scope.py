@@ -223,9 +223,21 @@ def classify_scope(text: str) -> ScopeClassification:
     # Task-level refusals (ALWAYS beat incidental HR/IT/recovery nouns)
     if _CREATIVE_WRITE_RE.search(stripped):
         return ScopeClassification(is_out_of_scope=True, reason_code="out_of_scope_creative")
-    if _CODE_GEN_RE.search(stripped):
+    creation = re.search(
+        r"\b(?:buat(?:kan)?|tulis(?:kan)?|bagi|hasilkan|beri(?:kan)?|generate|write|create|give)\b",
+        norm_no_punct,
+    )
+    artifact = re.search(
+        r"\b(?:kod|code|fungsi|function|skrip|script)\s+(?:python|javascript|sql|java|typescript)\b"
+        r"|\b(?:python|javascript|sql|java|typescript)\s+(?:code|script|function|program)\b",
+        norm_no_punct,
+    )
+    if _CODE_GEN_RE.search(stripped) or (creation and artifact):
         return ScopeClassification(is_out_of_scope=True, reason_code="out_of_scope_coding")
-    if _INTERVIEW_COACHING_RE.search(stripped):
+    policy_lookup = re.search(
+        r"\b(?:polisi|policy|handbook|dasar|sop)\b", norm_no_punct
+    ) and re.search(r"^(?:apa(?:kah)?|bagaimana|what|how|does|which)\b", norm_no_punct)
+    if _INTERVIEW_COACHING_RE.search(stripped) and not policy_lookup:
         return ScopeClassification(is_out_of_scope=True, reason_code="out_of_scope_coaching")
     if _UNRELATED_EMAIL_RE.search(stripped) and not _INTERNAL_POLICY_ANCHOR_RE.search(stripped):
         return ScopeClassification(is_out_of_scope=True, reason_code="out_of_scope_email_draft")
