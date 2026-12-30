@@ -263,6 +263,7 @@ class InMemoryGraphRepository:
                                     "doc_id": e.provenance.doc_id,
                                     "collection_id": e.provenance.collection_id,
                                     "page_number": e.provenance.page_number,
+                                    "revision": e.provenance.revision,
                                     "chunk_id": e.provenance.chunk_id,
                                     "effective_date": e.provenance.effective_date,
                                 }
@@ -337,7 +338,17 @@ class Neo4jGraphRepository:
         max_hops: int = 2,
         max_results: int = 20,
         timeout_seconds: float = 3.0,
+        active_doc_ids: set[str] | None = None,
     ) -> dict[str, Any]:
+        permitted = access_context.allowed_document_ids
+        if active_doc_ids is not None:
+            permitted = tuple(
+                sorted(
+                    active_doc_ids
+                    if permitted is None
+                    else active_doc_ids.intersection(permitted)
+                )
+            )
         statement = READ_ONLY_NEIGHBORHOOD_CYPHER
         if max_hops <= 1:
             statement = statement.replace("*1..2", "*1..1")
@@ -354,8 +365,8 @@ class Neo4jGraphRepository:
                         "entity_name": entity_name,
                         "workspace_id": access_context.workspace_id,
                         "allowed_documents": (
-                            list(access_context.allowed_document_ids)
-                            if access_context.allowed_document_ids is not None
+                            list(permitted)
+                            if permitted is not None
                             else None
                         ),
                         "allowed_collections": list(access_context.allowed_collection_ids),
