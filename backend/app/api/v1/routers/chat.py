@@ -1,5 +1,7 @@
 """REST & SSE streaming routers for Agentic RAG chat, session CRUD, and message feedback."""
 
+import asyncio
+import contextlib
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Query, Request
@@ -41,6 +43,29 @@ from app.schemas.workspace import (
 from app.services.chat_service import ChatService
 
 router = APIRouter(prefix="/api/v1", tags=["chat"])
+
+
+async def _heartbeat(events, interval: float = 15.0):
+    """Keep SSE transport alive without restarting or duplicating provider work."""
+    pending = None
+    try:
+        async with asyncio.timeout(480):
+            while True:
+                pending = asyncio.create_task(anext(events))
+                while not (await asyncio.wait({pending}, timeout=interval))[0]:
+                    yield ": processing\n\n"
+                try:
+                    item = pending.result()
+                except StopAsyncIteration:
+                    return
+                pending = None
+                yield item
+    finally:
+        if pending is not None and not pending.done():
+            pending.cancel()
+            with contextlib.suppress(asyncio.CancelledError, StopAsyncIteration):
+                await pending
+        await events.aclose()
 
 
 async def _reserve_paid_stage(
@@ -212,16 +237,23 @@ async def stream_chat(
             reservation_id=quota.reservation_id,
             reserved_usd=sem_reserve,
         )
-        prepared = await chat_service.run_semantic_interpretation(
-            prepared,
-            request=payload,
-            byok_override=byok_override,
-            pending_clarification_topic=(
-                prepared.pending_clarification.topic
-                if prepared.pending_clarification is not None
-                else None
-            ),
-        )
+        try:
+            prepared = await chat_service.run_semantic_interpretation(
+                prepared,
+                request=payload,
+                byok_override=byok_override,
+                pending_clarification_topic=(
+                    prepared.pending_clarification.topic
+                    if prepared.pending_clarification is not None
+                    else None
+                ),
+            )
+
+        except (asyncio.CancelledError, Exception):
+            await asyncio.shield(
+                usage_ledger.reconcile_once(rate_limiter, redis_quota_store=redis_quota_store)
+            )
+            raise
 
     # Decouple billing from `needs_evidence`: use validated backend policy decision!
     is_zero_llm_policy = (
@@ -231,8 +263,7 @@ async def stream_chat(
         and settings.rate_limit_exempt_deterministic_replies
     )
     needs_generation_stage = (
-        prepared.policy is not None
-        and prepared.policy.inference_requirement != "none"
+        prepared.policy is not None and prepared.policy.inference_requirement != "none"
     )
     if is_zero_llm_policy and quota is None:
         if redis_quota_store is not None and settings.rate_limit_enabled and not byok_key:
@@ -241,13 +272,10 @@ async def stream_chat(
             quota = await rate_limiter.ainspect(client_ip, has_byok_key=bool(byok_key))
     elif needs_generation_stage:
         is_effective_agentic = (
-            prepared.policy is not None
-            and prepared.policy.inference_requirement == "agentic_tools"
+            prepared.policy is not None and prepared.policy.inference_requirement == "agentic_tools"
         )
         reserve_cost = (
-            DEFAULT_AGENTIC_RESERVE_USD
-            if is_effective_agentic
-            else DEFAULT_FAST_RAG_RESERVE_USD
+            DEFAULT_AGENTIC_RESERVE_USD if is_effective_agentic else DEFAULT_FAST_RAG_RESERVE_USD
         )
         stage_name = "agentic_execution" if is_effective_agentic else "rag_generation"
         quota = await _reserve_paid_stage(
@@ -258,9 +286,7 @@ async def stream_chat(
             usage_id=usage_id,
             stage=stage_name,
             reserve_cost_usd=(
-                0.0
-                if (effective_mode != "CLOUD_API" or bool(byok_key))
-                else reserve_cost
+                0.0 if (effective_mode != "CLOUD_API" or bool(byok_key)) else reserve_cost
             ),
             has_byok_key=bool(byok_key),
             is_local_mode=is_local_exempt,
@@ -297,32 +323,34 @@ async def stream_chat(
         response_headers[VISITOR_HEADER_NAME] = minted_visitor_token
 
     stream_response = StreamingResponse(
-        chat_service.stream_events(
-            request=payload,
-            collection=prepared.collection,
-            session_id=prepared.session_id,
-            chat_history=prepared.chat_history,
-            mode=prepared.mode,
-            prior_ctx=prepared.prior_ctx,
-            byok_override=byok_override,
-            visitor_id=visitor_id,
-            is_disconnected=request.is_disconnected,
-            spend_reservation_id=quota.reservation_id,
-            decision=prepared.decision,
-            capabilities=capabilities,
-            persist_session=prepared.persist_session,
-            router_ms=prepared.router_ms,
-            workspace_probe_ms=prepared.workspace_probe_ms,
-            semantic_ms=prepared.semantic_ms,
-            semantic_fallback_reason=prepared.semantic_fallback_reason,
-            quota_consumed=(
-                False
-                if is_zero_llm_policy
-                else (effective_mode == "CLOUD_API" and not bool(byok_key))
-            ),
-            policy=prepared.policy,
-            request_id=request_id,
-            usage_ledger=usage_ledger,
+        _heartbeat(
+            chat_service.stream_events(
+                request=payload,
+                collection=prepared.collection,
+                session_id=prepared.session_id,
+                chat_history=prepared.chat_history,
+                mode=prepared.mode,
+                prior_ctx=prepared.prior_ctx,
+                byok_override=byok_override,
+                visitor_id=visitor_id,
+                is_disconnected=request.is_disconnected,
+                spend_reservation_id=quota.reservation_id,
+                decision=prepared.decision,
+                capabilities=capabilities,
+                persist_session=prepared.persist_session,
+                router_ms=prepared.router_ms,
+                workspace_probe_ms=prepared.workspace_probe_ms,
+                semantic_ms=prepared.semantic_ms,
+                semantic_fallback_reason=prepared.semantic_fallback_reason,
+                quota_consumed=(
+                    False
+                    if is_zero_llm_policy
+                    else (effective_mode == "CLOUD_API" and not bool(byok_key))
+                ),
+                policy=prepared.policy,
+                request_id=request_id,
+                usage_ledger=usage_ledger,
+            )
         ),
         media_type="text/event-stream",
         headers=response_headers,
