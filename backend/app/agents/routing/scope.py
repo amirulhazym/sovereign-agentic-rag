@@ -68,7 +68,7 @@ _CREATIVE_WRITE_RE = re.compile(
     r"ucapan\s+(?:hari\s+jadi|tahniah|selamat|terima\s+kasih)|"
     r"congratulat(?:ory|ions)\s+(?:message|note|card)|"
     r"thank[\s\-]you\s+(?:message|note|card)|"
-    r"farewell\s+(?:message|note|card|speech)|"
+    r"(?:wedding|graduation|retirement)\s+toast|farewell\s+(?:message|note|card|speech)|"
     r"poem|puisi|sajak|pantun|story|cerita|"
     r"song|lagu|essay|karangan|joke|lawak|jenaka|love\s+letter|speech|ucapan|"
     r"slogan|caption|tweet|post|haiku|rap|novel|fairy\s+tale|greeting\s+card)|"
@@ -89,8 +89,8 @@ _CODE_GEN_RE = re.compile(
     r"(?:python|javascript|typescript|java|go|sql|bash|powershell|php|ruby|untuk|to|that|for|bagi)|"
     r"(?:write|create|generate|implement|tulis|buatkan)\s+(?:a\s+|an\s+|satu\s+)?"
     r"(?:function|script|code|algorithm|program|regex|kod|fungsi|skrip)\s+(?:to|that|for|untuk|bagi)|"
-    r"(?:code|program|build|write|create|develop|buatkan|tuliskan)\s+"
-    r"(?:me\s+|us\s+|saya\s+)?(?:a\s+|an\s+|satu\s+)?(?:\w+\s+){0,2}"
+    r"(?:code|program|build|write|create|develop|implement|buat(?:kan)?|bina|tuliskan)\s+"
+    r"(?:(?:me|us|saya|aku)\s+)?(?:(?:a|an|satu)\s+)?(?:[\w-]+\s+){0,2}"
     r"(?:calculator|converter|bot|web\s*app|mobile\s*app|game|cli\s+tool|kalkulator)\b|"
     r"coding\s+help|debug\s+my\s+code|solve\s+this\s+leetcode"
     r")\b",
@@ -113,8 +113,8 @@ _INTERVIEW_COACHING_RE = re.compile(
 
 _UNRELATED_EMAIL_RE = re.compile(
     r"\b(?:"
-    r"(?:write|draft|compose|send|tulis|tuliskan|buat|buatkan)\s+"
-    r"(?:(?:me|us|saya|aku)\s+)?(?:(?:a|an|satu|sebuah)\s+)?(?:\w+\s+){0,3}(?:e-?mail|emel|surat)\b"
+    r"(?:write|draft|compose|send|tulis|tuliskan|buat|buatkan|karang(?:kan)?)\s+"
+    r"(?:(?:me|us|saya|aku)\s+)?(?:(?:a|an|satu|sebuah)\s+)?(?:\w+\s+){0,3}(?:e-?mail|e-?mel|surat)\b"
     r")",
     flags=re.IGNORECASE,
 )

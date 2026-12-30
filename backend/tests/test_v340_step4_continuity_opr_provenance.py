@@ -190,6 +190,9 @@ def test_t04_t05_opr_followup_advances_without_repeating_generic_clarification(
         assert "overnight policy rate" in txt2.lower()
         assert "boleh jelaskan sedikit?" not in txt2.lower()
         assert txt2.strip() != txt1.strip()
+        assert txt1.startswith("Hai!")
+        assert len(txt1.split()) <= 30 and len(txt2.split()) <= 30
+        assert "dokumen" not in txt2.lower()
 
 
 def test_t15_provenance_resolves_across_intervening_thanks_but_not_after_oos(

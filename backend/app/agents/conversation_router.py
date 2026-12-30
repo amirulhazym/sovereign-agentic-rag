@@ -240,7 +240,7 @@ _BYOK_HELP_RE = re.compile(
 
 _WORKSPACE_METADATA_RE = re.compile(
     r"\b(?:"
-    r"what\s+(?:documents?|docs|files?|policies|collections?|knowledge\s+base)\s+"
+    r"(?:what|which)\s+(?:documents?|docs|files?|policies|collections?|knowledge\s+base)\s+"
     r"(?:are\s+available|do\s+you\s+have|are\s+loaded|are\s+indexed|can\s+i\s+ask\s+about)|"
     r"list\s+(?:all\s+)?(?:the\s+)?(?:available\s+)?(?:documents?|docs|files?|collections?)|"
     r"show\s+(?:me\s+)?(?:the\s+)?(?:available\s+)?(?:documents?|docs|files?|collections?)|"
@@ -1127,7 +1127,6 @@ def decide_conversation_action(
             needs_evidence=True,
             reason_code="factual_retrieval",
             greeting_prefix_stripped=greeting_stripped,
-            social_intro_needed=greeting_stripped,
             script_class=script_class,
             original_text=original,
             has_prior_turn=has_any_prior,

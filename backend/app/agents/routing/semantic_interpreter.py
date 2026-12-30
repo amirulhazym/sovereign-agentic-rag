@@ -219,6 +219,16 @@ def build_external_current_reply(
 ) -> str:
     """Explain external/live-information boundaries truthfully without inventing facts or rates."""
     clean_topic = topic.strip()[:80]
+    if clean_topic.upper() == "OPR":
+        if language in ("ms", "mixed"):
+            return ("Hai! " if has_greeting else "") + (
+                "Saya tak dapat semak kadar **OPR** secara langsung. "
+                "Untuk kadar terkini, rujuk pengumuman Bank Negara Malaysia."
+            )
+        return ("Hi! " if has_greeting else "") + (
+            "I can't check the current **OPR** live. "
+            "Bank Negara Malaysia's latest announcement is the place to check."
+        )
     if language == "ms":
         greet = "Hai! " if has_greeting else ""
         if clean_topic:

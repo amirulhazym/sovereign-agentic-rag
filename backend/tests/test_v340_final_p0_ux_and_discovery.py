@@ -45,7 +45,7 @@ def test_section7_all_11_ux_regressions_and_counterexamples() -> None:
     )
     assert d6.action == "retrieve"
     assert d6.language in ("ms", "mixed")
-    assert d6.social_intro_needed is True
+    assert d6.greeting_prefix_stripped is True
 
     # 7. Provenance -> provenance_lookup when prior grounded answer exists
     d7 = decide_conversation_action(

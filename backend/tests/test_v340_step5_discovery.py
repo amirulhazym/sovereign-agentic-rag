@@ -189,6 +189,7 @@ def test_http_discovery_endpoint_returns_authorized_starters_with_zero_llm_calls
         assert resp.status_code == 200
         data = resp.json()
         assert data["total_ready_documents"] == 1
+        assert "PDPA" not in str(data["technical_starters"])
         assert len(data["beginner_starters"]) >= 1
         assert len(data["technical_starters"]) >= 1
         assert data["revision_hash"]

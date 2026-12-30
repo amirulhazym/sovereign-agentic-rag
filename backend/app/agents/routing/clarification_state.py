@@ -195,6 +195,16 @@ def build_clarification_followup_reply(
     """Advance a repeated clarification cleanly without repeating generic boilerplate."""
     topic = pending.topic.strip()
     acr = lookup_reviewed_acronym(topic) if topic else None
+    if acr is not None and acr.acronym == "OPR":
+        if language in ("ms", "mixed"):
+            return (
+                "Ya, **OPR** tu **Overnight Policy Rate**, atau Kadar Dasar Semalaman. "
+                "Yang saya tak dapat sahkan tadi cuma kadar terkininya."
+            )
+        return (
+            "Yes, **OPR** stands for **Overnight Policy Rate**. "
+            "It's the current figure I can't verify here."
+        )
     if language == "ms":
         if acr is not None:
             return (

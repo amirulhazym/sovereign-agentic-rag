@@ -125,6 +125,32 @@ class PreparedChatTurn:
     pending_clarification: PendingClarificationRecord | None = None
 
 
+def verified_paths_from_parents(paths, authorized_parents, ready_revisions):
+    """Keep a path only if every supporting page belongs to its current document."""
+    ids: dict[str, None] = {}
+    count = 0
+    for path in paths:
+        edges = path.get("edges") or []
+        if not edges:
+            continue
+        for edge in edges:
+            parent = authorized_parents.get(edge.get("chunk_id"))
+            if (
+                not parent
+                or parent.doc_id != edge.get("doc_id")
+                or parent.collection_id != edge.get("collection_id")
+                or parent.page_number != edge.get("page_number")
+                or not edge.get("revision")
+                or ready_revisions.get(parent.doc_id) != edge["revision"]
+            ):
+                break
+        else:
+            count += 1
+            for edge in edges:
+                ids[edge["chunk_id"]] = None
+    return count, list(ids)
+
+
 def format_sse(event_name: str, payload: BaseModel) -> str:
     """Serialize a typed Pydantic payload into a standard SSE wire frame."""
     return f"event: {event_name}\ndata: {payload.model_dump_json()}\n\n"
@@ -804,7 +830,9 @@ class ChatService:
         try:
             all_cols = await self._sqlite.list_collections()
             authorized_topics = [
-                friendly_collection_name(c.id, c.name) for c in all_cols
+                friendly_collection_name(c.id, c.name)
+                for c in all_cols
+                if request.collection_id in {"auto", "all", c.id}
             ]
             recent_lines = [
                 f"{'User' if m.role == 'user' else 'Assistant'}: {m.content[:160]}"
@@ -1273,7 +1301,11 @@ class ChatService:
                 and mode == "CLOUD_API"
                 and (byok_override is None or not byok_override.api_key)
             ):
-                await usage_ledger.reconcile_once(self._rate_limiter, stage_actual_costs={})
+                await usage_ledger.reconcile_once(
+                    self._rate_limiter,
+                    stage_actual_costs={},
+                    redis_quota_store=self._redis_quota_store,
+                )
 
             det_segment_type: Literal[
                 "social_text",
@@ -1478,6 +1510,13 @@ class ChatService:
             else ""
         )
 
+        if not social_intro and resolved_decision.greeting_prefix_stripped:
+            opener = resolved_decision.original_text.strip().casefold()
+            if opener.startswith(("assalam", "assalamu")):
+                social_intro = "Waalaikumsalam! "
+            else:
+                social_intro = "Hi! " if resolved_decision.language == "en" else "Hai! "
+
         resolved_policy = policy or build_policy_decision(
             action=resolved_decision.action,
             intent_route=resolved_decision.intent_route,
@@ -1517,11 +1556,11 @@ class ChatService:
                         principal_id=visitor_id or "anonymous",
                         allowed_collection_ids=allowed_cols,
                     )
-                    ready_doc_ids: set[str] = set()
+                    ready_revisions: dict[str, str] = {}
                     for cid in allowed_cols:
                         for d in await self._sqlite.list_collection_documents(cid):
                             if d.status == DocumentStatus.READY:
-                                ready_doc_ids.add(d.doc_id)
+                                ready_revisions[d.doc_id] = d.content_hash
                     phrase_seeds = re.findall(
                         r"\b[A-Z][A-Za-z0-9\-]*(?:\s+[A-Z][A-Za-z0-9\-]*){1,3}\b",
                         effective_question,
@@ -1534,30 +1573,28 @@ class ChatService:
                         query=effective_question,
                         seed_entities=seed_tokens,
                         access_context=access_ctx,
-                        active_doc_ids=ready_doc_ids,
+                        active_doc_ids=set(ready_revisions),
                     )
-                    edge_meta_by_chunk: dict[str, dict[str, Any]] = {}
-                    for path in g_res.verified_paths:
-                        for edge in path.get("edges", []):
-                            cid_edge = str(edge.get("chunk_id") or "")
-                            if cid_edge and cid_edge not in edge_meta_by_chunk:
-                                edge_meta_by_chunk[cid_edge] = edge
-                    if edge_meta_by_chunk:
-                        hydrated = await self._sqlite.get_parent_chunks_by_ids(
-                            list(edge_meta_by_chunk.keys())
-                        )
-                        for parent in hydrated:
-                            edge_m = edge_meta_by_chunk.get(parent.parent_id)
-                            if (
-                                edge_m is not None
-                                and parent.doc_id == str(edge_m.get("doc_id", ""))
-                                and parent.collection_id == str(edge_m.get("collection_id", ""))
-                                and parent.doc_id in ready_doc_ids
-                                and access_ctx.can_access_document(
-                                    parent.collection_id, parent.doc_id
-                                )
-                            ):
-                                verified_graph_parent_ids.append(parent.parent_id)
+                    keys = {
+                        e["chunk_id"]
+                        for path in g_res.verified_paths
+                        for e in path.get("edges", [])
+                        if e.get("chunk_id")
+                    }
+                    parents = (
+                        await self._sqlite.get_parent_chunks_by_ids(sorted(keys))
+                        if keys
+                        else []
+                    )
+                    verified_count, verified_graph_parent_ids = verified_paths_from_parents(
+                        g_res.verified_paths,
+                        {
+                            p.parent_id: p
+                            for p in parents
+                            if access_ctx.can_access_document(p.collection_id, p.doc_id)
+                        },
+                        ready_revisions,
+                    )
                     yield format_sse(
                         "node_status",
                         NodeStatusEventPayload(
@@ -1567,13 +1604,13 @@ class ChatService:
                             latency_ms=0,
                             detail=(
                                 g_res.note
-                                or f"Verified {len(g_res.verified_paths)} graph paths "
+                                or f"Verified {verified_count} graph paths "
                                 f"({len(verified_graph_parent_ids)} parents)"
                             ),
                             metadata={
                                 "graph_available": g_res.graph_available,
                                 "incomplete_coverage": g_res.incomplete_coverage,
-                                "verified_paths": len(g_res.verified_paths),
+                                "verified_paths": verified_count,
                                 "verified_parent_ids": len(verified_graph_parent_ids),
                                 "conflict_notes": list(g_res.conflict_notes),
                             },
@@ -1795,7 +1832,7 @@ class ChatService:
                     final_answer_text = event.answer
                     cite_keys = [c.citation_key for c in event.citations]
                     segments: list[ResponseSegment] = []
-                    if resolved_decision.social_intro_needed and social_intro:
+                    if social_intro and final_answer_text.startswith(social_intro):
                         segments.append(
                             ResponseSegment(
                                 type="social_text",

@@ -238,6 +238,7 @@ def test_f04_full_pipeline_hybrid_handles_bm_overtime_and_10_categories(
         # 1. Exact F04 disclosed query in hybrid mode (greeting + informal BM + EN code-switch)
         txt, done, cits = ask("hai boleh cerita sikit pasal overtime public holiday?")
         assert "2.0x" in txt
+        assert txt.startswith("Hai!")
         assert len(cits) >= 1
         assert cits[0]["doc_id"] == "doc_hr"
         assert done["detected_language"] in ("ms", "mixed")
