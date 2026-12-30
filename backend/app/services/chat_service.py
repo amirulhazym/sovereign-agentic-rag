@@ -1541,6 +1541,7 @@ class ChatService:
         )
         terminal_emitted = False
         reservation_settled = False
+        provider_started = use_agentic
         event_stream = None
         try:
             verified_graph_parent_ids: list[str] = []
@@ -1696,6 +1697,8 @@ class ChatService:
                     break
 
                 if event.event_type == "node_status":
+                    if event.node == "GroundedGenerator":
+                        provider_started = True
                     metadata = dict(event.metadata)
                     detail = event.detail
                     if event.node.startswith("Tool:") and event.status == "completed":
@@ -1747,6 +1750,7 @@ class ChatService:
                         agent_trace.append(payload.model_dump())
                     yield format_sse("node_status", payload)
                 elif event.event_type == "token":
+                    provider_started = True
                     if user_visible_ttft_ms is None and event.delta:
                         user_visible_ttft_ms = max(
                             int((self._clock() - stream_t0) * 1000), 0
@@ -2107,7 +2111,12 @@ class ChatService:
                 reservation_settled = True
                 if usage_ledger is not None:
                     with contextlib.suppress(Exception):
-                        await usage_ledger.settle_interrupted(
+                        settle = (
+                            usage_ledger.settle_interrupted
+                            if provider_started or not terminal_emitted
+                            else usage_ledger.reconcile_once
+                        )
+                        await settle(
                             self._rate_limiter, redis_quota_store=self._redis_quota_store
                         )
                 elif spend_reservation_id:
