@@ -5,6 +5,7 @@ ParentChunk payloads (preventing table/clause truncation in Qdrant), and chat hi
 """
 
 import json
+import time
 from datetime import UTC, datetime
 from typing import Any
 from uuid import uuid4
@@ -2188,6 +2189,10 @@ class SQLiteRepository:
                     update(IngestionJobORM)
                     .where(
                         IngestionJobORM.job_id == job_id,
+                        IngestionJobORM.status == "running",
+                        IngestionJobORM.lease_expires_at > (
+                            now_epoch if now_epoch is not None else time.time()
+                        ),
                         IngestionJobORM.lease_owner == expected_lease_owner,
                         IngestionJobORM.attempt == int(expected_attempt),
                     )

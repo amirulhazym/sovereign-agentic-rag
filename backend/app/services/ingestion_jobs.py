@@ -228,7 +228,7 @@ class DurableIngestionExecutor:
             job_id=job_id,
             filename=stored.filename,
             file_bytes=stored.payload,
-            now_epoch=ts,
+            now_epoch=now_epoch,
         )
 
     async def recover_and_process_pending(
@@ -253,7 +253,7 @@ class DurableIngestionExecutor:
                 if processed >= max_jobs_per_sweep:
                     break
                 seen_ids.add(job.job_id)
-                await self.resume_job(job_id=job.job_id, now_epoch=ts)
+                await self.resume_job(job_id=job.job_id, now_epoch=now_epoch)
                 processed += 1
         if self._payload_store is not None:
             await self._payload_store.cleanup_orphaned_payloads()
@@ -354,7 +354,7 @@ class DurableIngestionExecutor:
                 leased,
                 error_category=type(exc).__name__,
                 error_message=str(exc),
-                now_epoch=ts,
+                now_epoch=ts if now_epoch is not None else time.time(),
             )
         finally:
             renew_stop.set()
@@ -377,7 +377,7 @@ class DurableIngestionExecutor:
                 lease_expires_at=0.0,
                 error_category="obsolete_or_deleted",
                 error_message="Document deleted or superseded during indexing.",
-                now_epoch=ts,
+                now_epoch=ts if now_epoch is not None else time.time(),
             )
             return fenced or (await self._sqlite.get_ingestion_job(job_id) or leased)
 
@@ -391,7 +391,7 @@ class DurableIngestionExecutor:
                 lease_expires_at=0.0,
                 error_category="",
                 error_message="",
-                now_epoch=ts,
+                now_epoch=ts if now_epoch is not None else time.time(),
             )
             if fenced is not None and self._payload_store is not None:
                 await self._payload_store.delete_payload(job_id)
@@ -401,7 +401,7 @@ class DurableIngestionExecutor:
             leased,
             error_category="ingestion_failed",
             error_message=processed.error_message or "Document processing failed.",
-            now_epoch=ts,
+            now_epoch=ts if now_epoch is not None else time.time(),
         )
 
     async def _handle_failure(
@@ -412,24 +412,19 @@ class DurableIngestionExecutor:
         error_message: str,
         now_epoch: float,
     ) -> IngestionJobRecord:
-        if job.attempt >= job.max_attempts:
-            return await self._sqlite.update_ingestion_job(
-                job.job_id,
-                status="quarantined",
-                lease_owner="",
-                lease_expires_at=0.0,
-                error_category=error_category or "max_attempts_exhausted",
-                error_message=error_message[:500],
-                now_epoch=now_epoch,
-            )
-        backoff = min(300.0, self._base_backoff_seconds * (2.0 ** max(0, job.attempt - 1)))
-        return await self._sqlite.update_ingestion_job(
+        terminal = job.attempt >= job.max_attempts
+        delay = min(300.0, self._base_backoff_seconds * (2.0 ** max(0, job.attempt - 1)))
+        result = await self._sqlite.fenced_update_ingestion_job(
             job.job_id,
-            status="retrying",
+            expected_lease_owner=job.lease_owner,
+            expected_attempt=job.attempt,
+            status="quarantined" if terminal else "retrying",
             lease_owner="",
             lease_expires_at=0.0,
-            next_run_after=now_epoch + backoff,
-            error_category=error_category or "transient_error",
+            next_run_after=None if terminal else now_epoch + delay,
+            error_category=error_category
+            or ("max_attempts_exhausted" if terminal else "transient_error"),
             error_message=error_message[:500],
             now_epoch=now_epoch,
         )
+        return result or await self._sqlite.get_ingestion_job(job.job_id) or job
