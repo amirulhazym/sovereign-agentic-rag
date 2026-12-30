@@ -417,3 +417,25 @@ class LocalOnPremLLMAdapter:
             provider="ollama",
             model=self._model,
         )
+
+
+def local_receipt(
+    timings: dict[str, float],
+    *,
+    retrieval_ms: float,
+    rerank_ms: float,
+    cold_start: bool,
+    elapsed_ms: float,
+) -> dict[str, float | bool | None]:
+    """Combine final local chunk with measured turn stages and known pre-run residency."""
+    return {
+        **{
+            k: timings.get(k)
+            for k in ("model_load_ms", "prompt_eval_ms", "ttft_ms", "generation_ms")
+        },
+        "provider_total_ms": timings.get("total_ms"),
+        "retrieval_ms": retrieval_ms,
+        "rerank_ms": rerank_ms,
+        "cold_start": cold_start,
+        "total_ms": elapsed_ms,
+    }

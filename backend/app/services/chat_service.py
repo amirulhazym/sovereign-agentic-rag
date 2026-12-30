@@ -792,6 +792,8 @@ class ChatService:
             return False
         if decision.action == "security_refusal" or decision.script_class != "supported":
             return False
+        if decision.action == "out_of_scope":
+            return False
         if self._semantic_routing_mode == "semantic_first":
             return True
         # Default `hybrid`: invoke semantic interpreter on genuinely ambiguous turns
