@@ -264,10 +264,12 @@ async def verify_studio_pin(
 )
 async def get_public_studio_overview(
     request: Request,
+    response: Response,
     settings: Annotated[Settings, Depends(get_settings)],
     security: Annotated[SecurityManager, Depends(get_security_manager)],
     sqlite_repo: Annotated[SQLiteRepository, Depends(get_sqlite_repo)],
 ) -> PublicStudioOverviewResponse:
+    response.headers["Cache-Control"] = "private, no-store"
     is_admin = (
         not security.is_studio_auth_required()
         or security.is_studio_request_authorized(request)
@@ -310,9 +312,11 @@ async def get_public_studio_overview(
     summary="List authorized READY documents for Public Read-Only Studio",
 )
 async def list_public_studio_documents(
+    response: Response,
     sqlite_repo: Annotated[SQLiteRepository, Depends(get_sqlite_repo)],
     collection_id: Annotated[str | None, Query()] = None,
 ) -> list[PublicStudioDocumentItem]:
+    response.headers["Cache-Control"] = "private, no-store"
     cols = await sqlite_repo.list_collections()
     target_cols = (
         [c for c in cols if c.id == collection_id]
@@ -335,8 +339,10 @@ async def list_public_studio_documents(
 )
 async def get_public_document_preview(
     doc_id: str,
+    response: Response,
     sqlite_repo: Annotated[SQLiteRepository, Depends(get_sqlite_repo)],
 ) -> PublicDocumentPreviewResponse:
+    response.headers["Cache-Control"] = "private, no-store"
     doc = await sqlite_repo.get_document(doc_id)
     if doc.status != DocumentStatus.READY:
         raise DocumentNotFoundError(doc_id)
@@ -357,11 +363,13 @@ async def get_public_document_preview(
 )
 async def list_public_studio_traces(
     request: Request,
+    response: Response,
     sqlite_repo: Annotated[SQLiteRepository, Depends(get_sqlite_repo)],
     security: Annotated[SecurityManager, Depends(get_security_manager)],
     session_id: Annotated[str | None, Query()] = None,
     limit: Annotated[int, Query(ge=1, le=50)] = 20,
 ) -> list[PublicTraceSummary]:
+    response.headers["Cache-Control"] = "private, no-store"
     visitor_id, _ = security.resolve_visitor(request, mint_if_missing=False)
     if not visitor_id:
         return []
@@ -381,9 +389,11 @@ async def list_public_studio_traces(
 async def get_public_studio_trace(
     trace_id: str,
     request: Request,
+    response: Response,
     sqlite_repo: Annotated[SQLiteRepository, Depends(get_sqlite_repo)],
     security: Annotated[SecurityManager, Depends(get_security_manager)],
 ) -> PublicTraceSummary:
+    response.headers["Cache-Control"] = "private, no-store"
     visitor_id, _ = security.resolve_visitor(request, mint_if_missing=False)
     is_admin = (
         not security.is_studio_auth_required()

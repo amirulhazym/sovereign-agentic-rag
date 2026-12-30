@@ -2,7 +2,7 @@
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Request, Response
 
 from app.agents.conversation_router import (
     AccessibleCollectionSummary,
@@ -73,11 +73,13 @@ async def build_runtime_capabilities(
 )
 async def get_capabilities(
     request: Request,
+    response: Response,
     settings: Annotated[Settings, Depends(get_settings)],
     security: Annotated[SecurityManager, Depends(get_security_manager)],
     sqlite_repo: Annotated[SQLiteRepository, Depends(get_sqlite_repo)],
 ) -> RuntimeCapabilities:
     """Expose active modes, KB permissions, and accessible collections (zero secrets)."""
+    response.headers["Cache-Control"] = "private, no-store"
     return await build_runtime_capabilities(
         request=request,
         settings=settings,

@@ -556,7 +556,7 @@ export async function fetchWorkspaceDiscovery(
         : "";
     const data = await requestJson<Partial<WorkspaceDiscoveryResponse>>(
       `/api/v1/workspace/discovery${qs}`,
-      {},
+      { cache: "no-store" },
       baseUrl,
       fetchFn,
     );
