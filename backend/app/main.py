@@ -244,6 +244,7 @@ def create_app(
             owned_redis_client = create_optional_redis_client(resolved_settings.redis_url)
             resolved_redis_quota = RedisDistributedQuotaStore(
                 redis_client=owned_redis_client,
+                global_daily_limit=resolved_settings.global_daily_hosted_queries,
                 daily_spend_cap_usd=resolved_settings.global_daily_spend_cap_usd,
                 queries_per_hour=resolved_settings.rate_limit_queries_per_hour,
                 queries_per_day=resolved_settings.rate_limit_queries_per_day,

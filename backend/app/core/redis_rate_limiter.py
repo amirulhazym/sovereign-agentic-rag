@@ -58,6 +58,16 @@ if visible and day_lim > 0 and cur_d >= day_lim then
 end
 local cap = tonumber(ARGV[3])
 if cap > 0 and total + amount > cap then return {-2, total, 0, cur_h, cur_d} end
+local turns = KEYS[1] .. ':global-turns'
+local limit = tonumber(ARGV[8])
+if visible and limit > 0 then
+    redis.call('ZREMRANGEBYSCORE', turns, '-inf', now - 86400)
+    if not redis.call('ZSCORE', turns, usage) and redis.call('ZCARD', turns) >= limit then
+        return {-4, total, 0, cur_h, cur_d}
+    end
+    redis.call('ZADD', turns, 'NX', now, usage)
+    redis.call('EXPIRE', turns, 86400)
+end
 if visible then
     redis.call('ZADD', hits, now, usage)
     redis.call('EXPIRE', hits, 86400)
@@ -99,11 +109,13 @@ class RedisDistributedQuotaStore:
         daily_spend_cap_usd: float = 0.70,
         queries_per_hour: int = 10,
         queries_per_day: int = 30,
+        global_daily_limit: int = 0,
         namespace: str = "sovereign_rag",
     ) -> None:
         self._redis = redis_client
         self._daily_spend_cap_usd = max(0.0, float(daily_spend_cap_usd))
         self._queries_per_hour = max(1, int(queries_per_hour))
+        self._global_limit = max(global_daily_limit, 0)
         self._queries_per_day = max(1, int(queries_per_day))
         self._ns = namespace.strip(":") or "sovereign_rag"
         self._lock = asyncio.Lock()
@@ -124,6 +136,7 @@ class RedisDistributedQuotaStore:
                 int(visible),
                 self._queries_per_day,
                 usage,
+                self._global_limit,
             )
         except Exception as exc:
             raise QuotaStoreUnavailableError("Redis quota transaction failed.") from exc
@@ -195,6 +208,7 @@ class RedisDistributedQuotaStore:
                 reason={
                     -1: "hourly_rate_limit_exceeded",
                     -2: "global_daily_spend_cap_exceeded",
+                    -4: "global_daily_limit_exceeded",
                     -3: "daily_rate_limit_exceeded",
                 }.get(code, ""),
             )

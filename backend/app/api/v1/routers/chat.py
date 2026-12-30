@@ -91,6 +91,10 @@ async def _reserve_paid_stage(
                     "Hosted demo quota limit reached via distributed quota store "
                     f"({outcome.reason})."
                 ),
+                hourly_limit=settings.rate_limit_queries_per_hour,
+                daily_limit=settings.rate_limit_queries_per_day,
+                hourly_remaining=max(0, settings.rate_limit_queries_per_hour - outcome.hourly_used),
+                daily_remaining=max(0, settings.rate_limit_queries_per_day - outcome.daily_used),
                 retry_after_seconds=3600,
                 byok_bypassable=True,
             )
