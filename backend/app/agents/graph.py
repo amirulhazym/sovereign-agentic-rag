@@ -132,6 +132,7 @@ class AgenticRAGWorkflow:
         reasoning_mode: Literal["auto", "disabled", "enabled"] = "disabled",
         reasoning_effort: Literal["none", "low", "high", "max"] = "none",
         max_output_tokens: int = 768,
+        detected_language_override: Literal["en", "ms", "mixed"] | None = None,
     ) -> AsyncIterator[WorkflowEvent]:
         """Execute LangGraph workflow and yield live node_status, token, citations, and done."""
         start_time = time.perf_counter()
@@ -166,7 +167,8 @@ class AgenticRAGWorkflow:
             "inference_mode": inference_mode,
             "language_filter": language_filter,
             "doc_type_filter": doc_type_filter,
-            "detected_language": "mixed",
+            "detected_language": detected_language_override or "mixed",
+            "detected_language_override": detected_language_override,
             "route": "single_collection",
             "rewritten_queries": [],
             "previous_queries": [],

@@ -154,10 +154,11 @@ class AgenticToolRunner:
         initial_settled_tokens: int = 0,
         require_output_cap_support: bool = False,
         budget_ledger: TokenBudgetLedger | None = None,
+        detected_language_override: Literal["en", "ms", "mixed"] | None = None,
     ) -> AsyncIterator[WorkflowEvent]:
         """Run bounded ReAct / native tool-calling loop and stream typed WorkflowEvents."""
         start_time = time.perf_counter()
-        detected_language = detect_language(question)
+        detected_language = detected_language_override or detect_language(question)
         scope = requested_scope or collection_id
 
         if scope in {"auto", "all"}:

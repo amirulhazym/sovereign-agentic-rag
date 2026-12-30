@@ -149,6 +149,7 @@ _PROVENANCE_QUERY_RE = re.compile(
     r"what(?:'s|\s+is)\s+(?:the\s+)?source(?:\s+(?:for|of)\s+(?:that|this|it|the\s+(?:earlier|previous)\s+(?:answer|response)))?|"
     r"which\s+(?:document|doc|file|page|source)\s+(?:did\s+(?:that|this|it|the\s+earlier\s+answer)\s+come\s+from|supports?\s+(?:that|this))|"
     r"(?:dari|daripada)\s+mana\s+(?:awak|anda|kamu|rara)?\s*dapat(?:\s+(?:jawapan|maklumat|tu|itu|tadi|awal))?|"
+    r"(?:sumber|rujukan|dokumen)\s+(?:untuk\s+)?(?:jawapan|maklumat|info)\s+(?:tadi|itu|tu|awal|sebelum\s+ini)(?:\s+(?:dari|daripada)\s+mana)?|"
     r"sumber\s+(?:mana|apa)(?:\s+(?:tu|itu|tadi|awal))?"
     r")$",
     flags=re.IGNORECASE,

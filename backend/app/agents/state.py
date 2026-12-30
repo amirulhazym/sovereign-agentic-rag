@@ -141,6 +141,7 @@ class RAGGraphState(TypedDict):
     language_filter: str | None
     doc_type_filter: str | None
     detected_language: Literal["en", "ms", "mixed"]
+    detected_language_override: Literal["en", "ms", "mixed"] | None
     route: IntentRoute
     rewritten_queries: list[str]
     previous_queries: list[str]

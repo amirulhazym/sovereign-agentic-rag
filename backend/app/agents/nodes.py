@@ -877,6 +877,8 @@ class RAGAgentNodes:
             has_prior_grounded_answer=has_prior_grounded,
             prior_turn_failed_or_refused=prior_failed_or_refused,
         )
+        if state.get("detected_language_override"):
+            detected_lang = state["detected_language_override"]  # type: ignore[assignment]
         # Never downgrade an FTS5-verified retrieval query back to `direct` inside LangGraph.
         if route == "direct" and state.get("route") in {
             "single_collection",

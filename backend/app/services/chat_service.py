@@ -1535,6 +1535,7 @@ class ChatService:
                     reasoning_effort=resolved_policy.reasoning_policy.effort,
                     max_output_tokens=resolved_policy.response_budget,
                     allowed_tools=resolved_policy.allowed_tools,
+                    detected_language_override=resolved_decision.language,
                 )
             else:
                 pol_rmode_fast: Literal["auto", "disabled", "enabled"] = (
@@ -1561,6 +1562,7 @@ class ChatService:
                     reasoning_mode=pol_rmode_fast,
                     reasoning_effort=resolved_policy.reasoning_policy.effort,
                     max_output_tokens=resolved_policy.response_budget,
+                    detected_language_override=resolved_decision.language,
                 )
 
             if self._graph_aug is not None:
