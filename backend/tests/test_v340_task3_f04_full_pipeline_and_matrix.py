@@ -129,6 +129,7 @@ def test_f04_full_pipeline_hybrid_handles_bm_overtime_and_10_categories(
         llm_providers={"CLOUD_API": llm},
     )
     with TestClient(app) as client:
+
         async def _seed() -> None:
             repo = app.state.sqlite_repo
             vec = app.state.vector_repo
@@ -273,3 +274,120 @@ def test_f04_full_pipeline_hybrid_handles_bm_overtime_and_10_categories(
         assert r_disc.status_code == 200
         col_ids = {c["id"] for c in r_disc.json()["collections"]}
         assert "plant_hardware_manual" in col_ids
+
+
+@pytest.mark.parametrize("rag_mode", ["fast", "agentic"])
+def test_upgrade_legacy_workspace(tmp_path: Path, rag_mode: str):
+    import sqlite3
+
+    llm = _ImperfectSmallModelFakeLLM()
+    settings = Settings(
+        sqlite_url=f"sqlite+aiosqlite:///{tmp_path / f'f04_pipe_{rag_mode}.db'}",
+        default_inference_mode="CLOUD_API",
+        public_demo_mode=True,
+        public_demo_readonly_kb=True,
+        studio_dev_pin="994411",
+        semantic_routing_mode="hybrid",
+    )
+    app = create_app(
+        settings=settings,
+        vector_repo=InMemoryVectorRepository(),
+        embedding_provider=FakeEmbeddingProvider(),
+        reranker_provider=_HighRerank(),
+        llm_providers={"CLOUD_API": llm},
+    )
+    seed_docs = [
+        (
+            "doc_hr",
+            "malaysian_enterprise_policy",
+            "hr_overtime_policy.md",
+            "p_hr_1",
+            "Public holiday overtime is paid at 2.0x hourly rate with manager approval.",
+        ),
+        (
+            "doc_zqx",
+            "plant_hardware_manual",
+            "zqx900_thermal_spec.md",
+            "p_zqx_1",
+            "ZQX-900 thermal cutoff triggers at 85C.",
+        ),
+    ]
+
+    seed_docs.extend(
+        [
+            ("doc_a", "plant_hardware_manual", "a.md", "p_a", "Motor voltage 24V"),
+            ("doc_b", "plant_hardware_manual", "b.md", "p_b", "Relay current 2A"),
+        ]
+    )
+    db = tmp_path / f"f04_pipe_{rag_mode}.db"
+    stamp = "2026-01-01 00:00:00"
+    with sqlite3.connect(db) as conn:
+        conn.executescript((Path(__file__).parent / "fixtures/v330.sql").read_text())
+        for cid in {d[1] for d in seed_docs}:
+            conn.execute(
+                "INSERT INTO collections VALUES (?,?,?,?,?)", (cid, cid, "Manual", 1, stamp)
+            )
+        for did, cid, fn, pid, content in seed_docs:
+            conn.execute(
+                "INSERT INTO documents VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                (did, cid, fn, "md", "en", "h_" + did, 1, 1, "READY", "", stamp, stamp),
+            )
+            conn.execute(
+                "INSERT INTO parent_chunks VALUES (?,?,?,?,?,?,?,?,?)",
+                (pid, did, cid, fn, 1, "Spec", cid, content, 20),
+            )
+    conn.close()
+
+    async def restore_index():
+        vec = app.state.vector_repo
+        emb = app.state.embedding_provider
+        for did, cid, fn, pid, content in seed_docs:
+            await vec.upsert_chunks(
+                [
+                    VectorChunkUpsert(
+                        chunk=ChildChunkRecord(
+                            child_id=f"c_{pid}",
+                            parent_id=pid,
+                            doc_id=did,
+                            collection_id=cid,
+                            filename=fn,
+                            page_number=1,
+                            language="en",
+                            doc_type="md",
+                            breadcrumb=f"{cid} | Spec",
+                            content=content,
+                            token_count=20,
+                        ),
+                        dense_vector=(await emb.embed_dense([content]))[0],
+                        sparse_vector=(await emb.embed_sparse([content]))[0],
+                    )
+                ]
+            )
+
+    with TestClient(app) as client:
+        asyncio.run(restore_index())
+        discovery = client.get("/api/v1/workspace/discovery")
+        assert discovery.status_code == 200
+        assert all(d[2] in discovery.text for d in seed_docs)
+        _, token = app.state.security_manager.issue_visitor_token()
+        result = client.post(
+            "/api/v1/chat/stream",
+            headers={"X-Visitor-Token": token},
+            json={
+                "question": "What is the public holiday overtime rate?",
+                "collection_id": "auto",
+                "inference_mode": "CLOUD_API",
+                "rag_mode": rag_mode,
+            },
+        )
+        assert result.status_code == 200
+        assert any(n == "citations" and d.get("sources") for n, d in _parse_sse(result.text))
+    with sqlite3.connect(db) as conn:
+        assert conn.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+        assert conn.execute("SELECT count(*) FROM documents WHERE status='READY'").fetchone() == (
+            4,
+        )
+        assert {"pending_clarifications", "ingestion_jobs", "ingestion_payloads"} <= {
+            row[0] for row in conn.execute("SELECT name FROM sqlite_master")
+        }
+    conn.close()
