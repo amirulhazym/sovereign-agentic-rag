@@ -148,6 +148,13 @@ class InMemoryGraphRepository:
             raise ValueError(f"Unsupported relation type: {edge.relation_type!r}")
         self._edges[edge.edge_id] = edge
 
+    async def replace_projection(self, col, doc, entities, edges):
+        await self.delete_document_edges(tenant_id="default", collection_id=col, doc_id=doc)
+        for n in entities:
+            await self.upsert_entity(n)
+        for edge in edges:
+            await self.upsert_edge(edge)
+
     async def delete_document_edges(
         self, *, tenant_id: str, collection_id: str, doc_id: str
     ) -> int:
@@ -344,9 +351,7 @@ class Neo4jGraphRepository:
         if active_doc_ids is not None:
             permitted = tuple(
                 sorted(
-                    active_doc_ids
-                    if permitted is None
-                    else active_doc_ids.intersection(permitted)
+                    active_doc_ids if permitted is None else active_doc_ids.intersection(permitted)
                 )
             )
         statement = READ_ONLY_NEIGHBORHOOD_CYPHER
@@ -364,11 +369,7 @@ class Neo4jGraphRepository:
                         "tenant_id": access_context.tenant_id,
                         "entity_name": entity_name,
                         "workspace_id": access_context.workspace_id,
-                        "allowed_documents": (
-                            list(permitted)
-                            if permitted is not None
-                            else None
-                        ),
+                        "allowed_documents": (list(permitted) if permitted is not None else None),
                         "allowed_collections": list(access_context.allowed_collection_ids),
                         "relation_types": allowed_rels,
                         "max_results": max(1, min(int(max_results), 50)),
@@ -383,3 +384,61 @@ class Neo4jGraphRepository:
             }
         except Exception as exc:  # noqa: BLE001
             raise GraphUnavailableError("Neo4j read traversal failed.") from exc
+
+    async def delete_document_edges(self, *, tenant_id, collection_id, doc_id):
+        return await self.replace_projection(collection_id, doc_id, [], [], tenant_id)
+
+    async def replace_projection(self, col, doc, entities, edges, tenant="default"):
+        """Replace only managed relationships, atomically within a single workspace."""
+        async with self._ensure_driver().session() as session:
+            async with await session.begin_transaction(timeout=10) as tx:
+                result = await tx.run(
+                    """
+                    MATCH ()-[r {tenant_id:$tenant,workspace_id:'default',collection_id:$col,
+                        doc_id:$doc,managed:true}]->()
+                    DELETE r RETURN count(*) AS removed
+                """,
+                    tenant=tenant,
+                    col=col,
+                    doc=doc,
+                )
+                removed = (await result.single())["removed"]
+                await tx.run(
+                    """
+                    UNWIND $nodes AS n
+                    MERGE (e:Entity {entity_id:n.entity_id,workspace_id:'default',
+                        tenant_id:$tenant,collection_id:$col})
+                    SET e += n
+                """,
+                    nodes=[n.model_dump() for n in entities],
+                    tenant=tenant,
+                    col=col,
+                )
+                for rel in ALLOWED_RELATION_TYPES:
+                    rows = [
+                        dict(
+                            e.provenance.model_dump(),
+                            edge_id=e.edge_id,
+                            src=e.source_id,
+                            dst=e.target_id,
+                            content_hash=e.provenance.revision,
+                        )
+                        for e in edges
+                        if e.relation_type == rel
+                    ]
+                    if rows:
+                        await tx.run(
+                            """
+                            UNWIND $rows AS r
+                            MATCH (a:Entity {entity_id:r.src,workspace_id:'default',
+                                tenant_id:$tenant,collection_id:$col}),
+                                (b:Entity {entity_id:r.dst,workspace_id:'default',
+                                tenant_id:$tenant,collection_id:$col})
+                            MERGE (a)-[e:RELATION {edge_id:r.edge_id}]->(b)
+                            SET e += r,e.workspace_id='default',e.managed=true
+                        """.replace(":RELATION", ":" + rel),
+                            rows=rows,
+                            col=col,
+                            tenant=tenant,
+                        )
+                return removed

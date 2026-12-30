@@ -228,6 +228,41 @@ def create_app(
             ingestion_service=ingestion_service,
             payload_store=payload_store,
         )
+        # Optional Neo4j GraphRAG augmentation service (default OFF)
+        owned_graph_repo: Any = None
+        resolved_graph_aug: Any = None
+        if graph_repo is not None:
+            from app.agents.graph_augmentation import GraphAugmentationService
+
+            resolved_graph_aug = GraphAugmentationService(
+                graph_repo=graph_repo,
+                enabled=True,
+                max_hops=resolved_settings.graph_rag_max_hops,
+                max_results=resolved_settings.graph_rag_max_results,
+                timeout_seconds=resolved_settings.graph_rag_timeout_seconds,
+            )
+        elif resolved_settings.graph_rag_enabled or resolved_settings.graph_extraction_enabled:
+            from app.agents.graph_augmentation import GraphAugmentationService
+            from app.repositories.neo4j_graph_repo import Neo4jGraphRepository
+
+            owned_graph_repo = Neo4jGraphRepository(
+                uri=resolved_settings.neo4j_uri,
+                username=resolved_settings.neo4j_username,
+                password=resolved_settings.neo4j_password,
+            )
+            resolved_graph_aug = GraphAugmentationService(
+                graph_repo=owned_graph_repo,
+                enabled=resolved_settings.graph_rag_enabled,
+                max_hops=resolved_settings.graph_rag_max_hops,
+                max_results=resolved_settings.graph_rag_max_results,
+                timeout_seconds=resolved_settings.graph_rag_timeout_seconds,
+            )
+        app.state.graph_augmentation_service = resolved_graph_aug
+
+        if resolved_settings.graph_llm_extraction_enabled:
+            raise ValueError("Only deterministic graph extraction is available")
+        if resolved_settings.graph_extraction_enabled:
+            ingestion_service.projection_repo = graph_repo or owned_graph_repo
         await ingestion_executor.recover_and_process_pending()
         ingestion_executor.start_background_recovery(interval_seconds=15.0)
         app.state.payload_store = payload_store
@@ -250,37 +285,6 @@ def create_app(
                 queries_per_day=resolved_settings.rate_limit_queries_per_day,
             )
         app.state.redis_quota_store = resolved_redis_quota
-
-        # Optional Neo4j GraphRAG augmentation service (default OFF)
-        owned_graph_repo: Any = None
-        resolved_graph_aug: Any = None
-        if graph_repo is not None:
-            from app.agents.graph_augmentation import GraphAugmentationService
-
-            resolved_graph_aug = GraphAugmentationService(
-                graph_repo=graph_repo,
-                enabled=True,
-                max_hops=resolved_settings.graph_rag_max_hops,
-                max_results=resolved_settings.graph_rag_max_results,
-                timeout_seconds=resolved_settings.graph_rag_timeout_seconds,
-            )
-        elif resolved_settings.graph_rag_enabled:
-            from app.agents.graph_augmentation import GraphAugmentationService
-            from app.repositories.neo4j_graph_repo import Neo4jGraphRepository
-
-            owned_graph_repo = Neo4jGraphRepository(
-                uri=resolved_settings.neo4j_uri,
-                username=resolved_settings.neo4j_username,
-                password=resolved_settings.neo4j_password,
-            )
-            resolved_graph_aug = GraphAugmentationService(
-                graph_repo=owned_graph_repo,
-                enabled=True,
-                max_hops=resolved_settings.graph_rag_max_hops,
-                max_results=resolved_settings.graph_rag_max_results,
-                timeout_seconds=resolved_settings.graph_rag_timeout_seconds,
-            )
-        app.state.graph_augmentation_service = resolved_graph_aug
 
         app.state.seeder_service = SeederService(
             sqlite_repo=db_repo,

@@ -125,6 +125,9 @@ class Settings(BaseSettings):
 
     # Optional Neo4j GraphRAG read-only traversal adapter (Step 10, default OFF)
     graph_rag_enabled: bool = False
+    graph_extraction_enabled: bool = False
+    graph_extraction_mode: Literal["deterministic"] = "deterministic"
+    graph_llm_extraction_enabled: bool = False
     neo4j_uri: str = ""
     neo4j_username: str = ""
     neo4j_password: str = ""

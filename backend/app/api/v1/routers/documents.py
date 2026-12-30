@@ -80,6 +80,7 @@ async def upload_document(
     summary="Delete document from both Qdrant vector index and SQLite storage",
 )
 async def delete_document(
+    ingestion_service: Annotated[DocumentIngestionService, Depends(get_ingestion_service)],
     collection_id: str,
     doc_id: str,
     sqlite_repo: Annotated[SQLiteRepository, Depends(get_sqlite_repo)],
@@ -88,6 +89,7 @@ async def delete_document(
     """Remove all ChildChunk vectors from Qdrant and cascade-delete SQLite document & parents."""
     await sqlite_repo.delete_document(collection_id, doc_id)
     await vector_repo.delete_document(collection_id, doc_id)
+    await ingestion_service.prune_graph(collection_id, doc_id)
     return DeleteResourceResponse(deleted=True, resource_id=doc_id)
 
 

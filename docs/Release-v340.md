@@ -17,3 +17,15 @@ On Windows, verify the installed model identity and digest with Ollama. Exercise
 ## Phase G
 
 Keep the formal 350-case evaluation locked until the owner has reviewed the live deployment and explicitly authorized it. Software tests are separate.
+
+## Optional graph projection
+
+GRAPH_EXTRACTION_ENABLED controls writes separately from GRAPH_RAG_ENABLED reads.
+Leave both off on Altare. Set GRAPH_EXTRACTION_MODE=deterministic.
+Only explicit one-line relations in the supported vocabulary are projected.
+The default workspace uses the document content hash as revision.
+Enable writes only on a dedicated graph. A successful replacement removes managed
+edges for the document in the projection transaction. Reads still check the SQL
+document and parent revision. Failed projection can leave stale physical records.
+Rebuild from current authorized text after an outage. No automatic backfill,
+general entity resolution or model-assisted extraction. Leave GRAPH_LLM_EXTRACTION_ENABLED=false.
