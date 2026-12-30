@@ -1861,6 +1861,7 @@ class SQLiteRepository:
         collection_id: str,
         doc_id: str,
         revision: str,
+        staged: tuple[str, bytes, int, int] | None = None,
         stage: str = "core_index",
         max_attempts: int = 3,
         now_epoch: float = 0.0,
@@ -1903,6 +1904,29 @@ class SQLiteRepository:
                     updated_at_epoch=ts,
                 )
                 session.add(row)
+                if staged is not None:
+                    from app.repositories.payload_store import PayloadStorageLimitError
+
+                    filename, data, per_file, aggregate = staged
+                    if len(data) > per_file:
+                        raise PayloadStorageLimitError("Per-file staging cap exceeded.")
+                    # Flush first to serialize capacity checks under SQLite's writer lock.
+                    await session.flush()
+                    total = await session.scalar(
+                        select(func.coalesce(func.sum(IngestionPayloadORM.byte_size), 0))
+                    )
+                    if int(total or 0) + len(data) > aggregate:
+                        raise PayloadStorageLimitError("Aggregate staging cap exceeded.")
+                    session.add(
+                        IngestionPayloadORM(
+                            job_id=row.job_id,
+                            filename=filename[:255],
+                            content_hash=revision,
+                            payload=data,
+                            byte_size=len(data),
+                            created_at_epoch=ts,
+                        )
+                    )
                 return self._to_ingestion_job_record(row, IngestionJobRecord)
 
     async def get_ingestion_job(self, job_id: str) -> Any:
@@ -2184,31 +2208,41 @@ class SQLiteRepository:
         worker_id: str,
         now_epoch: float,
         lease_seconds: float = 60.0,
+        job_id: str | None = None,
     ) -> Any:
-        """Atomically claim the next ready queued/retrying ingestion job with a bounded lease."""
+        """Grant only one worker a due job, including when dispatch races replay."""
+        from sqlalchemy import update
+
         from app.services.ingestion_jobs import IngestionJobRecord
 
-        async with self._session_factory() as session:
-            async with session.begin():
-                row = (
-                    await session.execute(
-                        select(IngestionJobORM)
-                        .where(
-                            IngestionJobORM.status.in_(("queued", "retrying")),
-                            IngestionJobORM.next_run_after <= now_epoch,
-                        )
-                        .order_by(IngestionJobORM.created_at_epoch.asc())
-                        .limit(1)
-                    )
-                ).scalar_one_or_none()
-                if row is None:
-                    return None
-                row.status = "running"
-                row.attempt = int(row.attempt) + 1
-                row.lease_owner = worker_id
-                row.lease_expires_at = float(now_epoch) + max(1.0, float(lease_seconds))
-                row.updated_at_epoch = float(now_epoch)
-                return self._to_ingestion_job_record(row, IngestionJobRecord)
+        jobs = IngestionJobORM
+        due = (jobs.status.in_(("queued", "retrying")), jobs.next_run_after <= now_epoch)
+        if job_id is None:
+            target = (
+                select(jobs.job_id)
+                .where(*due)
+                .order_by(jobs.created_at_epoch, jobs.job_id)
+                .limit(1)
+                .scalar_subquery()
+            )
+        else:
+            target = job_id
+        statement = (
+            update(jobs)
+            .where(*due, jobs.job_id == target)
+            .values(
+                status="running",
+                attempt=jobs.attempt + 1,
+                lease_owner=worker_id,
+                lease_expires_at=now_epoch + max(1.0, lease_seconds),
+                updated_at_epoch=now_epoch,
+            )
+            .returning(jobs)
+            .execution_options(synchronize_session=False)
+        )
+        async with self._session_factory() as session, session.begin():
+            row = (await session.execute(statement)).scalar_one_or_none()
+            return self._to_ingestion_job_record(row, IngestionJobRecord) if row else None
 
     async def recover_stranded_ingestion_jobs(self, *, now_epoch: float) -> int:
         """Recover running ingestion jobs whose lease expired at or before `now_epoch`."""

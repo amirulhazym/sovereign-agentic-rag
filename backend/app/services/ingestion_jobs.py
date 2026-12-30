@@ -127,17 +127,28 @@ class DurableIngestionExecutor:
     ) -> IngestionJobRecord:
         """Persist an idempotent job entry and optional durable source payload before work."""
         ts = float(now_epoch if now_epoch is not None else time.time())
+        from app.repositories.payload_store import SQLitePayloadStore
+
+        staged = None
+        if file_bytes is not None and isinstance(self._payload_store, SQLitePayloadStore):
+            staged = (
+                filename or "uploaded_document.txt",
+                file_bytes,
+                *self._payload_store.stage_limits(self._sqlite),
+            )
         job = await self._sqlite.enqueue_ingestion_job(
             tenant_id=tenant_id,
             collection_id=collection_id,
             doc_id=doc_id,
             revision=revision,
+            staged=staged,
             stage=stage,
             max_attempts=max_attempts or self._max_attempts,
             now_epoch=ts,
         )
         if (
             self._payload_store is not None
+            and staged is None
             and file_bytes is not None
             and job.status not in ("completed", "cancelled")
         ):
@@ -371,8 +382,6 @@ class DurableIngestionExecutor:
             return fenced or (await self._sqlite.get_ingestion_job(job_id) or leased)
 
         if processed.status == DocumentStatus.READY:
-            if self._payload_store is not None:
-                await self._payload_store.delete_payload(job_id)
             fenced = await self._sqlite.fenced_update_ingestion_job(
                 job_id,
                 expected_lease_owner=self._worker_id,
@@ -384,6 +393,8 @@ class DurableIngestionExecutor:
                 error_message="",
                 now_epoch=ts,
             )
+            if fenced is not None and self._payload_store is not None:
+                await self._payload_store.delete_payload(job_id)
             return fenced or (await self._sqlite.get_ingestion_job(job_id) or leased)
 
         return await self._handle_failure(

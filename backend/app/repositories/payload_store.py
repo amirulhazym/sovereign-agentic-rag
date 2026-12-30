@@ -70,6 +70,12 @@ class SQLitePayloadStore:
         self._max_payload_bytes = max(1, int(max_payload_bytes))
         self._max_total_bytes = max(self._max_payload_bytes, int(max_total_bytes))
 
+    def stage_limits(self, repo: SQLiteRepository) -> tuple[int, int]:
+        """Use the same SQLite transaction for the job and immutable bytes."""
+        if repo is not self._sqlite:
+            raise ValueError("SQLite job and payload must share a repository")
+        return self._max_payload_bytes, self._max_total_bytes
+
     async def save_payload(
         self,
         *,

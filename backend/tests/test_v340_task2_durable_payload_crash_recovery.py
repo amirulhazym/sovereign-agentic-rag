@@ -56,6 +56,15 @@ async def test_durable_payload_store_limits_cleanup_and_delete_safety(
         lease_seconds=10.0,
         max_attempts=2,
     )
+    with pytest.raises(PayloadStorageLimitError):
+        await executor.enqueue(
+            collection_id="ops",
+            doc_id=disp.document.doc_id,
+            revision=disp.document.content_hash,
+            filename="rto.md",
+            file_bytes=b"x" * 600,
+        )
+    assert not await repo.list_runnable_ingestion_jobs(now_epoch=100)
     job = await executor.enqueue(
         collection_id="ops",
         doc_id=disp.document.doc_id,
@@ -106,7 +115,7 @@ async def test_durable_payload_store_limits_cleanup_and_delete_safety(
 
 @pytest.mark.parametrize(
     "crash_stage",
-    ["after_register", "during_parse", "during_embed", "before_ready"],
+    ["after_register", "during_parse", "during_embed", "during_vector_write", "before_ready"],
 )
 def test_real_subprocess_crash_and_restart_recovers_without_resubmitting_file(
     tmp_path: Path,
@@ -164,12 +173,21 @@ async def main():
     if {crash_stage!r} == "after_register":
         os._exit(9)
     if {crash_stage!r} == "during_parse":
-        await repo.claim_next_ingestion_job(worker_id="proc1", now_epoch=101.0, lease_seconds=1.0)
-        os._exit(9)
+        def stop_in_parser(*args, **kwargs):
+            os._exit(9)
+        ingest._parser.parse = stop_in_parser
+    if {crash_stage!r} == "during_vector_write":
+        async def stop_in_upsert(items):
+            assert items
+            os._exit(9)
+        vec.upsert_chunks = stop_in_upsert
     if {crash_stage!r} == "before_ready":
-        await repo.claim_next_ingestion_job(worker_id="proc1", now_epoch=101.0, lease_seconds=1.0)
-        await repo.update_document_status(disp.document.doc_id, DocumentStatus.INDEXING)
-        os._exit(9)
+        update = repo.update_document_status
+        async def stop_before_ready(doc_id, status, **kwargs):
+            if status == DocumentStatus.READY:
+                os._exit(9)
+            return await update(doc_id, status, **kwargs)
+        repo.update_document_status = stop_before_ready
     await ex.resume_job(job_id=job.job_id, now_epoch=101.0)
 
 asyncio.run(main())
