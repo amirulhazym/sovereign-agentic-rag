@@ -57,7 +57,9 @@ def _resolve_snapshot(
 ) -> EvidenceSnapshot:
     if evidence_snapshot is not None:
         return evidence_snapshot
-    return EvidenceRegistry.from_allowed_parents(allowed_parents, prefix="", preserve_order=True)
+    # Legacy callers without an explicit EvidenceSnapshot retain deterministic alphabetical
+    # order matching build_grounded_messages(evidence_snapshot=None).
+    return EvidenceRegistry.from_allowed_parents(allowed_parents, prefix="", preserve_order=False)
 
 
 def _make_citation_item(
@@ -181,10 +183,18 @@ class StreamingCitationGuard:
         max_bracket_len: int = 80,
         *,
         evidence_snapshot: EvidenceSnapshot | None = None,
+        enforce_claim_support: bool = True,
     ) -> None:
         self._snapshot = _resolve_snapshot(allowed_parents, evidence_snapshot)
         self._max_bracket_len = max_bracket_len
+        self._enforce_claim_support = enforce_claim_support
         self._buffer = ""
+        self._recent_emitted = ""
+
+    def _record_emitted(self, text: str) -> None:
+        if not text:
+            return
+        self._recent_emitted = (self._recent_emitted + text)[-400:]
 
     def feed(self, delta: str) -> str:
         """Consume a raw stream delta and emit safe citation-validated text."""
@@ -195,24 +205,30 @@ class StreamingCitationGuard:
             open_idx = self._buffer.find("[")
             if open_idx == -1:
                 output.append(self._buffer)
+                self._record_emitted(self._buffer)
                 self._buffer = ""
                 break
 
             if open_idx > 0:
-                output.append(self._buffer[:open_idx])
+                chunk = self._buffer[:open_idx]
+                output.append(chunk)
+                self._record_emitted(chunk)
                 self._buffer = self._buffer[open_idx:]
 
             close_idx = self._buffer.find("]")
             newline_idx = self._buffer.find("\n")
 
             if newline_idx != -1 and (close_idx == -1 or newline_idx < close_idx):
-                output.append(self._buffer[: newline_idx + 1])
+                chunk = self._buffer[: newline_idx + 1]
+                output.append(chunk)
+                self._record_emitted(chunk)
                 self._buffer = self._buffer[newline_idx + 1 :]
                 continue
 
             if close_idx == -1:
                 if len(self._buffer) > self._max_bracket_len:
                     output.append(self._buffer)
+                    self._record_emitted(self._buffer)
                     self._buffer = ""
                 break
 
@@ -221,9 +237,30 @@ class StreamingCitationGuard:
             entries = _resolve_bracket_entries(candidate, self._snapshot)
             if entries is None:
                 output.append(candidate)
+                self._record_emitted(candidate)
             elif entries:
-                output.append("".join(f"[{e.doc_id}:p{e.page_number}]" for e in entries))
-            # Empty list means phantom/unknown citation was suppressed cleanly before emit
+                local_clause = _extract_local_claim_clause(
+                    self._recent_emitted + " ",
+                    len(self._recent_emitted),
+                    len(self._recent_emitted),
+                )
+                kept: list[str] = []
+                for entry in entries:
+                    if self._enforce_claim_support and local_clause:
+                        if not verify_claim_citation_support(local_clause, entry.parent).supported:
+                            continue
+                    tag = f"[{entry.doc_id}:p{entry.page_number}]"
+                    if tag not in kept:
+                        kept.append(tag)
+                if kept:
+                    joined = "".join(kept)
+                    output.append(joined)
+                    self._record_emitted(joined)
+                elif output and output[-1].endswith(" "):
+                    output[-1] = output[-1].rstrip(" ")
+            elif output and output[-1].endswith(" "):
+                # Phantom/unsupported citation suppressed cleanly; trim dangling space
+                output[-1] = output[-1].rstrip(" ")
 
         return "".join(output)
 
