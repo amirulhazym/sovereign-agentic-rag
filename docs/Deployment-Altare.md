@@ -108,14 +108,15 @@ Measured with real cached FastEmbed ONNX models (`BAAI/bge-m3`, `Qdrant/bm25`, `
 8. Deploy the container and copy your Altare HTTPS URL (example: `https://my-rag.altare.example`).
 9. Check `/health` in a browser: `https://<your-altare-url>/health` should return `{"status":"ok",...}`.
 
-### 4.1 GHCR Image Flow, Manual Backend Rollout & Rollback References (`v3.3.0`)
+### 4.1 GHCR Image Flow, Manual Backend Rollout & Rollback References
 
 - **GHCR Image & Manual Altare Rollout:** When Altare pulls a prebuilt `linux/amd64` image from GitHub Container Registry (`ghcr.io/<owner>/sovereign-agentic-rag-backend:<tag>`), build and push the `Dockerfile.altare` image explicitly via `.github/workflows/build-altare-image.yml`, record the previous working image digest for rollback, and swap the Altare image manually while preserving the persistent `/data` mount (`/data/sqlite`, `/data/qdrant`, `/data/models`). Always use collection-scoped document checks (`GET /api/v1/collections/{collection_id}/documents`); the unscoped `/api/v1/documents` path returns HTTP `404`.
-- **Active Production Image & Preserved Rollback References (`2026-12-28`):**
-  - **Active `v3.3.0` (source `0d0f860`, GHCR run `52309097011`):** `ghcr.io/amirulhazym/sovereign-agentic-rag-backend@sha256:b9f4069253508904691c552ff1b9693d22abe0fc42e1ab7b581701aca5b0b37a`
-  - **Rollback #1 `v3.2.3` (source `b573c0e`):** `ghcr.io/amirulhazym/sovereign-agentic-rag-backend@sha256:c0f433c9e651cb5a82996c3228d6ccacdc47f445ec417330da339b75a6fb758c` (`:v3.2.3-b573c0e`)
-  - **Rollback #2 `v3.2.2` (source `33dcd1b`):** `ghcr.io/amirulhazym/sovereign-agentic-rag-backend@sha256:5d1661208658ae7d76aaa0381eef638b205667a2f52bcb7c0c2f9d805d1d7e74` (`:v3.2.2-33dcd1b`)
-  - **Rollback #3 `v3.2.0` (source `5bda048`):** `ghcr.io/amirulhazym/sovereign-agentic-rag-backend:5bda048` (`sha256:94fdd8a055773e2107e33b0950d6d0fa4574032779f30ffa5da5aee7d7e0b003`)
+- **Recorded images as of 2026-12-31:**
+  - **Deployment baseline `v3.4.0` (source `6702b75`, GHCR run `52898574225`)** `ghcr.io/amirulhazym/sovereign-agentic-rag-backend@sha256:739ce4b7d7eb8f61855e1eed5b56aef9c02f996ab99fa8bc51d3f7369a64a9dc`
+  - **Previous `v3.3.0` (source `0d0f860`, GHCR run `52309097011`):** `ghcr.io/amirulhazym/sovereign-agentic-rag-backend@sha256:b9f4069253508904691c552ff1b9693d22abe0fc42e1ab7b581701aca5b0b37a`
+  - **Historical `v3.2.3` (source `b573c0e`):** `ghcr.io/amirulhazym/sovereign-agentic-rag-backend@sha256:c0f433c9e651cb5a82996c3228d6ccacdc47f445ec417330da339b75a6fb758c` (`:v3.2.3-b573c0e`)
+  - **Historical `v3.2.2` (source `33dcd1b`):** `ghcr.io/amirulhazym/sovereign-agentic-rag-backend@sha256:5d1661208658ae7d76aaa0381eef638b205667a2f52bcb7c0c2f9d805d1d7e74` (`:v3.2.2-33dcd1b`)
+  - **Historical `v3.2.0` (source `5bda048`):** `ghcr.io/amirulhazym/sovereign-agentic-rag-backend:5bda048` (`sha256:94fdd8a055773e2107e33b0950d6d0fa4574032779f30ffa5da5aee7d7e0b003`)
 - **Backup & SQLite Forward Migration Rollback Considerations (`v3.3.0` -> `v3.4.0`):**
   - Always stop writes gracefully and capture a fresh consistent `/data` backup (SQLite + WAL/SHM + Qdrant) and verify an isolated restore rehearsal BEFORE rolling out `v3.4.0` (which adds additive `pending_clarifications` and `ingestion_jobs` tables). Private snapshot identifiers and restore logs belong in private operator records (not public documentation). Leave optional `REDIS_ENABLED=false` and `GRAPH_RAG_ENABLED=false` off on single-container Altare deployments unless external services are provisioned and verified separately.
   - **`v3.3.0` introduces forward SQLite migrations inside `init_schema()` (`backend/app/repositories/sqlite_repo.py`):**
@@ -159,3 +160,9 @@ For a large corpus, index offline in an isolated environment before migrating a 
 4. **Two-Turn Public Chat Test:** Open your Vercel URL, ask Question 1, wait for citations, ask a follow-up Question 2 in the same thread (confirms visitor cookie/token session continuity).
 5. Verify quota handling with distinct authorized test clients. Keep proxy trust disabled until the real hop chain and sanitized forwarded headers are confirmed.
 6. Verify the selected image version via `/health`, `/ready`, `/api/v1/capabilities`, and collection-scoped `GET /api/v1/collections/{collection_id}/documents` (note: unscoped `/api/v1/documents` returns `404`). Check conversation continuity and a citation. If readiness or schema checks fail across a migration boundary, stop writes and restore a compatible backup alongside the previous digest rather than relying on an image-only rollback.
+
+### Candidate rollout for v3.4.1
+
+RC2 has no published digest in this record. After owner approval, confirm the active backend digest and frontend rollback deployment, capture a fresh consistent backup and rehearse an isolated restore. Compare SQLite integrity, foreign keys, document hashes and Qdrant point identities. Preserve the existing mount and optional-service settings.
+
+Build and smoke-test the approved revision. Pin the verified digest and run the [acceptance checks](Release-v341.md). If integrity or citation checks fail, stop promotion, isolate writes and restore the previous compatible image and frontend. Restore data only if required after accounting for intervening writes. Keep private backups and receipts outside Git.

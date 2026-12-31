@@ -6,9 +6,9 @@ This project uses a Keep a Changelog-inspired structure. The standalone evaluati
 
 ## [Unreleased]
 
-## [3.4.1] - 2027-01-01 (Release Candidate - Not Yet Deployed)
+## [3.4.1] - RC2 (unreleased)
 
-Focused defect-remediation RC branch `fix/v3.4.1-citation-and-retrieval-integrity` off production `main @ 5cdd87c` (tree `6c857604`). Serving version `3.4.1` (`backend/app/core/config.py`); standalone `eval/` remains independently versioned at `0.2.0`. Production remains on `v3.4.0` pending owner approval and controlled deployment.
+Candidate based on production `5cdd87c`. See [RC2 verification and limitations](docs/Release-v341.md). The standalone evaluation package stays at `0.2.0`.
 
 ### Added
 - Turn-scoped immutable `EvidenceRegistry` and `EvidenceSnapshot` (`backend/app/agents/evidence_registry.py`): binds each exposed passage to a stable alias (`S1..SN` or `1..N`) once at first exposure, deduplicates by stable `(collection_id, doc_id, page_number, parent_id)` identity, keeps ranking independent from citation identity, and rejects unauthorized, non-READY, or stale-revision documents.
@@ -24,15 +24,17 @@ Focused defect-remediation RC branch `fix/v3.4.1-citation-and-retrieval-integrit
 
 ### Fixed
 - **V341-F01 (Agentic Citation Alias Remapping):** Eliminated silent corruption where Agentic `[S1]` aliases (assigned in insertion/reranker order) were stripped to `[1]` and re-resolved against alphabetically re-sorted `validators.py` lookup maps (which remapped HR overtime citations to `disaster_recovery_failover_runbook:p1`).
-- **V341-F03 (Unsupported Query CRAG Amplification):** Eliminated redundant all-collections retries and double-rerank passes after all authorized collections already returned near-zero scores.
+- Stop redundant retries on exhausted searches while preserving bounded recovery for exact equipment codes.
+- Separate retrieved references from verified inline citations. Suppress detected contradictions before emission, including numeric, attribute and polarity mismatches.
+- Release unused generation reservations on pre-dispatch cancellation. Preserve conservative reservations for interrupted streams without usage receipts.
 
 ### Known Limitations
 - Claim-to-evidence support validation is deterministic and zero-LLM; it catches quantitative, unit, clause, code, inequality, and explicit negation mismatches but is not a full semantic NLI entailment model for subtle purely qualitative misstatements.
-- Local retrieval latency receipts reflect Windows workstation CPU runs and are not claimed as hosted production latency until validated on the live target host.
+- Retrieval timings use local CPU inference and scripted control responses. Windows and hosted RC2 acceptance remain pending.
 
-## [3.4.0] - 2026-12-30
+## [3.4.0] - Deployed 2026-12-31
 
-Consolidated RC branch `feat/v340-final-rc` off `main @ 6f9463b` (reconciling stacked draft PRs [#11](https://github.com/amirulhazym/sovereign-agentic-rag/pull/11)-[#15](https://github.com/amirulhazym/sovereign-agentic-rag/pull/15)). Serving version `3.4.0` (`backend/app/core/config.py`); standalone `eval/` remains `0.2.0`. Production currently remains on `v3.3.0` pending owner authorization.
+[PR #16](https://github.com/amirulhazym/sovereign-agentic-rag/pull/16) merged at `5cdd87c`. The published backend was built from `6702b75` with the same source tree. The production review later identified a citation mismatch and an unsupported-query timeout.
 
 ### Added
 - Monotonic `StageSpan` instrumentation (`TelemetryRecorder`, `compute_non_overlapping_wall_ms`, switchable `TELEMETRY_SPANS_ENABLED`), single terminal SSE guarantee, `asyncio.shield` disconnect/cancel budget reconciliation, and frontend stream timing helper (`frontend/src/lib/stream-metrics.ts`).

@@ -154,7 +154,7 @@ The standalone [evaluation package](eval/) (`v0.2.0`) replays recorded traces or
 
 ## Engineering results
 
-> **Provenance note:** All benchmark tables below are **historical runs** preserved on their original revisions (`v3.2.2`, `v3.0`->`v3.1`, and `cba6ae6`). They are **not** `v3.3.0` benchmark results. Automated unit/integration tests are reported separately under [Verification and open work](#verification-and-open-work).
+> The benchmark tables below retain their original revisions and datasets. See [Verification and open work](#verification-and-open-work) for software tests and the local retrieval probe.
 
 ### Historical local conversation regression study (`v3.2.2`)
 
@@ -216,7 +216,7 @@ These public-demo quotas are owner-specific cost safeguards rather than universa
 
 ## Run locally
 
-The `v3.4.0` release candidate builds on `v3.3.0` (`main` @ `6f9463b`) with monotonic stage-span telemetry, split preflight/metered billing, provider-neutral hybrid semantic intent interpretation, bounded pending clarification state (fixing repeated OPR clarification loops), dynamic authorized workspace discovery, role-aware Public Read-Only Studio, fair multi-collection interleaving with honest fallback traces, server-derived `AccessContext`, durable SQLite ingestion jobs, and feature-flagged optional Redis and Neo4j adapters (both `OFF` by default).
+The commands below run the checked-out source. The latest recorded deployment is `v3.4.0`. The `v3.4.1` RC2 changes are local pending release approval.
 
 ```bash
 git clone https://github.com/amirulhazym/sovereign-agentic-rag.git
@@ -252,20 +252,20 @@ rag-eval --dataset examples/generic_dataset.jsonl --trace-file examples/generic_
 
 ## Verification and open work
 
-Automated software tests verify code behavior and contracts on **`v3.4.0` RC** (stacked draft PRs `#11`-`#14`, not yet merged to `main`). They are **not** 463 RAG answer-quality evaluations.
+The checks below cover software behavior. The separate answer-quality evaluation remains pending.
 
 | Check | Evidence | Result |
 | --- | --- | --- |
-| Historical draft suite (`v3.4.0` RC) | Full Backend, Eval software, Frontend & Playwright checks | **463 tests passed**: backend (`366`, `ruff` clean), eval (`53`, `ruff` clean), frontend (`44` across 13 files, `tsc` + `eslint` + `next build` clean) |
+| Local RC2 verification | R07, before the final retrieval adjustment | 511 backend tests across runs including disposable services, 53 evaluation software tests and 44 frontend tests across 13 files. R08 subsequently passed 23 targeted tests. |
 | Responsive & accessibility UI (`v3.4.0` RC) | Headless Chromium Playwright across 6 viewports/zooms (`320`, `390`, `768`, `1440`, `844x390`, `200%` text zoom) | `0px` horizontal overflow, `0` console errors, `0` failed network requests; verified dynamic discovery, grounded SSE, honest trace badge, and Public Read-Only Studio without Admin PIN |
 | Zero-cost local Ollama Qwen smoke (`v3.4.0` RC) | `http://localhost:11434/v1` (`Qwen3.8-4B-Distill-GGUF`, `$0.00` cloud spend) | Probe `ok=True` (`295.8 ms`), grounded streaming synthesis verified (`2.0x` + citation), strict semantic schema safely degraded on extra-key output without crashing |
-| Active production deployment (`v3.3.0`, unchanged) | [`/health`](https://agentic-rag-api.go.altare.global/health) · [`/ready`](https://agentic-rag-api.go.altare.global/ready) · [`/api/v1/capabilities`](https://agentic-rag-api.go.altare.global/api/v1/capabilities) | Currently serves `3.3.0` (`sha256:b9f406925350`); `v3.4.0` deployment awaits separate owner approval |
+| Production baseline | [PR #16](https://github.com/amirulhazym/sovereign-agentic-rag/pull/16) · [Health](https://agentic-rag-api.go.altare.global/health) | `v3.4.0` deployed at `5cdd87c`. A production acceptance answer linked an overtime claim to a recovery runbook. Check the original page before relying on a claim. |
 
 **Open work and honest limitations:**
 - Linux sandbox verification used Redis 6.2.14 and Neo4j 5.26.0. These integrations remain off by default. [Graph projection](docs/Release-v340.md) supports a limited vocabulary and requires separate write access.
 - The [optional PostgreSQL profile](docs/Deployment-PostgreSQL-Plan.md) passed focused PostgreSQL 16.2 tests. SQLite WAL remains the demo default.
-- **Production wall-clock retrieval latency:** Step 7's 10-repetition warm local benchmark verified single-embed reuse, conditional 2nd-pass reranking, round-robin fairness, and memoization under synthetic latencies; real Altare container ONNX wall-clock timings require post-merge measurement.
-- **Formal evaluation & physical handheld testing:** Formal `v3.4.0` evaluation remains on hold pending separate owner authorization, and physical iOS/Android virtual-keyboard checks remain open alongside isolated backup restore rehearsal before rollout.
+- [Local retrieval probe](docs/Release-v341.md) measured retrieval with two documents and scripted model responses. Hosted latency and answer quality need separate checks.
+- Physical mobile keyboard checks and local Windows qualification of RC2 remain open. Formal evaluation requires separate approval.
 
 ## What's changed
 
@@ -273,7 +273,8 @@ Detailed release notes live in [CHANGELOG.md](CHANGELOG.md).
 
 | Version | Milestone | Key improvements |
 | :--- | :--- | :--- |
-| **`3.4.0` (RC)** | Conversational intelligence, Public Studio, fair retrieval & durable ingestion ([PR #11](https://github.com/amirulhazym/sovereign-agentic-rag/pull/11)-[PR #14](https://github.com/amirulhazym/sovereign-agentic-rag/pull/14)) | Monotonic `StageSpan` telemetry, atomic metered preflight (`usage_id`), hybrid `SemanticIntentInterpreter`, persistent `pending_clarifications` & OPR/contact guardrails, dynamic `/api/v1/workspace/discovery`, visitor-safe `/api/v1/studio/public/*`, fair round-robin multi-collection retrieval & honest fallback UI (`V331-F02`), `AccessContext`, durable SQLite `ingestion_jobs`, and optional default-OFF Redis & Neo4j adapters (original draft suite of `463` tests). |
+| **3.4.1 RC2** | [Candidate notes](docs/Release-v341.md) | Stable page references, bounded streaming checks, cancellation accounting and a rewrite opportunity for low-scoring equipment codes. |
+| **3.4.0** | [PR #16](https://github.com/amirulhazym/sovereign-agentic-rag/pull/16) | Bilingual intent routing, conversational follow-ups, public read-only Studio, multi-collection retrieval and recoverable ingestion. |
 | **`3.3.0`** | Conversational policy, bounded budget, typed outcomes ([PR #7](https://github.com/amirulhazym/sovereign-agentic-rag/pull/7), [PR #9](https://github.com/amirulhazym/sovereign-agentic-rag/pull/9)) | Modular EN/BM/rojak routing, quote-aware mixed-intent splitting, FTS5 metadata probe, untrusted-history isolation, cumulative `TokenBudgetLedger`, adaptive reasoning, 9 typed `ResponseSegment`s, unified `turn-outcome.ts`, nullable sessions & provenance (`428` automated tests). |
 | **`3.2.3`** | Agentic Tools protocol & capability routing ([PR #5](https://github.com/amirulhazym/sovereign-agentic-rag/pull/5), [PR #6](https://github.com/amirulhazym/sovereign-agentic-rag/pull/6)) | Structured `assistant.tool_calls` / `role="tool"` replay, fragmented SSE tool delta accumulation, DeepSeek thinking scoping, bounded EN/BM capability help routing (`277` tests). |
 | **`3.2.2`** | Conversational reliability & public demo UX ([PR #1](https://github.com/amirulhazym/sovereign-agentic-rag/pull/1)–[PR #4](https://github.com/amirulhazym/sovereign-agentic-rag/pull/4)) | Shared pre-retrieval router, `Rara` persona, `/api/v1/capabilities`, acronym expansion, `60/hr` anti-abuse split, OpenRouter Decisions v1 in `eval/`, GHCR build workflow. |
