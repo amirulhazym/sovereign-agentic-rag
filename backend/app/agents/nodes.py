@@ -846,6 +846,7 @@ class RAGAgentNodes:
         self._turn_sparse_cache: dict[str, Any] = {}
         self._turn_rerank_cache: dict[tuple[str, tuple[str, ...]], list[ScoredParent]] = {}
         self._turn_best_score: float = 0.0
+        self._turn_identifier_hit = False
 
     def reset_turn_caches(self) -> None:
         """Clear turn-scoped embedding/rerank caches at the start of a new workflow run."""
@@ -853,6 +854,7 @@ class RAGAgentNodes:
         self._turn_sparse_cache.clear()
         self._turn_rerank_cache.clear()
         self._turn_best_score = 0.0
+        self._turn_identifier_hit = False
 
     async def _embed_queries_cached(
         self, queries: list[str]
@@ -1343,12 +1345,29 @@ class RAGAgentNodes:
         if top_score > self._turn_best_score:
             self._turn_best_score = top_score
 
-        # If the raw query scores below tau_high AND is not completely near-zero across
-        # already-exhausted retries, score safe acronym expansion / rewritten query.
+        # An exact equipment code can survive a language mismatch. Permit the
+        # normal bounded rewrite, without treating the identifier as evidence.
+        if candidates and top_score < self._exhausted_score_threshold:
+            tokens = re.findall(r"\b[\w-]+\b", ranking_query.casefold())
+            identifiers = {
+                t for t in tokens if any(c.isalpha() for c in t) and any(c.isdigit() for c in t)
+            }
+            if identifiers and any(
+                identifiers.intersection(re.findall(r"\b[\w-]+\b", p.content.casefold()))
+                for p in candidates
+            ):
+                self._turn_identifier_hit = True
+
+        # Always score a genuinely distinct rewrite once it has been generated.
+        rewrites = state.get("rewritten_queries") or []
         should_expand_rerank = (
             bool(candidates)
             and top_score < self._tau_high
-            and (top_score >= self._exhausted_score_threshold or attempt == 0)
+            and (
+                top_score >= self._exhausted_score_threshold
+                or attempt == 0
+                or any(q.strip() and q.strip() != ranking_query for q in rewrites)
+            )
         )
         if should_expand_rerank:
             extra_queries: list[str] = []
@@ -1617,6 +1636,7 @@ class RAGAgentNodes:
                 will_retry
                 and not skip_rewriter
                 and state.get("requested_scope") in {"auto", "all"}
+                and not self._turn_identifier_hit
                 and self._turn_best_score < self._exhausted_score_threshold
             ):
                 all_cols = await self._sqlite.list_collections()

@@ -118,7 +118,10 @@ async def _seed_two_collections(
 
 
 @pytest.mark.asyncio
-async def test_turn_scoped_embedding_reuse_across_collection_fallback(tmp_path: Path) -> None:
+@pytest.mark.parametrize("suffix", ["", " on ZX-123"])
+async def test_turn_scoped_embedding_reuse_across_collection_fallback(
+    tmp_path: Path, suffix: str
+) -> None:
     """Identical query is embedded ONCE across Attempt 0 and Retry 1 fallback collection."""
     repo, vec, emb = await _seed_two_collections(tmp_path)
     try:
@@ -142,7 +145,7 @@ async def test_turn_scoped_embedding_reuse_across_collection_fallback(tmp_path: 
         )
         refused = False
         async for ev in wf.astream_run(
-            question="Official reimbursement limit for lunar tourism?",
+            question=f"Official reimbursement limit for lunar tourism{suffix}?",
             collection_id="col_hr",
             requested_scope="auto",
         ):
@@ -161,14 +164,20 @@ async def test_turn_scoped_embedding_reuse_across_collection_fallback(tmp_path: 
 
 
 @pytest.mark.asyncio
-async def test_borderline_cross_lingual_query_still_recovers_via_rewrite(tmp_path: Path) -> None:
-    """When initial score is borderline (>= exhausted_score_threshold), QueryRewriter recovers."""
+@pytest.mark.parametrize(("question", "initial"), [
+    ("Suhu pemotongan haba ZQX-900?", 0.14),
+    ("Bila suis S4 putuskan bekalan?", 0.0169),
+])
+async def test_borderline_cross_lingual_query_still_recovers_via_rewrite(
+    tmp_path: Path, question: str, initial: float
+) -> None:
+    """Recover borderline questions and exact technical IDs despite low raw scores."""
     repo, vec, emb = await _seed_two_collections(tmp_path)
     try:
         def _scorer(query: str, parent: ParentChunkRecord) -> float:
             if "thermal cutoff" in query.lower() and parent.parent_id == "p_ops":
                 return 0.88
-            return 0.14  # Borderline (< tau_low 0.25, >= exhausted_score_threshold 0.08)
+            return initial
 
         reranker = _DynamicReranker(_scorer)
 
@@ -193,7 +202,7 @@ async def test_borderline_cross_lingual_query_still_recovers_via_rewrite(tmp_pat
         cites: list[Any] = []
         refused = True
         async for ev in wf.astream_run(
-            question="Suhu pemotongan haba ZQX-900?",
+            question=question,
             collection_id="col_hr",
             requested_scope="auto",
         ):
