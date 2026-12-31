@@ -68,6 +68,7 @@ class Settings(BaseSettings):
     # Cross-Encoder confidence gate thresholds (normalized [0, 1] scores)
     reranker_tau_high: float = 0.65
     reranker_tau_low: float = 0.25
+    crag_exhausted_score_threshold: float = 0.08
 
     # Persistence endpoints
     qdrant_url: str = "http://localhost:6333"

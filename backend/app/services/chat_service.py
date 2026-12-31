@@ -299,6 +299,7 @@ class ChatService:
         max_retries: int = 2,
         reranker_tau_high: float = 0.65,
         reranker_tau_low: float = 0.25,
+        crag_exhausted_score_threshold: float = 0.08,
         fast_rag_reasoning_mode: Literal["auto", "disabled", "enabled"] = "auto",
         agentic_reasoning_mode: Literal["auto", "disabled", "enabled"] = "auto",
         fast_rag_reasoning_max_effort: Literal["low", "high", "max"] = "high",
@@ -322,6 +323,7 @@ class ChatService:
         self._max_retries = max_retries
         self._tau_high = reranker_tau_high
         self._tau_low = reranker_tau_low
+        self._exhausted_score_threshold = float(crag_exhausted_score_threshold)
         self._fast_reasoning_mode = fast_rag_reasoning_mode
         self._agentic_reasoning_mode = agentic_reasoning_mode
         self._fast_reasoning_max_effort = fast_rag_reasoning_max_effort
@@ -1528,6 +1530,7 @@ class ChatService:
             max_retries=self._max_retries,
             reranker_tau_high=self._tau_high,
             reranker_tau_low=self._tau_low,
+            exhausted_score_threshold=self._exhausted_score_threshold,
         )
         agent_trace: list[dict[str, Any]] = []
         if prior_ctx is None:

@@ -61,6 +61,7 @@ class AgenticRAGWorkflow:
         max_retries: int = 2,
         reranker_tau_high: float = 0.65,
         reranker_tau_low: float = 0.25,
+        exhausted_score_threshold: float = 0.08,
     ) -> None:
         self._nodes = RAGAgentNodes(
             sqlite_repo=sqlite_repo,
@@ -71,6 +72,7 @@ class AgenticRAGWorkflow:
             max_retries=max_retries,
             reranker_tau_high=reranker_tau_high,
             reranker_tau_low=reranker_tau_low,
+            exhausted_score_threshold=exhausted_score_threshold,
         )
         self._graph = self._build_compiled_graph()
 
@@ -136,6 +138,7 @@ class AgenticRAGWorkflow:
         graph_parent_ids: list[str] | None = None,
     ) -> AsyncIterator[WorkflowEvent]:
         """Execute LangGraph workflow and yield live node_status, token, citations, and done."""
+        self._nodes.reset_turn_caches()
         start_time = time.perf_counter()
         queue: asyncio.Queue[WorkflowEvent | Exception | None] = asyncio.Queue()
 

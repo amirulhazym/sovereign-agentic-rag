@@ -831,6 +831,7 @@ class RAGAgentNodes:
         max_retries: int = 2,
         reranker_tau_high: float = 0.65,
         reranker_tau_low: float = 0.25,
+        exhausted_score_threshold: float = 0.08,
     ) -> None:
         self._sqlite = sqlite_repo
         self._vectors = vector_repo
@@ -840,6 +841,53 @@ class RAGAgentNodes:
         self._max_retries = max_retries
         self._tau_high = reranker_tau_high
         self._tau_low = reranker_tau_low
+        self._exhausted_score_threshold = float(exhausted_score_threshold)
+        self._turn_dense_cache: dict[str, list[float]] = {}
+        self._turn_sparse_cache: dict[str, Any] = {}
+        self._turn_rerank_cache: dict[tuple[str, tuple[str, ...]], list[ScoredParent]] = {}
+        self._turn_best_score: float = 0.0
+
+    def reset_turn_caches(self) -> None:
+        """Clear turn-scoped embedding/rerank caches at the start of a new workflow run."""
+        self._turn_dense_cache.clear()
+        self._turn_sparse_cache.clear()
+        self._turn_rerank_cache.clear()
+        self._turn_best_score = 0.0
+
+    async def _embed_queries_cached(
+        self, queries: list[str]
+    ) -> tuple[list[list[float]], list[Any]]:
+        """Embed only uncached queries within the current turn and reuse cached vectors."""
+        missing = [q for q in queries if q not in self._turn_dense_cache]
+        if missing:
+            new_dense, new_sparse = await asyncio.gather(
+                self._embedder.embed_dense(missing),
+                self._embedder.embed_sparse(missing),
+            )
+            for q, dv, sv in zip(missing, new_dense, new_sparse, strict=True):
+                self._turn_dense_cache[q] = dv
+                self._turn_sparse_cache[q] = sv
+        return (
+            [self._turn_dense_cache[q] for q in queries],
+            [self._turn_sparse_cache[q] for q in queries],
+        )
+
+    async def _rerank_cached(
+        self, query: str, candidates: list[Any], top_k: int
+    ) -> list[ScoredParent]:
+        """Deduplicate identical (query, candidate_batch) reranker calls within one turn."""
+        if not candidates:
+            return []
+        cache_key = (
+            query.strip().lower(),
+            tuple(sorted(c.parent_id for c in candidates)),
+        )
+        cached = self._turn_rerank_cache.get(cache_key)
+        if cached is not None:
+            return list(cached[:top_k])
+        scored = await self._reranker.rerank(query, candidates, top_k=len(candidates))
+        self._turn_rerank_cache[cache_key] = list(scored)
+        return list(scored[:top_k])
 
     async def query_router(self, state: RAGGraphState, config: RunnableConfig) -> dict[str, Any]:
         """Classify multi-turn intent & EN/BM/mixed language in <5ms + Auto-Route."""
@@ -1186,8 +1234,7 @@ class RAGAgentNodes:
             )
         )
 
-        dense_vecs = await self._embedder.embed_dense(queries)
-        sparse_vecs = await self._embedder.embed_sparse(queries)
+        dense_vecs, sparse_vecs = await self._embed_queries_cached(queries)
 
         async def _search_one_collection(col_id: str) -> list[Any]:
             col_hits: list[Any] = []
@@ -1291,13 +1338,19 @@ class RAGAgentNodes:
         )
         candidates = state.get("candidate_parents", [])
         ranking_query = state.get("effective_question") or state["question"]
-        reranked = await self._reranker.rerank(ranking_query, candidates, top_k=5)
+        reranked = await self._rerank_cached(ranking_query, candidates, top_k=5)
         top_score = round(reranked[0].score, 4) if reranked else 0.0
+        if top_score > self._turn_best_score:
+            self._turn_best_score = top_score
 
-        # If the raw query scores below tau_high, score safe acronym expansion / rewritten query
-        # and take the best score per candidate (fixes unexpanded DR/RTO/travel false refusals
-        # without adding latency when the initial query already scores high).
-        if candidates and top_score < self._tau_high:
+        # If the raw query scores below tau_high AND is not completely near-zero across
+        # already-exhausted retries, score safe acronym expansion / rewritten query.
+        should_expand_rerank = (
+            bool(candidates)
+            and top_score < self._tau_high
+            and (top_score >= self._exhausted_score_threshold or attempt == 0)
+        )
+        if should_expand_rerank:
             extra_queries: list[str] = []
             expanded_rank = expand_retrieval_query(ranking_query)
             if expanded_rank != ranking_query:
@@ -1312,7 +1365,7 @@ class RAGAgentNodes:
                     item.parent.parent_id: item for item in reranked
                 }
                 for sq in extra_queries:
-                    scored_batch = await self._reranker.rerank(
+                    scored_batch = await self._rerank_cached(
                         sq, candidates, top_k=len(candidates)
                     )
                     for item in scored_batch:
@@ -1322,6 +1375,8 @@ class RAGAgentNodes:
                             best_by_parent[pid] = item
                 reranked = sorted(best_by_parent.values(), key=lambda x: x.score, reverse=True)[:5]
                 top_score = round(reranked[0].score, 4) if reranked else 0.0
+                if top_score > self._turn_best_score:
+                    self._turn_best_score = top_score
         candidate_summary = [
             {
                 "parent_id": item.parent.parent_id,
@@ -1549,12 +1604,27 @@ class RAGAgentNodes:
         # Fast-Path B: Very low reranker confidence -> reject without LLM call & retry/fallback
         if top_score < self._tau_low:
             will_retry = attempt < self._max_retries
-            next_retry = attempt + 1 if will_retry else attempt
             next_cols, fb_applied, skip_rewriter = (
                 await self._plan_auto_fallback_retry(state)
                 if will_retry
                 else (attempt_collections, bool(state.get("fallback_applied", False)), False)
             )
+            # Early stop when ALL authorized collections have already been searched with
+            # demonstrably exhausted scores (< configured threshold), preventing redundant
+            # full-workspace re-retrieval on unsupported topics while preserving borderline
+            # cross-lingual / technical rewrite recovery (>= threshold).
+            if (
+                will_retry
+                and not skip_rewriter
+                and state.get("requested_scope") in {"auto", "all"}
+                and self._turn_best_score < self._exhausted_score_threshold
+            ):
+                all_cols = await self._sqlite.list_collections()
+                searched_set = set(state.get("searched_collections", []))
+                if all_cols and all(c.id in searched_set for c in all_cols):
+                    will_retry = False
+
+            next_retry = attempt + 1 if will_retry else attempt
             reason = f"Low confidence gate reject (top_score={top_score:.3f} < {self._tau_low:.2f})"
             if will_retry and fb_applied and next_cols != attempt_collections:
                 reason += f"; fallback -> {', '.join(next_cols)}"
