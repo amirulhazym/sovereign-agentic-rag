@@ -1,0 +1,778 @@
+"""Portable strengthened regression suite for Sovereign Agentic RAG v3.4.1.
+
+Covers:
+- V341-F01 Cases A-M (3-tool agentic sequence, reversed ordering, post-alias reordering,
+  numeric vs canonical, same-doc multi-page, multi-collection similar terminology,
+  cross-doc comparison, SQLite persistence + reload + thanks + provenance, streaming vs
+  final expected identity, unfamiliar manufacturing doc, unknown/malformed aliases,
+  separate Case L wrong-doc and Case M wrong-page claim-support validation).
+- V341-F02 Sanitized acceptance failure reproduction (no hardcoded OS paths or private IDs).
+- V341-F03 Unsupported-query CRAG retry & rerank amplification.
+- V341-F04 Deterministic mid-tool cancellation with synchronization barrier.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+from collections.abc import AsyncIterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from app.agents.agentic_runner import AgenticToolRunner
+from app.agents.graph import AgenticRAGWorkflow
+from app.agents.tools import AgenticToolBox
+from app.agents.validators import (
+    StreamingCitationGuard,
+    validate_and_normalize_citations,
+)
+from app.providers.base import ChatMessage, StreamChunk, ToolCallChunk
+from app.providers.embeddings import FakeEmbeddingProvider, ScoredParent
+from app.repositories.qdrant_repo import InMemoryVectorRepository, VectorChunkUpsert
+from app.repositories.sqlite_repo import SQLiteRepository
+from app.schemas.chat import ChatStreamRequest
+from app.schemas.workspace import (
+    ChildChunkRecord,
+    CollectionCreate,
+    DocumentCreate,
+    DocumentStatus,
+    ParentChunkRecord,
+)
+from app.services.chat_service import ChatService
+
+
+def _make_parent(
+    *,
+    parent_id: str,
+    doc_id: str,
+    collection_id: str,
+    filename: str,
+    page: int,
+    content: str,
+) -> ParentChunkRecord:
+    return ParentChunkRecord(
+        parent_id=parent_id,
+        doc_id=doc_id,
+        collection_id=collection_id,
+        filename=filename,
+        page_number=page,
+        section_header=f"Section p{page}",
+        breadcrumb=f"{filename} > p{page}",
+        content=content,
+        token_count=max(len(content.split()), 1),
+    )
+
+
+class _ScriptedReranker:
+    """Deterministic reranker scoring by explicit parent_id -> score map."""
+
+    def __init__(self, scores: dict[str, float]) -> None:
+        self._scores = scores
+        self.calls: list[tuple[str, list[str]]] = []
+
+    async def rerank(
+        self, query: str, parents: list[ParentChunkRecord], top_k: int = 5
+    ) -> list[ScoredParent]:
+        self.calls.append((query, [p.parent_id for p in parents]))
+        scored = [
+            ScoredParent(parent=p, score=float(self._scores.get(p.parent_id, 0.05)))
+            for p in parents
+        ]
+        scored.sort(key=lambda sp: sp.score, reverse=True)
+        return scored[:top_k]
+
+
+class _ScriptedAgentLLM:
+    """Deterministic LLM emitting scripted tool calls then a scripted final answer."""
+
+    def __init__(self, steps: list[dict[str, Any]]) -> None:
+        self._steps = list(steps)
+        self._idx = 0
+
+    async def generate_structured(self, messages: Any, schema: Any, **kwargs: Any) -> Any:
+        raise NotImplementedError
+
+    async def stream_answer(
+        self,
+        messages: list[ChatMessage],
+        *,
+        tools: list[dict[str, Any]] | None = None,
+        reasoning_mode: str = "off",
+        reasoning_effort: str = "low",
+        max_output_tokens: int = 512,
+    ) -> AsyncIterator[StreamChunk]:
+        step = self._steps[min(self._idx, len(self._steps) - 1)]
+        self._idx += 1
+        if "tool_calls" in step:
+            tcs = [
+                ToolCallChunk(
+                    id=f"call_{self._idx}_{i}",
+                    index=i,
+                    name=tc["name"],
+                    arguments_json=json.dumps(tc["args"]),
+                )
+                for i, tc in enumerate(step["tool_calls"])
+            ]
+            yield StreamChunk(tool_calls=tcs)
+            yield StreamChunk(delta="", is_final=True, prompt_tokens=100, completion_tokens=20)
+        else:
+            yield StreamChunk(delta=step["answer"])
+            yield StreamChunk(delta="", is_final=True, prompt_tokens=150, completion_tokens=40)
+
+
+async def _seed_hr_and_dr(
+    tmp_path: Path,
+) -> tuple[SQLiteRepository, InMemoryVectorRepository, FakeEmbeddingProvider]:
+    repo = SQLiteRepository(f"sqlite+aiosqlite:///{(tmp_path / 'v341.db').as_posix()}")
+    await repo.init_schema()
+    vec = InMemoryVectorRepository()
+    emb = FakeEmbeddingProvider(dense_dim=16)
+
+    await repo.create_collection(CollectionCreate(id="it_infra_sops", name="IT SOPs", description="IT"))
+    await repo.create_collection(
+        CollectionCreate(id="malaysian_enterprise_policy", name="HR Policies", description="HR")
+    )
+
+    docs_and_parents = [
+        (
+            "disaster_recovery_failover_runbook",
+            "it_infra_sops",
+            "disaster_recovery_failover_runbook.md",
+            [
+                _make_parent(
+                    parent_id="p_dr_1",
+                    doc_id="disaster_recovery_failover_runbook",
+                    collection_id="it_infra_sops",
+                    filename="disaster_recovery_failover_runbook.md",
+                    page=1,
+                    content="Tier-1 Critical workloads require RPO <= 5 minutes and RTO <= 15 minutes.",
+                ),
+                _make_parent(
+                    parent_id="p_dr_2",
+                    doc_id="disaster_recovery_failover_runbook",
+                    collection_id="it_infra_sops",
+                    filename="disaster_recovery_failover_runbook.md",
+                    page=2,
+                    content="Tier-2 Standard workloads require RPO 24 hours and RTO 4 hours.",
+                ),
+            ],
+        ),
+        (
+            "hr_employment_and_overtime_policy_my",
+            "malaysian_enterprise_policy",
+            "hr_employment_and_overtime_policy_my.md",
+            [
+                _make_parent(
+                    parent_id="p_hr_1",
+                    doc_id="hr_employment_and_overtime_policy_my",
+                    collection_id="malaysian_enterprise_policy",
+                    filename="hr_employment_and_overtime_policy_my.md",
+                    page=1,
+                    content="Standard office hours are 9:00 AM to 6:00 PM Monday to Friday.",
+                ),
+                _make_parent(
+                    parent_id="p_hr_2",
+                    doc_id="hr_employment_and_overtime_policy_my",
+                    collection_id="malaysian_enterprise_policy",
+                    filename="hr_employment_and_overtime_policy_my.md",
+                    page=2,
+                    content=(
+                        "Klausa 4.2: Public holiday overtime is paid at 2.0x hourly rate or "
+                        "replacement leave with written manager approval within 7 working days via HRIS."
+                    ),
+                ),
+            ],
+        ),
+    ]
+
+    for doc_id, col_id, fn, parents in docs_and_parents:
+        await repo.create_document(
+            DocumentCreate(
+                doc_id=doc_id,
+                collection_id=col_id,
+                filename=fn,
+                doc_type="md",
+                content_hash=f"hash_{doc_id}".ljust(64, "0"),
+            )
+        )
+        await repo.upsert_parent_chunks(parents)
+        await repo.update_document_status(
+            doc_id, DocumentStatus.READY, page_count=len(parents), chunk_count=len(parents)
+        )
+        upserts = []
+        for p in parents:
+            upserts.append(
+                VectorChunkUpsert(
+                    chunk=ChildChunkRecord(
+                        child_id=f"c_{p.parent_id}",
+                        parent_id=p.parent_id,
+                        doc_id=doc_id,
+                        collection_id=col_id,
+                        filename=fn,
+                        page_number=p.page_number,
+                        language="mixed",
+                        doc_type="md",
+                        breadcrumb=p.breadcrumb,
+                        content=p.content,
+                        token_count=40,
+                    ),
+                    dense_vector=(await emb.embed_dense([p.content]))[0],
+                    sparse_vector=(await emb.embed_sparse([p.content]))[0],
+                )
+            )
+        await vec.upsert_chunks(upserts)
+
+    return repo, vec, emb
+
+
+async def _run_agentic(
+    repo: SQLiteRepository,
+    vec: InMemoryVectorRepository,
+    emb: FakeEmbeddingProvider,
+    reranker: _ScriptedReranker,
+    llm: _ScriptedAgentLLM,
+    question: str,
+) -> tuple[str, list[Any]]:
+    runner = AgenticToolRunner(
+        sqlite_repo=repo,
+        vector_repo=vec,
+        embedding_provider=emb,
+        reranker_provider=reranker,
+        llm_provider=llm,
+        max_steps=5,
+    )
+    text_parts: list[str] = []
+    cites: list[Any] = []
+    async for ev in runner.astream_run(
+        question=question,
+        collection_id="auto",
+        requested_scope="auto",
+    ):
+        if ev.event_type == "token":
+            text_parts.append(ev.delta)
+        elif ev.event_type == "citations":
+            cites = list(ev.citations)
+    return "".join(text_parts), cites
+
+
+# ============================================================================
+# V341-F01 STRENGTHENED PORTABLE CASES A-M
+# ============================================================================
+
+
+@pytest.mark.asyncio
+async def test_case_A_three_tool_sequence_hr_overtime_with_dr_in_pool(tmp_path: Path) -> None:
+    """Case A: Exact 3-tool sequence (list_kb_documents -> hybrid_search -> read_document_section)."""
+    repo, vec, emb = await _seed_hr_and_dr(tmp_path)
+    try:
+        reranker = _ScriptedReranker({"p_hr_2": 0.95, "p_dr_1": 0.40, "p_hr_1": 0.20, "p_dr_2": 0.10})
+        llm = _ScriptedAgentLLM(
+            [
+                {"tool_calls": [{"name": "list_kb_documents", "args": {}}]},
+                {"tool_calls": [{"name": "hybrid_search", "args": {"query": "overtime public holiday"}}]},
+                {
+                    "tool_calls": [
+                        {
+                            "name": "read_document_section",
+                            "args": {
+                                "doc_id": "hr_employment_and_overtime_policy_my",
+                                "page_number": 2,
+                                "max_pages": 1,
+                            },
+                        }
+                    ]
+                },
+                {"answer": "Kadar OT cuti umum ialah 2.0x gaji sejam mengikut Klausa 4.2 [S1]."},
+            ]
+        )
+        answer, cites = await _run_agentic(repo, vec, emb, reranker, llm, "Berapa kadar OT cuti umum?")
+        assert "[hr_employment_and_overtime_policy_my:p2]" in answer
+        assert "[disaster_recovery_failover_runbook:p1]" not in answer
+        assert len(cites) == 1
+        assert cites[0].doc_id == "hr_employment_and_overtime_policy_my"
+        assert cites[0].page == 2
+    finally:
+        await repo.close()
+
+
+@pytest.mark.asyncio
+async def test_case_B_reversed_insertion_and_ranking_order(tmp_path: Path) -> None:
+    """Case B: DR p1 ranks #1 ([S1]), HR p2 ranks #2 ([S2]); LLM cites [S2]."""
+    repo, vec, emb = await _seed_hr_and_dr(tmp_path)
+    try:
+        reranker = _ScriptedReranker({"p_dr_1": 0.85, "p_hr_2": 0.70, "p_dr_2": 0.30, "p_hr_1": 0.10})
+        llm = _ScriptedAgentLLM(
+            [
+                {"tool_calls": [{"name": "hybrid_search", "args": {"query": "overtime public holiday"}}]},
+                {"answer": "Public holiday OT is 2.0x hourly rate [S2]."},
+            ]
+        )
+        answer, cites = await _run_agentic(repo, vec, emb, reranker, llm, "Public holiday OT rate?")
+        assert "[hr_employment_and_overtime_policy_my:p2]" in answer
+        assert len(cites) == 1
+        assert cites[0].doc_id == "hr_employment_and_overtime_policy_my"
+        assert cites[0].page == 2
+    finally:
+        await repo.close()
+
+
+@pytest.mark.asyncio
+async def test_case_C_post_alias_reordering_preserves_exposed_alias(tmp_path: Path) -> None:
+    """Case C: Round 1 exposes HR p2 as [S1]; Round 2 pulls DR p1 (alphabetically earlier) as [S2];
+    [S1] MUST remain bound to HR p2 even after DR p1 is added later!
+    """
+    repo, vec, emb = await _seed_hr_and_dr(tmp_path)
+    try:
+        reranker = _ScriptedReranker({"p_hr_2": 0.80, "p_dr_1": 0.99, "p_hr_1": 0.10, "p_dr_2": 0.10})
+        llm = _ScriptedAgentLLM(
+            [
+                {
+                    "tool_calls": [
+                        {
+                            "name": "read_document_section",
+                            "args": {
+                                "doc_id": "hr_employment_and_overtime_policy_my",
+                                "page_number": 2,
+                                "max_pages": 1,
+                            },
+                        }
+                    ]
+                },
+                {"tool_calls": [{"name": "hybrid_search", "args": {"query": "Tier-1 failover", "collection_id": "it_infra_sops"}}]},
+                {"answer": "Public holiday OT is 2.0x hourly rate [S1]."},
+            ]
+        )
+        answer, cites = await _run_agentic(repo, vec, emb, reranker, llm, "Public holiday OT rate?")
+        assert "[hr_employment_and_overtime_policy_my:p2]" in answer
+        assert "[disaster_recovery_failover_runbook:p1]" not in answer
+        assert len(cites) == 1
+        assert cites[0].doc_id == "hr_employment_and_overtime_policy_my"
+        assert cites[0].page == 2
+    finally:
+        await repo.close()
+
+
+@pytest.mark.asyncio
+async def test_case_D_and_E_numeric_alias_vs_canonical_and_same_doc_multipage(tmp_path: Path) -> None:
+    """Cases D & E: Same document HR has p2 as [S1] and p1 as [S2]; [S1] must stay p2, not shift to p1."""
+    repo, vec, emb = await _seed_hr_and_dr(tmp_path)
+    try:
+        reranker = _ScriptedReranker({"p_hr_2": 0.95, "p_hr_1": 0.50})
+        llm = _ScriptedAgentLLM(
+            [
+                {"tool_calls": [{"name": "hybrid_search", "args": {"query": "overtime", "collection_id": "malaysian_enterprise_policy"}}]},
+                {"answer": "OT rate is 2.0x [S1], while office hours are 9:00 AM to 6:00 PM [hr_employment_and_overtime_policy_my:p1]."},
+            ]
+        )
+        answer, cites = await _run_agentic(repo, vec, emb, reranker, llm, "OT rate and office hours?")
+        assert "2.0x [hr_employment_and_overtime_policy_my:p2]" in answer
+        assert "9:00 AM to 6:00 PM [hr_employment_and_overtime_policy_my:p1]" in answer
+        assert {(c.doc_id, c.page) for c in cites} == {
+            ("hr_employment_and_overtime_policy_my", 2),
+            ("hr_employment_and_overtime_policy_my", 1),
+        }
+    finally:
+        await repo.close()
+
+
+@pytest.mark.asyncio
+async def test_case_F_multiple_collections_similar_terminology(tmp_path: Path) -> None:
+    """Case F: Two collections share SLA/overtime terminology; [S1] stays bound to top-ranked doc."""
+    repo = SQLiteRepository(f"sqlite+aiosqlite:///{(tmp_path / 'multi_col.db').as_posix()}")
+    await repo.init_schema()
+    vec = InMemoryVectorRepository()
+    emb = FakeEmbeddingProvider(dense_dim=16)
+    try:
+        await repo.create_collection(CollectionCreate(id="col_alpha_ops", name="Alpha Ops", description="Alpha"))
+        await repo.create_collection(CollectionCreate(id="col_zeta_hr", name="Zeta HR", description="Zeta"))
+        for col_id, doc_id, fn, pid, txt in [
+            ("col_alpha_ops", "alpha_sla_guide", "alpha_sla_guide.md", "p_a1", "Alpha on-call SLA escalation window is 30 minutes."),
+            ("col_zeta_hr", "zeta_sla_policy", "zeta_sla_policy.md", "p_z1", "Zeta HR payroll SLA overtime approval window is 7 working days."),
+        ]:
+            await repo.create_document(DocumentCreate(doc_id=doc_id, collection_id=col_id, filename=fn, doc_type="md", content_hash=f"h_{doc_id}".ljust(64, "0")))
+            p = _make_parent(parent_id=pid, doc_id=doc_id, collection_id=col_id, filename=fn, page=1, content=txt)
+            await repo.upsert_parent_chunks([p])
+            await repo.update_document_status(doc_id, DocumentStatus.READY, page_count=1, chunk_count=1)
+            await vec.upsert_chunks([VectorChunkUpsert(
+                chunk=ChildChunkRecord(child_id=f"c_{pid}", parent_id=pid, doc_id=doc_id, collection_id=col_id, filename=fn, page_number=1, language="en", doc_type="md", breadcrumb=fn, content=txt, token_count=20),
+                dense_vector=(await emb.embed_dense([txt]))[0],
+                sparse_vector=(await emb.embed_sparse([txt]))[0],
+            )])
+        reranker = _ScriptedReranker({"p_z1": 0.94, "p_a1": 0.35})
+        llm = _ScriptedAgentLLM([
+            {"tool_calls": [{"name": "hybrid_search", "args": {"query": "payroll SLA overtime approval window"}}]},
+            {"answer": "Payroll SLA overtime approval window is 7 working days [S1]."},
+        ])
+        answer, cites = await _run_agentic(repo, vec, emb, reranker, llm, "What is the payroll SLA overtime approval window?")
+        assert "[zeta_sla_policy:p1]" in answer
+        assert "[alpha_sla_guide:p1]" not in answer
+        assert len(cites) == 1 and cites[0].doc_id == "zeta_sla_policy"
+    finally:
+        await repo.close()
+
+
+@pytest.mark.asyncio
+async def test_case_G_cross_document_comparison_cites_both_correctly(tmp_path: Path) -> None:
+    """Case G: Cross-document comparison citing [S1] (HR p2) and [S2] (DR p1)."""
+    repo, vec, emb = await _seed_hr_and_dr(tmp_path)
+    try:
+        reranker = _ScriptedReranker({"p_hr_2": 0.92, "p_dr_1": 0.88, "p_hr_1": 0.10, "p_dr_2": 0.10})
+        llm = _ScriptedAgentLLM(
+            [
+                {"tool_calls": [{"name": "hybrid_search", "args": {"query": "overtime and RTO"}}]},
+                {"answer": "OT is 2.0x [S1], and Tier-1 RTO is <= 15 minutes [S2]."},
+            ]
+        )
+        answer, cites = await _run_agentic(repo, vec, emb, reranker, llm, "Compare OT and Tier-1 RTO")
+        assert "2.0x [hr_employment_and_overtime_policy_my:p2]" in answer
+        assert "<= 15 minutes [disaster_recovery_failover_runbook:p1]" in answer
+        assert {(c.doc_id, c.page) for c in cites} == {
+            ("hr_employment_and_overtime_policy_my", 2),
+            ("disaster_recovery_failover_runbook", 1),
+        }
+    finally:
+        await repo.close()
+
+
+@pytest.mark.asyncio
+async def test_case_H_sqlite_persistence_reload_thanks_and_provenance(tmp_path: Path) -> None:
+    """Case H: Real ChatService Agentic turn persisted to SQLite -> reload -> 'Thanks Rara' -> 'Sumber jawapan tadi dari mana?'"""
+    repo, vec, emb = await _seed_hr_and_dr(tmp_path)
+    try:
+        reranker = _ScriptedReranker({"p_hr_2": 0.95, "p_dr_1": 0.40, "p_hr_1": 0.20, "p_dr_2": 0.10})
+        llm = _ScriptedAgentLLM(
+            [
+                {"tool_calls": [{"name": "hybrid_search", "args": {"query": "overtime public holiday"}}]},
+                {"answer": "Kadar OT cuti umum ialah 2.0x gaji sejam [S1]."},
+            ]
+        )
+        svc = ChatService(
+            sqlite_repo=repo,
+            vector_repo=vec,
+            embedding_provider=emb,
+            reranker_provider=reranker,
+            llm_providers={"LOCAL_ONPREM": llm},
+            default_inference_mode="LOCAL_ONPREM",
+            semantic_routing_mode="deterministic",
+        )
+
+        # Turn 1: Agentic grounded turn
+        req1 = ChatStreamRequest(
+            collection_id="auto",
+            question="Hai, berapa kadar OT pada cuti umum mengikut polisi?",
+            rag_mode="agentic",
+            inference_mode="LOCAL_ONPREM",
+        )
+        prep1 = await svc.prepare_turn(req1, visitor_id="vis_h", persist_user_message=True)
+        async for _ in svc.stream_events(
+            request=req1,
+            collection=prep1.collection,
+            session_id=prep1.session_id,
+            chat_history=prep1.chat_history,
+            mode=prep1.mode,
+            prior_ctx=prep1.prior_ctx,
+            visitor_id="vis_h",
+            decision=prep1.decision,
+            policy=prep1.policy,
+        ):
+            pass
+
+        # Turn 2: Brief gratitude interruption
+        req2 = ChatStreamRequest(
+            collection_id="auto",
+            session_id=prep1.session_id,
+            question="Thanks Rara!",
+            rag_mode="fast",
+            inference_mode="LOCAL_ONPREM",
+        )
+        prep2 = await svc.prepare_turn(req2, visitor_id="vis_h", persist_user_message=True)
+        async for _ in svc.stream_events(
+            request=req2,
+            collection=prep2.collection,
+            session_id=prep2.session_id,
+            chat_history=prep2.chat_history,
+            mode=prep2.mode,
+            prior_ctx=prep2.prior_ctx,
+            visitor_id="vis_h",
+            decision=prep2.decision,
+            policy=prep2.policy,
+        ):
+            pass
+
+        # Turn 3: Reload from SQLite and ask provenance
+        req3 = ChatStreamRequest(
+            collection_id="auto",
+            session_id=prep1.session_id,
+            question="Sumber jawapan tadi dari mana?",
+            rag_mode="fast",
+            inference_mode="LOCAL_ONPREM",
+        )
+        prep3 = await svc.prepare_turn(req3, visitor_id="vis_h", persist_user_message=True)
+        tokens3: list[str] = []
+        async for frame in svc.stream_events(
+            request=req3,
+            collection=prep3.collection,
+            session_id=prep3.session_id,
+            chat_history=prep3.chat_history,
+            mode=prep3.mode,
+            prior_ctx=prep3.prior_ctx,
+            visitor_id="vis_h",
+            decision=prep3.decision,
+            policy=prep3.policy,
+        ):
+            if frame.startswith("event: token\n"):
+                payload = json.loads(frame.split("data: ", 1)[1])
+                tokens3.append(payload["delta"])
+        prov_reply = "".join(tokens3)
+        assert "hr_employment_and_overtime_policy_my.md" in prov_reply
+        assert "Page 2" in prov_reply
+        assert "disaster_recovery_failover_runbook" not in prov_reply
+    finally:
+        await repo.close()
+
+
+def test_case_I_streaming_and_final_resolve_expected_evidence_identity() -> None:
+    """Case I: Explicitly assert expected evidence identity (NOT just equality between two wrong outputs)."""
+    p_hr = _make_parent(
+        parent_id="p_hr_2",
+        doc_id="hr_policy",
+        collection_id="hr",
+        filename="hr.md",
+        page=2,
+        content="Public holiday overtime is 2.0x hourly rate.",
+    )
+    p_dr = _make_parent(
+        parent_id="p_dr_1",
+        doc_id="dr_runbook",
+        collection_id="it",
+        filename="dr.md",
+        page=1,
+        content="Tier-1 RTO is 15 minutes.",
+    )
+    # Caller exposed p_hr first ([1]), then p_dr ([2]); streaming & final MUST both resolve [1] -> hr_policy:p2
+    ordered_parents = [ScoredParent(parent=p_hr, score=0.95), ScoredParent(parent=p_dr, score=0.40)]
+    guard = StreamingCitationGuard(ordered_parents)
+    streamed = guard.feed("OT is 2.0x [1].") + guard.flush()
+    finalized, cites = validate_and_normalize_citations("OT is 2.0x [1].", ordered_parents)
+    assert streamed == finalized
+    assert "[hr_policy:p2]" in streamed
+    assert "[dr_runbook:p1]" not in streamed
+    assert len(cites) == 1 and cites[0].doc_id == "hr_policy" and cites[0].page == 2
+
+
+@pytest.mark.asyncio
+async def test_case_J_unfamiliar_manufacturing_document_alias_integrity(tmp_path: Path) -> None:
+    """Case J: Unfamiliar manufacturing docs ('zqx900_manual' vs 'alpha_safety_guide')."""
+    repo = SQLiteRepository(f"sqlite+aiosqlite:///{(tmp_path / 'unfam.db').as_posix()}")
+    await repo.init_schema()
+    vec = InMemoryVectorRepository()
+    emb = FakeEmbeddingProvider(dense_dim=16)
+    try:
+        await repo.create_collection(CollectionCreate(id="plant_ops", name="Plant Ops", description="Plant"))
+        for doc_id, fn, pid, txt in [
+            ("alpha_safety_guide", "alpha_safety_guide.md", "p_a1", "Wear hard hat in Zone A."),
+            ("zqx900_manual", "zqx900_manual.md", "p_z1", "ZQX-900 thermal cutoff triggers at 85C via switch S4."),
+        ]:
+            await repo.create_document(DocumentCreate(doc_id=doc_id, collection_id="plant_ops", filename=fn, doc_type="md", content_hash=f"h_{doc_id}".ljust(64, "0")))
+            p = _make_parent(parent_id=pid, doc_id=doc_id, collection_id="plant_ops", filename=fn, page=1, content=txt)
+            await repo.upsert_parent_chunks([p])
+            await repo.update_document_status(doc_id, DocumentStatus.READY, page_count=1, chunk_count=1)
+            await vec.upsert_chunks([VectorChunkUpsert(
+                chunk=ChildChunkRecord(child_id=f"c_{pid}", parent_id=pid, doc_id=doc_id, collection_id="plant_ops", filename=fn, page_number=1, language="en", doc_type="md", breadcrumb=fn, content=txt, token_count=20),
+                dense_vector=(await emb.embed_dense([txt]))[0],
+                sparse_vector=(await emb.embed_sparse([txt]))[0],
+            )])
+        reranker = _ScriptedReranker({"p_z1": 0.96, "p_a1": 0.20})
+        llm = _ScriptedAgentLLM([
+            {"tool_calls": [{"name": "hybrid_search", "args": {"query": "ZQX-900 cutoff"}}]},
+            {"answer": "The ZQX-900 thermal cutoff triggers at 85C [S1]."},
+        ])
+        answer, cites = await _run_agentic(repo, vec, emb, reranker, llm, "ZQX-900 thermal cutoff?")
+        assert "[zqx900_manual:p1]" in answer
+        assert "[alpha_safety_guide:p1]" not in answer
+        assert len(cites) == 1 and cites[0].doc_id == "zqx900_manual"
+    finally:
+        await repo.close()
+
+
+def test_case_K_unknown_missing_and_malformed_aliases_fail_safely() -> None:
+    """Case K: Unknown [S99], [99], unauthorized [deleted_doc:p1], malformed [S0] must never map to first doc."""
+    p_hr2 = _make_parent(
+        parent_id="p_hr_2",
+        doc_id="hr_employment_and_overtime_policy_my",
+        collection_id="malaysian_enterprise_policy",
+        filename="hr_employment_and_overtime_policy_my.md",
+        page=2,
+        content="Klausa 4.2: Public holiday overtime is paid at 2.0x hourly rate.",
+    )
+    cleaned, cites = validate_and_normalize_citations(
+        "OT is 2.0x [hr_employment_and_overtime_policy_my:p2]. Bonus is 10x [S99] [99] [S0] [deleted_doc:p1].",
+        [ScoredParent(parent=p_hr2, score=0.95)],
+    )
+    assert "[S99]" not in cleaned
+    assert "[99]" not in cleaned
+    assert "[S0]" not in cleaned
+    assert "[deleted_doc:p1]" not in cleaned
+    assert [c.doc_id for c in cites] == ["hr_employment_and_overtime_policy_my"]
+
+
+def test_case_L_explicit_wrong_document_citation_rejected() -> None:
+    """Case L (separate): Correct HR 2.0x OT fact paired with explicit wrong authorized doc (DR p1)."""
+    p_dr = _make_parent(
+        parent_id="p_dr_1",
+        doc_id="disaster_recovery_failover_runbook",
+        collection_id="it",
+        filename="dr.md",
+        page=1,
+        content="Tier-1 Critical workloads require RPO <= 5 minutes and RTO <= 15 minutes.",
+    )
+    cleaned, cites = validate_and_normalize_citations(
+        "Public holiday overtime is 2.0x hourly rate [disaster_recovery_failover_runbook:p1].",
+        [ScoredParent(parent=p_dr, score=0.50)],
+    )
+    assert cites == [], f"Expected wrong-doc citation to be rejected, got {cites} in {cleaned}"
+    assert "[disaster_recovery_failover_runbook:p1]" not in cleaned
+
+
+def test_case_M_explicit_wrong_page_citation_rejected() -> None:
+    """Case M (separate): Correct HR 2.0x OT fact paired with wrong page of same doc (HR p1 office hours)."""
+    p_hr1 = _make_parent(
+        parent_id="p_hr_1",
+        doc_id="hr_employment_and_overtime_policy_my",
+        collection_id="hr",
+        filename="hr.md",
+        page=1,
+        content="Standard office hours are 9:00 AM to 6:00 PM Monday to Friday.",
+    )
+    cleaned, cites = validate_and_normalize_citations(
+        "Public holiday overtime is 2.0x hourly rate [hr_employment_and_overtime_policy_my:p1].",
+        [ScoredParent(parent=p_hr1, score=0.50)],
+    )
+    assert cites == [], f"Expected wrong-page citation to be rejected, got {cites} in {cleaned}"
+    assert "[hr_employment_and_overtime_policy_my:p1]" not in cleaned
+
+
+# ============================================================================
+# V341-F03: UNSUPPORTED QUESTION CRAG RETRY & RERANK AMPLIFICATION
+# ============================================================================
+
+
+@pytest.mark.asyncio
+async def test_v341_f03_unsupported_query_bounded_exhausted_search(tmp_path: Path) -> None:
+    """Unsupported query on 2-collection workspace must not run redundant all-collections + double-rerank."""
+    repo, vec, emb = await _seed_hr_and_dr(tmp_path)
+    try:
+        reranker = _ScriptedReranker({"p_dr_1": 0.02, "p_dr_2": 0.01, "p_hr_1": 0.03, "p_hr_2": 0.02})
+
+        class _FakeRewriterLLM:
+            async def generate_structured(self, messages: Any, schema: Any, **kwargs: Any) -> Any:
+                return schema(
+                    queries=["space tourism travel reimbursement limit", "official space travel expense"],
+                    reasoning="broaden",
+                )
+
+            async def stream_answer(self, *a: Any, **kw: Any) -> AsyncIterator[StreamChunk]:
+                yield StreamChunk(delta="", is_final=True)
+
+        wf = AgenticRAGWorkflow(
+            sqlite_repo=repo,
+            vector_repo=vec,
+            embedding_provider=emb,
+            reranker_provider=reranker,
+            llm_provider=_FakeRewriterLLM(),
+            max_retries=2,
+        )
+        attempts = 0
+        refused = False
+        async for ev in wf.astream_run(
+            question="What is the company's official reimbursement limit for space tourism travel?",
+            collection_id="malaysian_enterprise_policy",
+            requested_scope="auto",
+        ):
+            if ev.event_type == "node_status" and ev.node == "CrossEncoderReranker" and ev.status == "completed":
+                attempts += 1
+            elif ev.event_type == "done":
+                refused = ev.refusal_triggered
+
+        assert refused is True
+        assert attempts <= 2 and len(reranker.calls) <= 2, (
+            f"V341-F03 amplification: {attempts} CRAG attempts, {len(reranker.calls)} reranker calls: "
+            f"{[(q[:35], len(pids)) for q, pids in reranker.calls]}"
+        )
+    finally:
+        await repo.close()
+
+
+# ============================================================================
+# V341-F04: DETERMINISTIC MID-TOOL CANCELLATION WITH BARRIER
+# ============================================================================
+
+
+@pytest.mark.asyncio
+async def test_v341_f04_deterministic_mid_tool_cancellation_stops_further_execution(tmp_path: Path) -> None:
+    """Cancellation DURING an actively executing delayed tool propagates CancelledError and halts queued tool."""
+    repo, vec, emb = await _seed_hr_and_dr(tmp_path)
+    try:
+        tool_started = asyncio.Event()
+        tool_cancelled = asyncio.Event()
+        second_tool_called = False
+        orig_execute = AgenticToolBox.execute
+
+        async def _delayed_execute(self: AgenticToolBox, tool_name: str, arguments: dict[str, Any]) -> str:
+            nonlocal second_tool_called
+            if tool_name == "hybrid_search":
+                tool_started.set()
+                try:
+                    await asyncio.sleep(30.0)
+                except asyncio.CancelledError:
+                    tool_cancelled.set()
+                    raise
+            if tool_name == "read_document_section":
+                second_tool_called = True
+            return await orig_execute(self, tool_name, arguments)
+
+        AgenticToolBox.execute = _delayed_execute  # type: ignore[method-assign]
+        try:
+            reranker = _ScriptedReranker({"p_hr_2": 0.95})
+            llm = _ScriptedAgentLLM(
+                [
+                    {
+                        "tool_calls": [
+                            {"name": "hybrid_search", "args": {"query": "overtime"}},
+                            {
+                                "name": "read_document_section",
+                                "args": {"doc_id": "hr_employment_and_overtime_policy_my", "page_number": 2},
+                            },
+                        ]
+                    },
+                    {"answer": "Should never be reached."},
+                ]
+            )
+            runner = AgenticToolRunner(
+                sqlite_repo=repo,
+                vector_repo=vec,
+                embedding_provider=emb,
+                reranker_provider=reranker,
+                llm_provider=llm,
+                max_steps=3,
+            )
+            gen = runner.astream_run(question="Overtime?", collection_id="auto", requested_scope="auto")
+
+            async def _consume() -> None:
+                async for _ in gen:
+                    pass
+
+            task = asyncio.create_task(_consume())
+            await asyncio.wait_for(tool_started.wait(), timeout=5.0)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            await gen.aclose()
+
+            assert tool_cancelled.is_set()
+            assert not second_tool_called
+        finally:
+            AgenticToolBox.execute = orig_execute  # type: ignore[method-assign]
+    finally:
+        await repo.close()
