@@ -327,6 +327,8 @@ def validate_and_normalize_citations(
 def build_retrieved_reference_citations(
     allowed_parents: list[ScoredParent] | list[ParentChunkRecord],
     max_items: int = 3,
+    *,
+    min_score: float = 0.25,
 ) -> list[CitationItem]:
     """Fallback attaching reranker-approved sources when a grounded answer omits inline tags."""
     scored_pairs: list[tuple[ParentChunkRecord, float]] = []
@@ -340,11 +342,22 @@ def build_retrieved_reference_citations(
     seen: set[tuple[str, int]] = set()
     items: list[CitationItem] = []
     for parent, score in scored_pairs:
+        if score < min_score and items:
+            continue
+        if score < min_score:
+            continue
         key = (parent.doc_id, parent.page_number)
         if key in seen:
             continue
         seen.add(key)
-        items.append(_make_citation_item(parent, score, citation_mode="retrieved_reference"))
+        items.append(
+            _make_citation_item(
+                parent,
+                score,
+                citation_mode="retrieved_reference",
+                citation_verified=True,
+            )
+        )
         if len(items) >= max_items:
             break
     return items

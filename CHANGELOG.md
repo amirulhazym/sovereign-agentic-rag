@@ -6,7 +6,31 @@ This project uses a Keep a Changelog-inspired structure. The standalone evaluati
 
 ## [Unreleased]
 
-## [3.4.0] - 2026-12-30 (Release Candidate - Not Yet Deployed)
+## [3.4.1] - 2027-01-01 (Release Candidate - Not Yet Deployed)
+
+Focused defect-remediation RC branch `fix/v3.4.1-citation-and-retrieval-integrity` off production `main @ 5cdd87c` (tree `6c857604`). Serving version `3.4.1` (`backend/app/core/config.py`); standalone `eval/` remains independently versioned at `0.2.0`. Production remains on `v3.4.0` pending owner approval and controlled deployment.
+
+### Added
+- Turn-scoped immutable `EvidenceRegistry` and `EvidenceSnapshot` (`backend/app/agents/evidence_registry.py`): binds each exposed passage to a stable alias (`S1..SN` or `1..N`) once at first exposure, deduplicates by stable `(collection_id, doc_id, page_number, parent_id)` identity, keeps ranking independent from citation identity, and rejects unauthorized, non-READY, or stale-revision documents.
+- Deterministic, domain-agnostic claim-to-evidence support validator (`backend/app/agents/claim_support.py`): validates multipliers, percentages, durations, currencies, technical units, clause/section IDs, product/error codes, inequality direction, and negation polarity with English/Bahasa Melayu equivalents (`2.0x` / `dua kali ganda`, `72 hours` / `3 days` / `tiga hari`, `15 minutes` / `suku jam`) without an extra LLM call, while preserving valid qualitative paraphrases and independent supported claims.
+- Reusable scenario acceptance framework (`backend/app/services/acceptance.py`) with configurable document, page-range, inline/structured agreement, claim, tool, route, provider-usage, and latency expectations plus an 11-state outcome taxonomy (`PASS`, `FAIL_CITATION`, `FAIL_FACTUAL`, `FAIL_LATENCY_TIMEOUT`, `FAIL_ROUTING`, `FAIL_SCOPE`, `BLOCKED_RATE_LIMIT`, `BLOCKED_DEPENDENCY`, `EXPECTED_REJECTION`, `PARTIAL`, `SKIPPED`).
+- Portable regression suites (`test_v341_citation_integrity.py`, `test_v341_claim_support_and_provenance.py`, `test_v341_acceptance_framework.py`, `test_v341_retrieval_efficiency.py`, `test_v341_cancellation_settlement.py`).
+
+### Changed
+- Wired immutable `EvidenceSnapshot` across `AgenticToolBox`, `AgenticToolRunner`, Fast RAG `prompts.py`, `StreamingCitationGuard`, and `validate_and_normalize_citations` with pre-emit claim-support parity so streamed, final, persisted, and replayed citations agree.
+- Added turn-scoped query-embedding and reranker-batch deduplication caches plus configurable exhausted-search early stopping (`CRAG_EXHAUSTED_SCORE_THRESHOLD`, default `0.08`) in `RAGAgentNodes` (`backend/app/agents/nodes.py`), cutting unsupported-query CRAG work while preserving borderline cross-lingual/technical rewrite recovery.
+- Added additive `citation_verified` and `doc_revision` fields on `CitationItem` (stored inside existing JSON without destructive DB migrations) so historical unverified `v3.4.0` Agentic citations are reported honestly as unverified during provenance replay instead of reconstructed or presented as verified.
+- Updated `.github/workflows/build-altare-image.yml` default tag and smoke assertions to `v3.4.1` / `3.4.1`.
+
+### Fixed
+- **V341-F01 (Agentic Citation Alias Remapping):** Eliminated silent corruption where Agentic `[S1]` aliases (assigned in insertion/reranker order) were stripped to `[1]` and re-resolved against alphabetically re-sorted `validators.py` lookup maps (which remapped HR overtime citations to `disaster_recovery_failover_runbook:p1`).
+- **V341-F03 (Unsupported Query CRAG Amplification):** Eliminated redundant all-collections retries and double-rerank passes after all authorized collections already returned near-zero scores.
+
+### Known Limitations
+- Claim-to-evidence support validation is deterministic and zero-LLM; it catches quantitative, unit, clause, code, inequality, and explicit negation mismatches but is not a full semantic NLI entailment model for subtle purely qualitative misstatements.
+- Local retrieval latency receipts reflect Windows workstation CPU runs and are not claimed as hosted production latency until validated on the live target host.
+
+## [3.4.0] - 2026-12-30
 
 Consolidated RC branch `feat/v340-final-rc` off `main @ 6f9463b` (reconciling stacked draft PRs [#11](https://github.com/amirulhazym/sovereign-agentic-rag/pull/11)-[#15](https://github.com/amirulhazym/sovereign-agentic-rag/pull/15)). Serving version `3.4.0` (`backend/app/core/config.py`); standalone `eval/` remains `0.2.0`. Production currently remains on `v3.3.0` pending owner authorization.
 
