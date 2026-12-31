@@ -76,6 +76,8 @@ def _build_clean_context_note(chat_history: list[ChatMessage] | None) -> str:
         + "\n".join(lines)
         + "\n</untrusted_conversation_history>"
     )
+
+
 def _supports_kwarg(provider: LLMProvider, name: str) -> bool:
     try:
         sig = inspect.signature(provider.stream_answer)
@@ -90,9 +92,7 @@ def _supports_tools_kwarg(provider: LLMProvider) -> bool:
     return _supports_kwarg(provider, "tools")
 
 
-_ALLOWED_TOOL_NAMES = frozenset(
-    str(item["function"]["name"]) for item in AGENTIC_TOOL_DEFINITIONS
-)
+_ALLOWED_TOOL_NAMES = frozenset(str(item["function"]["name"]) for item in AGENTIC_TOOL_DEFINITIONS)
 
 
 def _parse_tool_arguments(raw: str) -> tuple[dict[str, Any] | None, str | None]:
@@ -212,11 +212,7 @@ class AgenticToolRunner:
         # remains 100% server-controlled, and DeepSeek thinking-enabled tool calls are NEVER
         # downgraded by legacy assistant messages lacking `reasoning_content`.
         active_tool_defs = (
-            [
-                t
-                for t in AGENTIC_TOOL_DEFINITIONS
-                if t["function"]["name"] in allowed_tools
-            ]
+            [t for t in AGENTIC_TOOL_DEFINITIONS if t["function"]["name"] in allowed_tools]
             if allowed_tools is not None
             else list(AGENTIC_TOOL_DEFINITIONS)
         )
@@ -225,9 +221,7 @@ class AgenticToolRunner:
         if graph_parent_ids:
             hydrated_graph = await self._sqlite.get_parent_chunks_by_ids(graph_parent_ids)
             if hydrated_graph:
-                graph_scored_parents = [
-                    ScoredParent(parent=p, score=0.90) for p in hydrated_graph
-                ]
+                graph_scored_parents = [ScoredParent(parent=p, score=0.90) for p in hydrated_graph]
                 graph_lines = [
                     f"[{p.doc_id}:p{p.page_number}] ({p.filename}): {p.content}"
                     for p in hydrated_graph
@@ -246,9 +240,7 @@ class AgenticToolRunner:
                     ChatMessage(
                         role="user",
                         content=(
-                            f"{ctx_note}\n\n"
-                            f"{graph_context_block}"
-                            f"Current User Request:\n{question}"
+                            f"{ctx_note}\n\n{graph_context_block}Current User Request:\n{question}"
                         ),
                     )
                 )
@@ -584,13 +576,12 @@ class AgenticToolRunner:
                         )
                     final_text = "".join(synth_parts).strip()
 
-        collected_parents = list(toolbox.collected_parents or list(prior_grounded_parents or []))
         if graph_scored_parents:
-            seen_pids = {sp.parent.parent_id for sp in collected_parents}
-            for gsp in graph_scored_parents:
-                if gsp.parent.parent_id not in seen_pids:
-                    collected_parents.append(gsp)
-                    seen_pids.add(gsp.parent.parent_id)
+            toolbox.evidence_registry.register_many(graph_scored_parents)
+        if not toolbox.collected_parents and prior_grounded_parents:
+            toolbox.evidence_registry.register_many(prior_grounded_parents)
+        collected_parents = list(toolbox.collected_parents)
+        turn_snapshot = toolbox.evidence_snapshot
         refusal_triggered = False
         refusal_reason = ""
         citation_mode: Literal["inline", "retrieved_reference", "none"] = "none"
@@ -633,11 +624,11 @@ class AgenticToolRunner:
             )
             refusal_triggered = True
         else:
-            # Normalize [S1] / [S2] agent tool aliases to numeric [1] / [2] for standard validator
-            normalized_input = re.sub(r"\[S(\d+)\]", r"[\1]", final_text)
+            # Resolve [S1], [S2], and canonical [doc_id:pN] strictly via immutable turn snapshot
             cleaned_text, inline_cites = validate_and_normalize_citations(
-                normalized_input,
+                final_text,
                 collected_parents,
+                evidence_snapshot=turn_snapshot,
             )
             final_text = cleaned_text
             if inline_cites:
@@ -685,9 +676,13 @@ class AgenticToolRunner:
             attempt=steps_used,
             latency_ms=total_latency_ms,
             detail="Insufficient evidence" if refusal_triggered else "Answer generated",
-            metadata={"rag_mode": "agentic", "tool_steps": steps_used,
-                "tool_names_used": invoked_tools, "tool_calls_count": len(invoked_tools),
-                "retrieval_executed": bool(searched_cols)},
+            metadata={
+                "rag_mode": "agentic",
+                "tool_steps": steps_used,
+                "tool_names_used": invoked_tools,
+                "tool_calls_count": len(invoked_tools),
+                "retrieval_executed": bool(searched_cols),
+            },
         )
 
         yield WorkflowEvent(

@@ -94,8 +94,10 @@ class PriorTurnContext:
     prior_grounded_parents: list[ScoredParent] = field(default_factory=list)
     prior_grounded_message_id: str | None = None
     prior_grounded_citations: list[dict[str, Any]] = field(default_factory=list)
+    prior_grounded_was_agentic: bool = False
     prior_last_assistant_provenance: str = ""
     prior_last_assistant_citations: list[dict[str, Any]] = field(default_factory=list)
+    prior_last_assistant_was_agentic: bool = False
     prior_last_assistant_source_message_id: str | None = None
     prior_last_turn_was_brief_gratitude: bool = False
     prior_substantive_question: str = ""
@@ -256,10 +258,12 @@ def _inference_history(records: list[ChatMessageRead]) -> list[ChatMessage]:
         question = _inference_question(user.content)
         answer = _inference_answer(reply)
         if question and answer:
-            history.extend([
-                ChatMessage(role="user", content=question),
-                ChatMessage(role="assistant", content=answer),
-            ])
+            history.extend(
+                [
+                    ChatMessage(role="user", content=question),
+                    ChatMessage(role="assistant", content=answer),
+                ]
+            )
     return history
 
 
@@ -340,9 +344,7 @@ class ChatService:
             return PriorTurnContext()
 
         last_record = prior_records[-1]
-        prior_failed_or_refused = (
-            last_record.role == "user" or _is_refusal_record(last_record)
-        )
+        prior_failed_or_refused = last_record.role == "user" or _is_refusal_record(last_record)
         prior_was_oos = (
             last_record.role == "assistant"
             and not last_record.citations
@@ -409,19 +411,36 @@ class ChatService:
             getattr(last_asst, "source_message_id", None) if last_asst else None
         )
         if last_asst and not last_asst_cites and last_asst_src_id:
-            src_rec = next(
-                (r for r in prior_records if r.message_id == last_asst_src_id), None
-            )
+            src_rec = next((r for r in prior_records if r.message_id == last_asst_src_id), None)
             if src_rec and src_rec.citations:
                 last_asst_cites = list(src_rec.citations)
+
+        def _trace_is_agentic(rec: ChatMessageRead | None) -> bool:
+            if rec is None:
+                return False
+            for step in rec.agent_trace:
+                if not isinstance(step, dict):
+                    continue
+                node = str(step.get("node", ""))
+                meta = step.get("metadata") or {}
+                if node.startswith("Tool:") or node == "AgentPlanner":
+                    return True
+                if isinstance(meta, dict) and meta.get("rag_mode") == "agentic":
+                    return True
+            return False
+
+        last_asst_was_agentic = _trace_is_agentic(last_asst)
+        grounded_was_agentic = _trace_is_agentic(grounded_rec)
 
         if grounded_rec is None or not hydrate_parents:
             return PriorTurnContext(
                 prior_grounded_answer=_inference_answer(grounded_rec) if grounded_rec else "",
                 prior_grounded_message_id=grounded_rec.message_id if grounded_rec else None,
                 prior_grounded_citations=list(grounded_rec.citations) if grounded_rec else [],
+                prior_grounded_was_agentic=grounded_was_agentic,
                 prior_last_assistant_provenance=last_asst_prov,
                 prior_last_assistant_citations=last_asst_cites,
+                prior_last_assistant_was_agentic=last_asst_was_agentic,
                 prior_last_assistant_source_message_id=last_asst_src_id,
                 prior_last_turn_was_brief_gratitude=last_turn_was_brief_gratitude,
                 prior_substantive_question=prior_substantive,
@@ -520,9 +539,7 @@ class ChatService:
     ) -> PreparedChatTurn:
         """Validate session ownership, classify intent before expensive work, and resolve scope."""
         _ = capabilities
-        mode: Literal["LOCAL_ONPREM", "CLOUD_API"] = (
-            request.inference_mode or self._default_mode
-        )
+        mode: Literal["LOCAL_ONPREM", "CLOUD_API"] = request.inference_mode or self._default_mode
         # Always validate BYOK outbound URLs immediately (fail-closed 403 SSRF protection)
         if byok_override is not None and self._security is not None:
             override_cfg_pre = self._llm_registry.resolve_override_config(byok_override)
@@ -663,9 +680,7 @@ class ChatService:
             agentic_reasoning_max_effort=self._agentic_reasoning_max_effort,
         )
         prior_ctx = (
-            await self._build_prior_turn_context(
-                prior_records, fallback_cid, hydrate_parents=True
-            )
+            await self._build_prior_turn_context(prior_records, fallback_cid, hydrate_parents=True)
             if decision.action == "explain_previous"
             else light_ctx
         )
@@ -678,9 +693,7 @@ class ChatService:
             elif prior_collection_id:
                 # Preserve existing session collection context only if already bound
                 all_cols = await self._sqlite.list_collections()
-                collection = next(
-                    (c for c in all_cols if c.id == prior_collection_id), None
-                )
+                collection = next((c for c in all_cols if c.id == prior_collection_id), None)
             # F09: Fresh auto-scope non-evidence turns keep collection=None (never all_cols[0]!)
 
             session_id = requested_session_id or f"sess_{uuid4().hex[:12]}"
@@ -975,8 +988,8 @@ class ChatService:
         self, request: ChatStreamRequest
     ) -> tuple[CollectionRead, str, list[ChatMessage], Literal["LOCAL_ONPREM", "CLOUD_API"]]:
         """Validate/auto-route collection & provider, sanitize history, and record user turn."""
-        collection, session_id, chat_history, mode, _ = (
-            await self.prepare_stream_with_context(request)
+        collection, session_id, chat_history, mode, _ = await self.prepare_stream_with_context(
+            request
         )
         return collection, session_id, chat_history, mode
 
@@ -1150,19 +1163,51 @@ class ChatService:
                     auth_docs = await self._sqlite.list_collection_documents(collection.id)
                 else:
                     auth_docs = []
-                auth_doc_ids = {d.doc_id for d in auth_docs if d.status == DocumentStatus.READY}
+                auth_docs_by_id = {
+                    d.doc_id: d for d in auth_docs if d.status == DocumentStatus.READY
+                }
                 auth_filenames = {d.filename for d in auth_docs if d.status == DocumentStatus.READY}
                 valid_items: list[str] = []
                 unavailable_count = 0
+                unverified_legacy_count = 0
                 for c in cited[:5]:
                     if not isinstance(c, dict):
+                        continue
+                    # Section 7 Historical Provenance Safety: distinguish legacy pre-v3.4.1
+                    # citations (especially unverified legacy Agentic records) from newly verified
+                    # v3.4.1 citations without rewriting or reconstructing historical records.
+                    target_was_agentic = bool(
+                        prior_ctx
+                        and (
+                            prior_ctx.prior_last_assistant_was_agentic
+                            if target_is_last
+                            else prior_ctx.prior_grounded_was_agentic
+                        )
+                    )
+                    cit_verified = c.get("citation_verified")
+                    if cit_verified is False or (
+                        cit_verified is not True
+                        and (target_was_agentic or "citation_verified" in c)
+                    ):
+                        unverified_legacy_count += 1
                         continue
                     did = str(c.get("doc_id") or "").strip()
                     fn = str(c.get("filename") or did or "document")
                     pg = int(c.get("page") or 1)
-                    if (did and did not in auth_doc_ids) or (
-                        not did and fn not in auth_filenames
-                    ):
+                    cited_rev = str(c.get("doc_revision") or "").strip()
+                    if did:
+                        matched_doc = auth_docs_by_id.get(did)
+                        if matched_doc is None:
+                            unavailable_count += 1
+                            continue
+                        if (
+                            cited_rev
+                            and matched_doc.content_hash
+                            and cited_rev != matched_doc.content_hash
+                        ):
+                            unavailable_count += 1
+                            continue
+                    elif fn not in auth_filenames:
                         unavailable_count += 1
                         continue
                     valid_items.append(f"- **{fn}** (Page {pg})")
@@ -1191,6 +1236,18 @@ class ChatService:
                             )
                         )
                         reply_text += f"\n\n*{note.strip()}*"
+                elif unverified_legacy_count > 0:
+                    reply_text = (
+                        "Rekod sitasi bagi jawapan terdahulu ini berasal daripada versi sejarah "
+                        "yang belum disahkan dan tidak dapat disahkan semula secara automatik. "
+                        "Sila tanya semula soalan anda untuk mendapatkan sumber yang disahkan."
+                        if resolved_decision.language == "ms"
+                        else (
+                            "The citation metadata for that earlier reply comes from an unverified "
+                            "historical record and cannot be reliably verified. Please re-ask the "
+                            "question to generate verified citations."
+                        )
+                    )
                 elif unavailable_count > 0:
                     reply_text = (
                         "Sumber yang dirujuk sebelum ini tidak lagi tersedia atau tidak "
@@ -1359,9 +1416,7 @@ class ChatService:
                         5,
                     )
                     next_ver = (
-                        (existing_pending.turn_version + 1)
-                        if existing_pending is not None
-                        else 1
+                        (existing_pending.turn_version + 1) if existing_pending is not None else 1
                     )
                     await self._sqlite.upsert_pending_clarification(
                         PendingClarificationRecord(
@@ -1486,9 +1541,7 @@ class ChatService:
                 and persisted_records[-1].content == request.question
             ):
                 persisted_records = persisted_records[:-1]
-            prior_ctx = await self._build_prior_turn_context(
-                persisted_records, collection.id
-            )
+            prior_ctx = await self._build_prior_turn_context(persisted_records, collection.id)
 
         # R4 F02 invariant: a mixed decision MUST have a non-empty supported subquery and
         # MUST NEVER fall back to sending the full excluded original message downstream!
@@ -1535,9 +1588,8 @@ class ChatService:
             agentic_reasoning_max_effort=self._agentic_reasoning_max_effort,
         )
         # R2-04: Single authoritative backend execution decision (never raw request.rag_mode!).
-        use_agentic = (
-            resolved_policy.inference_requirement == "agentic_tools"
-            and bool(resolved_policy.allowed_tools)
+        use_agentic = resolved_policy.inference_requirement == "agentic_tools" and bool(
+            resolved_policy.allowed_tools
         )
         terminal_emitted = False
         reservation_settled = False
@@ -1568,9 +1620,7 @@ class ChatService:
                         r"\b[A-Z][A-Za-z0-9\-]*(?:\s+[A-Z][A-Za-z0-9\-]*){1,3}\b",
                         effective_question,
                     )
-                    token_seeds = re.findall(
-                        r"[A-Za-z0-9][A-Za-z0-9_\-]{2,48}", effective_question
-                    )
+                    token_seeds = re.findall(r"[A-Za-z0-9][A-Za-z0-9_\-]{2,48}", effective_question)
                     seed_tokens = list(dict.fromkeys([*phrase_seeds, *token_seeds]))[:6]
                     g_res = await self._graph_aug.augment(
                         query=effective_question,
@@ -1585,9 +1635,7 @@ class ChatService:
                         if e.get("chunk_id")
                     }
                     parents = (
-                        await self._sqlite.get_parent_chunks_by_ids(sorted(keys))
-                        if keys
-                        else []
+                        await self._sqlite.get_parent_chunks_by_ids(sorted(keys)) if keys else []
                     )
                     verified_count, verified_graph_parent_ids = verified_paths_from_parents(
                         g_res.verified_paths,
@@ -1708,9 +1756,7 @@ class ChatService:
                             int(event.latency_ms), 0
                         )
                     elif event.node == "CrossEncoderReranker" and event.status == "completed":
-                        reranker_ms_total = (reranker_ms_total or 0) + max(
-                            int(event.latency_ms), 0
-                        )
+                        reranker_ms_total = (reranker_ms_total or 0) + max(int(event.latency_ms), 0)
                     if event.status in {"completed", "retrying"}:
                         end_now = recorder.elapsed_ms()
                         dur = max(int(event.latency_ms), 0)
@@ -1752,9 +1798,7 @@ class ChatService:
                 elif event.event_type == "token":
                     provider_started = True
                     if user_visible_ttft_ms is None and event.delta:
-                        user_visible_ttft_ms = max(
-                            int((self._clock() - stream_t0) * 1000), 0
-                        )
+                        user_visible_ttft_ms = max(int((self._clock() - stream_t0) * 1000), 0)
                     yield format_sse("token", TokenEventPayload(delta=event.delta))
                 elif event.event_type == "citations":
                     yield format_sse(
@@ -1976,9 +2020,7 @@ class ChatService:
                             )
                             reservation_settled = True
                         elif spend_reservation_id and not reservation_settled:
-                            await self._rate_limiter.asettle_spend(
-                                spend_reservation_id, turn_cost
-                            )
+                            await self._rate_limiter.asettle_spend(spend_reservation_id, turn_cost)
                             reservation_settled = True
                         elif turn_cost > 0.0 and not reservation_settled:
                             await self._rate_limiter.arecord_hosted_spend(turn_cost)
@@ -2116,9 +2158,7 @@ class ChatService:
                             if provider_started or not terminal_emitted
                             else usage_ledger.reconcile_once
                         )
-                        await settle(
-                            self._rate_limiter, redis_quota_store=self._redis_quota_store
-                        )
+                        await settle(self._rate_limiter, redis_quota_store=self._redis_quota_store)
                 elif spend_reservation_id:
                     with contextlib.suppress(Exception):
                         await asyncio.shield(

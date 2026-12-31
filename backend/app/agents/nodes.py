@@ -27,6 +27,7 @@ from typing import Any, Literal
 from langchain_core.runnables import RunnableConfig
 
 from app.agents.conversation_router import decide_conversation_action
+from app.agents.evidence_registry import EvidenceRegistry
 from app.agents.retrieval_query import expand_retrieval_query
 from app.agents.routing.language import detect_language
 from app.agents.state import (
@@ -225,9 +226,7 @@ _FOLLOWUP_STEMS = (
     "berapa had dia",
 )
 _FOLLOWUP_TRAIL_WORDS = frozenset({"pula", "pulak"})
-_ANAPHORIC_PRONOUN_RE = re.compile(
-    r"\b(it|its|that|those|these|them|their|dia|tersebut)\b"
-)
+_ANAPHORIC_PRONOUN_RE = re.compile(r"\b(it|its|that|those|these|them|their|dia|tersebut)\b")
 _DOMAIN_INDICATORS = (
     "ot",
     "rpo",
@@ -842,9 +841,7 @@ class RAGAgentNodes:
         self._tau_high = reranker_tau_high
         self._tau_low = reranker_tau_low
 
-    async def query_router(
-        self, state: RAGGraphState, config: RunnableConfig
-    ) -> dict[str, Any]:
+    async def query_router(self, state: RAGGraphState, config: RunnableConfig) -> dict[str, Any]:
         """Classify multi-turn intent & EN/BM/mixed language in <5ms + Auto-Route."""
         start = time.perf_counter()
         attempt = state.get("retry_count", 0)
@@ -865,9 +862,7 @@ class RAGAgentNodes:
         prior_failed_or_refused = bool(state.get("prior_turn_failed_or_refused", False))
 
         has_prior_grounded = bool(prior_grounded_answer) or any(
-            m.role == "assistant"
-            and m.content.strip()
-            and not _looks_like_refusal(m.content)
+            m.role == "assistant" and m.content.strip() and not _looks_like_refusal(m.content)
             for m in history
         )
 
@@ -1046,9 +1041,7 @@ class RAGAgentNodes:
             "previous_queries": [effective_question],
         }
 
-    async def query_rewriter(
-        self, state: RAGGraphState, config: RunnableConfig
-    ) -> dict[str, Any]:
+    async def query_rewriter(self, state: RAGGraphState, config: RunnableConfig) -> dict[str, Any]:
         """Contextualize elliptical follow-ups or expand bilingual/acronym retries."""
         start = time.perf_counter()
         attempt = state.get("retry_count", 0)
@@ -1327,9 +1320,7 @@ class RAGAgentNodes:
                         prev = best_by_parent.get(pid)
                         if prev is None or item.score > prev.score:
                             best_by_parent[pid] = item
-                reranked = sorted(
-                    best_by_parent.values(), key=lambda x: x.score, reverse=True
-                )[:5]
+                reranked = sorted(best_by_parent.values(), key=lambda x: x.score, reverse=True)[:5]
                 top_score = round(reranked[0].score, 4) if reranked else 0.0
         candidate_summary = [
             {
@@ -1359,9 +1350,7 @@ class RAGAgentNodes:
         )
         return {"reranked_parents": reranked}
 
-    async def _plan_auto_fallback_retry(
-        self, state: RAGGraphState
-    ) -> tuple[list[str], bool, bool]:
+    async def _plan_auto_fallback_retry(self, state: RAGGraphState) -> tuple[list[str], bool, bool]:
         """Compute next target collections for bounded CRAG retries in `auto` mode."""
         current_targets = list(state.get("active_search_collections") or [state["collection_id"]])
         fallback_applied = bool(state.get("fallback_applied", False))
@@ -1566,9 +1555,7 @@ class RAGAgentNodes:
                 if will_retry
                 else (attempt_collections, bool(state.get("fallback_applied", False)), False)
             )
-            reason = (
-                f"Low confidence gate reject (top_score={top_score:.3f} < {self._tau_low:.2f})"
-            )
+            reason = f"Low confidence gate reject (top_score={top_score:.3f} < {self._tau_low:.2f})"
             if will_retry and fb_applied and next_cols != attempt_collections:
                 reason += f"; fallback -> {', '.join(next_cols)}"
             record = _build_attempt_record(
@@ -1619,7 +1606,7 @@ class RAGAgentNodes:
                 content=(
                     "You are a strict relevance grader. Determine whether the candidate passages "
                     "contain sufficient factual evidence to answer the user question.\n"
-                    'Return compact JSON ONLY (keep reason <= 12 words): '
+                    "Return compact JSON ONLY (keep reason <= 12 words): "
                     '{"is_sufficient": bool, "approved_parent_ids": ["..."], "reason": "..."}.'
                 ),
             ),
@@ -1733,6 +1720,11 @@ class RAGAgentNodes:
         route = state.get("route", "single_collection")
         is_direct = route == "direct"
         is_explain_prev = route == "explain_previous"
+        turn_snapshot = (
+            EvidenceRegistry.from_allowed_parents(relevant_scored, prefix="", preserve_order=True)
+            if (not is_direct and relevant_scored)
+            else None
+        )
 
         if is_direct:
             messages = [
@@ -1759,6 +1751,7 @@ class RAGAgentNodes:
                 question=state["question"],
                 detected_language=state.get("detected_language", "mixed"),
                 inference_mode=state.get("inference_mode", "CLOUD_API"),
+                evidence_snapshot=turn_snapshot,
             )
         else:
             generation_question = state.get("effective_question") or state["question"]
@@ -1769,10 +1762,11 @@ class RAGAgentNodes:
                 parents=[item.parent for item in relevant_scored],
                 question=generation_question,
                 inference_mode=state.get("inference_mode", "CLOUD_API"),
+                evidence_snapshot=turn_snapshot,
             )
 
         guard = (
-            StreamingCitationGuard(relevant_scored)
+            StreamingCitationGuard(relevant_scored, evidence_snapshot=turn_snapshot)
             if (not is_direct and relevant_scored)
             else None
         )
@@ -1840,7 +1834,9 @@ class RAGAgentNodes:
 
         raw_answer = "".join(emitted_parts)
         validated_answer, citations = validate_and_normalize_citations(
-            raw_answer, relevant_scored
+            raw_answer,
+            relevant_scored,
+            evidence_snapshot=turn_snapshot,
         )
 
         citation_mode: Literal["inline", "retrieved_reference", "none"] = "none"

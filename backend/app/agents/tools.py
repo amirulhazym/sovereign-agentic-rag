@@ -6,6 +6,7 @@ import asyncio
 import json
 from typing import Any
 
+from app.agents.evidence_registry import EvidenceRegistry, EvidenceSnapshot
 from app.agents.retrieval_query import expand_retrieval_query
 from app.providers.embeddings import EmbeddingProvider, RerankerProvider, ScoredParent
 from app.repositories.qdrant_repo import VectorRepository
@@ -172,24 +173,26 @@ class AgenticToolBox:
         self._doc_type_filter = doc_type_filter
         self._tau_high = float(tau_high)
         self._search_timeout_seconds = search_timeout_seconds
-        self._parents_by_id: dict[str, ScoredParent] = {}
+        self.evidence_registry = EvidenceRegistry(
+            prefix="S",
+            allowed_collection_ids=self._allowed,
+        )
         self._request_search_cache: dict[tuple[Any, ...], dict[str, Any]] = {}
         self.searched_collections: list[str] = []
 
     @property
     def collected_parents(self) -> list[ScoredParent]:
         """Return unique evidence parents collected across all tool calls sorted by score."""
-        items = list(self._parents_by_id.values())
-        items.sort(key=lambda sp: sp.score, reverse=True)
-        return items
+        return self.evidence_registry.ranked_parents()
 
-    def _record_parent(self, parent: ParentChunkRecord, score: float) -> str:
-        existing = self._parents_by_id.get(parent.parent_id)
-        if existing is None or score > existing.score:
-            self._parents_by_id[parent.parent_id] = ScoredParent(parent=parent, score=score)
-        ordered = list(self._parents_by_id.keys())
-        idx = ordered.index(parent.parent_id) + 1
-        return f"S{idx}"
+    @property
+    def evidence_snapshot(self) -> EvidenceSnapshot:
+        """Return immutable turn-scoped evidence alias bindings."""
+        return self.evidence_registry.snapshot()
+
+    def _record_parent(self, parent: ParentChunkRecord, score: float, *, revision: str = "") -> str:
+        alias = self.evidence_registry.register(parent, score, revision=revision)
+        return alias or ""
 
     def _resolve_scope(self, requested_col: str | None) -> list[str]:
         if requested_col and requested_col in self._allowed:
@@ -340,16 +343,14 @@ class AgenticToolBox:
             return empty_result
 
         raw_parents = await self._sqlite.get_parent_chunks_by_ids(interleaved_parent_ids)
-        # Re-verify collection authorization and READY status before ranking/hydration
-        ready_doc_ids: set[str] = set()
+        # Re-verify collection authorization, READY status, and revision before ranking/hydration
+        ready_revisions: dict[str, str] = {}
         for col_id in scope:
             for d in await self._sqlite.list_collection_documents(col_id):
                 if d.status == DocumentStatus.READY:
-                    ready_doc_ids.add(d.doc_id)
+                    ready_revisions[d.doc_id] = d.content_hash
         parents = [
-            p
-            for p in raw_parents
-            if p.collection_id in scope and p.doc_id in ready_doc_ids
+            p for p in raw_parents if p.collection_id in scope and p.doc_id in ready_revisions
         ]
         if not parents:
             return {
@@ -361,6 +362,7 @@ class AgenticToolBox:
 
         ranked = await self._reranker.rerank(query, parents, top_k=len(parents))
         top_pass1_score = ranked[0].score if ranked else 0.0
+
         # Conditional 2nd rerank pass ONLY when expansion differs AND pass 1 is below tau_high
         def _rank_key(sp: ScoredParent) -> tuple[float, str, str, str]:
             return (
@@ -386,7 +388,13 @@ class AgenticToolBox:
 
         hits_out: list[dict[str, Any]] = []
         for sp in ranked:
-            alias = self._record_parent(sp.parent, sp.score)
+            alias = self._record_parent(
+                sp.parent,
+                sp.score,
+                revision=ready_revisions.get(sp.parent.doc_id, ""),
+            )
+            if not alias:
+                continue
             snippet = sp.parent.content.strip()
             if len(snippet) > 420:
                 snippet = snippet[:417].rstrip() + "..."
@@ -423,6 +431,8 @@ class AgenticToolBox:
 
         if doc.collection_id not in self._allowed:
             return {"error": "Access denied: document is outside the active collection scope."}
+        if doc.status != DocumentStatus.READY:
+            return {"error": f"Document '{doc_id}' is not ready for citation."}
 
         if doc.collection_id not in self.searched_collections:
             self.searched_collections.append(doc.collection_id)
@@ -434,7 +444,9 @@ class AgenticToolBox:
 
         sections: list[dict[str, Any]] = []
         for parent in parents[:4]:
-            alias = self._record_parent(parent, 0.92)
+            alias = self._record_parent(parent, 0.92, revision=doc.content_hash)
+            if not alias:
+                continue
             sections.append(
                 {
                     "source_alias": alias,

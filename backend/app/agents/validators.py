@@ -11,6 +11,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
 
+from app.agents.claim_support import verify_claim_citation_support
+from app.agents.evidence_registry import EvidenceEntry, EvidenceRegistry, EvidenceSnapshot
 from app.providers.embeddings import ScoredParent
 from app.schemas.workspace import ParentChunkRecord
 
@@ -18,7 +20,7 @@ _DOC_CITATION_PATTERN = re.compile(
     r"\[(?P<doc_id>[A-Za-z0-9_.\-]+)\s*(?:[:,]\s*(?:page|p\.?|)\s*|page\s+)(?P<page>\d+)\]"
 )
 _ALIAS_CITATION_PATTERN = re.compile(
-    r"\[(?:(?:Source|Ref|Sumber)\s*)?(?P<nums>\d+(?:\s*[,;]\s*\d+)*)\]",
+    r"\[(?:(?:Source|Ref|Sumber)\s*)?(?P<tokens>S?\d+(?:\s*[,;]\s*S?\d+)*)\]",
     flags=re.IGNORECASE,
 )
 _COMBINED_BRACKET_PATTERN = re.compile(r"\[[^\]]{1,80}\]")
@@ -38,6 +40,8 @@ class CitationItem(BaseModel):
     snippet: str
     content: str = ""
     citation_mode: Literal["inline", "retrieved_reference"] = "inline"
+    citation_verified: bool | None = None
+    doc_revision: str = ""
 
 
 def _build_snippet(content: str, max_chars: int = 280) -> str:
@@ -47,43 +51,22 @@ def _build_snippet(content: str, max_chars: int = 280) -> str:
     return collapsed[: max_chars - 3].rstrip() + "..."
 
 
-def _prepare_lookup_maps(
+def _resolve_snapshot(
     allowed_parents: list[ScoredParent] | list[ParentChunkRecord],
-) -> tuple[
-    dict[int, tuple[ParentChunkRecord, float]],
-    dict[tuple[str, int], tuple[ParentChunkRecord, float]],
-]:
-    """Build 1-based deterministic alias map (matching prompts.py sort) and (doc_id, page) map."""
-    pairs: list[tuple[ParentChunkRecord, float]] = []
-    for entry in allowed_parents:
-        if isinstance(entry, ScoredParent):
-            pairs.append((entry.parent, float(entry.score)))
-        else:
-            pairs.append((entry, 1.0))
-
-    sorted_pairs = sorted(
-        pairs,
-        key=lambda item: (item[0].doc_id, item[0].page_number, item[0].parent_id),
-    )
-
-    alias_map: dict[int, tuple[ParentChunkRecord, float]] = {}
-    doc_page_map: dict[tuple[str, int], tuple[ParentChunkRecord, float]] = {}
-    for idx, (parent, score) in enumerate(sorted_pairs, start=1):
-        alias_map[idx] = (parent, score)
-        for candidate_id in (parent.doc_id, parent.filename):
-            if not candidate_id:
-                continue
-            key = (candidate_id, parent.page_number)
-            if key not in doc_page_map or score > doc_page_map[key][1]:
-                doc_page_map[key] = (parent, score)
-
-    return alias_map, doc_page_map
+    evidence_snapshot: EvidenceSnapshot | None = None,
+) -> EvidenceSnapshot:
+    if evidence_snapshot is not None:
+        return evidence_snapshot
+    return EvidenceRegistry.from_allowed_parents(allowed_parents, prefix="", preserve_order=True)
 
 
 def _make_citation_item(
     parent: ParentChunkRecord,
     score: float,
     citation_mode: Literal["inline", "retrieved_reference"] = "inline",
+    *,
+    doc_revision: str = "",
+    citation_verified: bool = True,
 ) -> CitationItem:
     return CitationItem(
         citation_key=f"[{parent.doc_id}:p{parent.page_number}]",
@@ -95,70 +78,111 @@ def _make_citation_item(
         snippet=_build_snippet(parent.content),
         content=parent.content.strip()[:2400],
         citation_mode=citation_mode,
+        citation_verified=citation_verified,
+        doc_revision=doc_revision,
     )
 
 
-def _resolve_bracket_token(
+def _resolve_bracket_entries(
     bracket_text: str,
-    alias_map: dict[int, tuple[ParentChunkRecord, float]],
-    doc_page_map: dict[tuple[str, int], tuple[ParentChunkRecord, float]],
-    emitted_items: dict[tuple[str, int], CitationItem] | None = None,
-) -> str | None:
-    """Resolve one `[...]` bracket segment.
+    snapshot: EvidenceSnapshot,
+) -> list[EvidenceEntry] | None:
+    """Resolve one `[...]` bracket segment to bound EvidenceEntry objects.
 
     Returns:
-    - canonical string (`[doc_id:pX]` or `[doc1:p1][doc2:p2]`) if valid citation/alias
-    - `""` if it looks like a phantom citation/alias (must be stripped)
+    - non-empty list[EvidenceEntry] for valid alias or canonical doc:page citation
+    - `[]` if it looks like a citation/alias token but is unknown/unauthorized/malformed (strip)
     - `None` if it is ordinary non-citation bracketed prose (leave untouched)
     """
     alias_match = _ALIAS_CITATION_PATTERN.fullmatch(bracket_text)
     if alias_match:
-        nums = [int(n.strip()) for n in re.split(r"[,;]", alias_match.group("nums")) if n.strip()]
-        resolved_tags: list[str] = []
-        for num in nums:
-            entry = alias_map.get(num)
+        raw_tokens = [
+            t.strip() for t in re.split(r"[,;]", alias_match.group("tokens")) if t.strip()
+        ]
+        entries: list[EvidenceEntry] = []
+        seen_keys: set[tuple[str, int]] = set()
+        for tok in raw_tokens:
+            up = tok.upper()
+            if up.startswith("S"):
+                # Require S-prefixed alias to exist in snapshot's alias table (or match prefix)
+                entry = snapshot.by_alias.get(up)
+                if entry is None and snapshot.prefix == "" and up[1:].isdigit():
+                    # Unknown [S99] or [S0] when no S-prefix was bound -> fail safely (strip)
+                    entry = None
+            elif up.isdigit():
+                num = int(up)
+                # Bare numeric [1] resolves only if bound in snapshot.by_numeric
+                entry = snapshot.resolve_numeric(num) if num >= 1 else None
+            else:
+                entry = None
             if entry is None:
                 continue
-            parent, score = entry
-            key = (parent.doc_id, parent.page_number)
-            canonical = f"[{parent.doc_id}:p{parent.page_number}]"
-            if canonical not in resolved_tags:
-                resolved_tags.append(canonical)
-            if emitted_items is not None and key not in emitted_items:
-                emitted_items[key] = _make_citation_item(parent, score, "inline")
-        return "".join(resolved_tags)
+            dp_key = (entry.doc_id, entry.page_number)
+            if dp_key not in seen_keys:
+                seen_keys.add(dp_key)
+                entries.append(entry)
+        return entries
 
     doc_match = _DOC_CITATION_PATTERN.fullmatch(bracket_text)
     if doc_match:
         doc_id = doc_match.group("doc_id")
         page = int(doc_match.group("page"))
-        key = (doc_id, page)
-        entry = doc_page_map.get(key)
-        if entry is None:
-            return ""
-        parent, score = entry
-        canonical_key = (parent.doc_id, parent.page_number)
-        canonical = f"[{parent.doc_id}:p{parent.page_number}]"
-        if emitted_items is not None and canonical_key not in emitted_items:
-            emitted_items[canonical_key] = _make_citation_item(parent, score, "inline")
-        return canonical
+        entry = snapshot.resolve_doc_page(doc_id, page)
+        return [entry] if entry is not None else []
 
     return None
 
 
+def _extract_local_claim_clause(text: str, start: int, end: int) -> str:
+    """Extract the local clause/sentence immediately preceding a citation bracket."""
+    left_bound = max(
+        text.rfind("\n", 0, start),
+        text.rfind(". ", 0, start),
+        text.rfind("! ", 0, start),
+        text.rfind("? ", 0, start),
+        text.rfind("; ", 0, start),
+    )
+    clause_start = left_bound + 1 if left_bound != -1 else 0
+    # Also check comma-separated independent clause when another citation preceded this one
+    prev_bracket_end = text.rfind("]", clause_start, start)
+    if prev_bracket_end != -1:
+        clause_start = prev_bracket_end + 1
+    right_candidates = [
+        idx
+        for idx in (
+            text.find("\n", end),
+            text.find(". ", end),
+            text.find("! ", end),
+            text.find("? ", end),
+        )
+        if idx != -1
+    ]
+    clause_end = min(right_candidates) if right_candidates else len(text)
+    left_part = text[clause_start:start].strip()
+    right_part = text[end:clause_end].strip()
+    # Strip any trailing citation brackets from left_part
+    left_clean = _COMBINED_BRACKET_PATTERN.sub("", left_part).strip()
+    if len(left_clean) >= 8:
+        return left_clean
+    combined = f"{left_clean} {_COMBINED_BRACKET_PATTERN.sub('', right_part)}".strip()
+    return combined or left_clean
+
+
 class StreamingCitationGuard:
-    """Pre-emit streaming buffer converting `[1]` aliases to `[doc_id:pX]` and blocking phantoms.
+    """Pre-emit streaming buffer converting bound aliases to `[doc_id:pX]` and blocking phantoms.
 
     Holds short `[...]` bracket sequences until `]` arrives so phantom references never
-    flash on screen and valid `[1]` aliases render immediately as clickable `[doc_id:pX]` pills.
+    flash on screen and valid bound aliases render immediately as clickable `[doc_id:pX]` pills.
     """
 
     def __init__(
         self,
         allowed_parents: list[ScoredParent] | list[ParentChunkRecord],
         max_bracket_len: int = 80,
+        *,
+        evidence_snapshot: EvidenceSnapshot | None = None,
     ) -> None:
-        self._alias_map, self._doc_page_map = _prepare_lookup_maps(allowed_parents)
+        self._snapshot = _resolve_snapshot(allowed_parents, evidence_snapshot)
         self._max_bracket_len = max_bracket_len
         self._buffer = ""
 
@@ -194,12 +218,12 @@ class StreamingCitationGuard:
 
             candidate = self._buffer[: close_idx + 1]
             self._buffer = self._buffer[close_idx + 1 :]
-            resolved = _resolve_bracket_token(candidate, self._alias_map, self._doc_page_map)
-            if resolved is None:
+            entries = _resolve_bracket_entries(candidate, self._snapshot)
+            if entries is None:
                 output.append(candidate)
-            elif resolved:
-                output.append(resolved)
-            # Empty string means phantom citation was suppressed cleanly before emit
+            elif entries:
+                output.append("".join(f"[{e.doc_id}:p{e.page_number}]" for e in entries))
+            # Empty list means phantom/unknown citation was suppressed cleanly before emit
 
         return "".join(output)
 
@@ -209,28 +233,55 @@ class StreamingCitationGuard:
             return ""
         tail = self._buffer
         self._buffer = ""
+        # Never flush an unclosed phantom alias fragment if it matches a complete bracket
+        entries = _resolve_bracket_entries(tail, self._snapshot)
+        if entries is not None:
+            return "".join(f"[{e.doc_id}:p{e.page_number}]" for e in entries)
         return tail
 
 
 def validate_and_normalize_citations(
     text: str,
     allowed_parents: list[ScoredParent] | list[ParentChunkRecord],
+    *,
+    evidence_snapshot: EvidenceSnapshot | None = None,
+    enforce_claim_support: bool = True,
 ) -> tuple[str, list[CitationItem]]:
-    """Map `[1]` aliases & normalize `[doc_id:pX]` drift while stripping phantom citations."""
-    alias_map, doc_page_map = _prepare_lookup_maps(allowed_parents)
+    """Map bound aliases & normalize `[doc_id:pX]` while stripping phantom/unsupported citations."""
+    snapshot = _resolve_snapshot(allowed_parents, evidence_snapshot)
     emitted_items: dict[tuple[str, int], CitationItem] = {}
 
     def _replace_bracket(match: re.Match[str]) -> str:
         raw_bracket = match.group(0)
-        resolved = _resolve_bracket_token(
-            raw_bracket, alias_map, doc_page_map, emitted_items=emitted_items
-        )
-        if resolved is None:
+        entries = _resolve_bracket_entries(raw_bracket, snapshot)
+        if entries is None:
             return raw_bracket
-        return resolved
+        if not entries:
+            return ""
+
+        local_clause = _extract_local_claim_clause(text, match.start(), match.end())
+        kept_tags: list[str] = []
+        for entry in entries:
+            if enforce_claim_support and local_clause:
+                support = verify_claim_citation_support(local_clause, entry.parent)
+                if not support.supported:
+                    continue
+            dp_key = (entry.doc_id, entry.page_number)
+            canonical = f"[{entry.doc_id}:p{entry.page_number}]"
+            if canonical not in kept_tags:
+                kept_tags.append(canonical)
+            if dp_key not in emitted_items:
+                emitted_items[dp_key] = _make_citation_item(
+                    entry.parent,
+                    entry.score,
+                    "inline",
+                    doc_revision=entry.revision,
+                    citation_verified=True,
+                )
+        return "".join(kept_tags)
 
     normalized = _COMBINED_BRACKET_PATTERN.sub(_replace_bracket, text)
-    # Clean spacing artifacts left behind when phantom citations are stripped
+    # Clean spacing artifacts left behind when phantom/unsupported citations are stripped
     normalized = re.sub(r"[ \t]+([.,;:!?])", r"\1", normalized)
     normalized = re.sub(r"[ \t]{2,}", " ", normalized).strip()
     return normalized, list(emitted_items.values())
