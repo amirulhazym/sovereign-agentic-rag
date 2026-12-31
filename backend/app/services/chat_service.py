@@ -7,6 +7,7 @@ import re
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
+from functools import wraps
 from typing import Any, Literal
 from uuid import uuid4
 
@@ -278,6 +279,29 @@ def _is_refusal_record(msg: ChatMessageRead) -> bool:
     ):
         return True
     return len(msg.citations) == 0 and _looks_like_refusal(msg.content)
+
+
+class _TurnProvider:
+    """Observe actual provider dispatch, independent of queued graph/SSE events."""
+
+    def __init__(self, provider: LLMProvider) -> None:
+        self._provider = provider
+        self.started = False
+        self.streaming = False
+
+    def __getattr__(self, name: str) -> Any:
+        method = getattr(self._provider, name)
+        if name not in ("stream_answer", "generate_structured"):
+            return method
+
+        # Adapters inspect the original signature for tool and reasoning capabilities.
+        @wraps(method)
+        def dispatch(*args: Any, **kwargs: Any) -> Any:
+            self.started = True
+            self.streaming |= name == "stream_answer"
+            return method(*args, **kwargs)
+
+        return dispatch
 
 
 class ChatService:
@@ -1524,12 +1548,13 @@ class ChatService:
             )
         else:
             llm_provider = self._llm_providers[mode]
+        turn_provider = _TurnProvider(llm_provider)
         workflow = AgenticRAGWorkflow(
             sqlite_repo=self._sqlite,
             vector_repo=self._vectors,
             embedding_provider=self._embedder,
             reranker_provider=self._reranker,
-            llm_provider=llm_provider,
+            llm_provider=turn_provider,
             max_retries=self._max_retries,
             reranker_tau_high=self._tau_high,
             reranker_tau_low=self._tau_low,
@@ -1599,7 +1624,6 @@ class ChatService:
         )
         terminal_emitted = False
         reservation_settled = False
-        provider_started = use_agentic
         event_stream = None
         try:
             verified_graph_parent_ids: list[str] = []
@@ -1680,7 +1704,7 @@ class ChatService:
                     vector_repo=self._vectors,
                     embedding_provider=self._embedder,
                     reranker_provider=self._reranker,
-                    llm_provider=llm_provider,
+                    llm_provider=turn_provider,
                     max_steps=5,
                 )
                 pol_rmode = (
@@ -1751,8 +1775,6 @@ class ChatService:
                     break
 
                 if event.event_type == "node_status":
-                    if event.node == "GroundedGenerator":
-                        provider_started = True
                     metadata = dict(event.metadata)
                     detail = event.detail
                     if event.node.startswith("Tool:") and event.status == "completed":
@@ -1802,7 +1824,6 @@ class ChatService:
                         agent_trace.append(payload.model_dump())
                     yield format_sse("node_status", payload)
                 elif event.event_type == "token":
-                    provider_started = True
                     if user_visible_ttft_ms is None and event.delta:
                         user_visible_ttft_ms = max(int((self._clock() - stream_t0) * 1000), 0)
                     yield format_sse("token", TokenEventPayload(delta=event.delta))
@@ -2159,12 +2180,20 @@ class ChatService:
                 reservation_settled = True
                 if usage_ledger is not None:
                     with contextlib.suppress(Exception):
-                        settle = (
-                            usage_ledger.settle_interrupted
-                            if provider_started or not terminal_emitted
-                            else usage_ledger.reconcile_once
-                        )
-                        await settle(self._rate_limiter, redis_quota_store=self._redis_quota_store)
+                        if turn_provider.streaming or (
+                            turn_provider.started and not terminal_emitted
+                        ):
+                            await usage_ledger.settle_interrupted(
+                                self._rate_limiter, redis_quota_store=self._redis_quota_store
+                            )
+                        else:
+                            await asyncio.shield(
+                                usage_ledger.reconcile_once(
+                                    self._rate_limiter,
+                                    redis_quota_store=self._redis_quota_store,
+                                    release_unused=not turn_provider.started,
+                                )
+                            )
                 elif spend_reservation_id:
                     with contextlib.suppress(Exception):
                         await asyncio.shield(

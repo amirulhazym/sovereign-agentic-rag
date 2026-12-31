@@ -75,6 +75,7 @@ class TurnUsageLedger:
         rate_limiter: "InMemoryIPRateLimiter | None",
         *,
         stage_actual_costs: dict[str, float] | None = None,
+        release_unused: bool = False,
         redis_quota_store: Any | None = None,
     ) -> None:
         """Settle every recorded stage reservation exactly once across SQLite or Redis."""
@@ -93,7 +94,12 @@ class TurnUsageLedger:
                         actual_cost_usd=actual,
                     )
                 elif rate_limiter is not None:
-                    await rate_limiter.asettle_spend(att.reservation_id, actual)
+                    if release_unused and actual == 0 and att.stage != "semantic_classifier":
+                        await rate_limiter.asettle_spend(
+                            att.reservation_id, 0.0, release_unused=True
+                        )
+                    else:
+                        await rate_limiter.asettle_spend(att.reservation_id, actual)
             self._reconciled = True
 
     async def settle_interrupted(self, rate_limiter, *, redis_quota_store=None):
@@ -418,13 +424,17 @@ class InMemoryIPRateLimiter:
     async def arecord_hosted_spend(self, estimated_cost_usd: float) -> None:
         self.record_hosted_spend(estimated_cost_usd)
 
-    async def asettle_spend(self, reservation_id: str, actual_cost_usd: float) -> None:
+    async def asettle_spend(
+        self, reservation_id: str, actual_cost_usd: float, *, release_unused: bool = False
+    ) -> None:
         with self._lock:
             if reservation_id and reservation_id in self._stage_reservations:
                 ts, reserved, settled = self._stage_reservations[reservation_id]
                 if settled:
                     return
-                final_cost = float(actual_cost_usd) if actual_cost_usd > 0.0 else reserved
+                final_cost = max(float(actual_cost_usd), 0.0)
+                if not final_cost and not release_unused:
+                    final_cost = reserved
                 self._stage_reservations[reservation_id] = (ts, round(final_cost, 8), True)
                 return
         if actual_cost_usd > 0.0:
@@ -594,11 +604,13 @@ class SQLiteRateLimiter(InMemoryIPRateLimiter):
                 settled=True,
             )
 
-    async def asettle_spend(self, reservation_id: str, actual_cost_usd: float) -> None:
+    async def asettle_spend(
+        self, reservation_id: str, actual_cost_usd: float, *, release_unused: bool = False
+    ) -> None:
         """Replace a pre-execution reservation with actual estimated spend.
 
         If `actual_cost_usd <= 0` (e.g. missing usage telemetry or interrupted stream),
-        the conservative reservation row stays intact.
+        keep the reservation unless dispatch was explicitly ruled out.
         """
         now = self._clock()
         async with self._async_lock:
@@ -606,6 +618,7 @@ class SQLiteRateLimiter(InMemoryIPRateLimiter):
                 cost_usd=actual_cost_usd,
                 now_epoch=now,
                 request_ref=reservation_id,
+                release_unused=release_unused,
                 settled=True,
             )
 

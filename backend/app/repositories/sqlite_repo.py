@@ -1268,8 +1268,9 @@ class SQLiteRepository:
         now_epoch: float,
         request_ref: str = "",
         settled: bool = True,
+        release_unused: bool = False,
     ) -> None:
-        """Insert or settle a persistent spend ledger row (keeps reservation if actual <= 0)."""
+        """Retain unknown usage and release only proven unused spend."""
         safe_cost = max(float(cost_usd), 0.0)
         async with self._session_factory() as session:
             async with session.begin():
@@ -1286,7 +1287,7 @@ class SQLiteRepository:
                     if existing is not None:
                         if existing.settled:
                             return
-                        if safe_cost > 0.0:
+                        if safe_cost > 0.0 or release_unused:
                             existing.cost_usd = round(safe_cost, 8)
                         existing.settled = settled
                         return

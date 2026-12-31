@@ -17,16 +17,22 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock
+from uuid import uuid4
 
 import pytest
 
 from app.agents.agentic_runner import AgenticToolRunner
 from app.agents.graph import AgenticRAGWorkflow
 from app.agents.tools import AgenticToolBox
-from app.core.rate_limiter import InMemoryIPRateLimiter, TurnUsageLedger
+from app.api.v1.routers.chat import _heartbeat, _reserve_paid_stage
+from app.core.config import Settings
+from app.core.rate_limiter import SQLiteRateLimiter, TurnUsageLedger
+from app.core.redis_rate_limiter import RedisDistributedQuotaStore
 from app.providers.base import StreamChunk, ToolCallChunk
 from app.providers.embeddings import FakeEmbeddingProvider, ScoredParent
 from app.repositories.qdrant_repo import InMemoryVectorRepository, VectorChunkUpsert
@@ -272,19 +278,65 @@ async def test_cancel_between_tool_calls_prevents_second_tool(tmp_path: Path) ->
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("backend", ["sqlite", "redis"])
+@pytest.mark.parametrize("barrier", ["embedding", "rerank", "tool", "stream", "before_final"])
 async def test_cancel_during_provider_streaming_settles_quota_once_and_recovers(
     tmp_path: Path,
+    backend: str,
+    barrier: str,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Barriers 5 & 6: Mid-stream cancel settles quota once, isolates visitors, and recovers."""
+    client = store = None
+    if backend == "redis":
+        url = os.getenv("DISPOSABLE_TEST_REDIS")
+        if not url:
+            pytest.skip("requires disposable Redis")
+        client = pytest.importorskip("redis.asyncio").from_url(url, decode_responses=True)
+        store = RedisDistributedQuotaStore(redis_client=client, namespace=uuid4().hex)
     repo, vec, emb = await _seed_one_doc(tmp_path)
-    first_token_sent = asyncio.Event()
+    reached = asyncio.Event()
     stream_cancelled = asyncio.Event()
-    limiter = InMemoryIPRateLimiter(
+    limiter = SQLiteRateLimiter(
+        repo,
         hourly_limit=10,
         daily_limit=25,
         global_daily_limit=500,
         global_daily_spend_cap_usd=0.70,
     )
+    target = store or limiter
+    method = "reconcile_stage_spend" if store else "asettle_spend"
+    spy = AsyncMock(wraps=getattr(target, method))
+    monkeypatch.setattr(target, method, spy)
+
+    async def block():
+        reached.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            stream_cancelled.set()
+            raise
+
+    pre_dispatch = barrier in {"embedding", "rerank"}
+    stage = "agentic_execution" if barrier == "tool" else "rag_generation"
+    tool_calls = []
+    if barrier == "tool":
+
+        async def paused_tool(self, name, args):
+            tool_calls.append(name)
+            await block()
+
+        monkeypatch.setattr(AgenticToolBox, "execute", paused_tool)
+    if barrier == "embedding":
+        original = emb.embed_dense
+
+        async def paused_embedding(*args, **kwargs):
+            if not reached.is_set():
+                await block()
+            return await original(*args, **kwargs)
+
+        monkeypatch.setattr(emb, "embed_dense", paused_embedding)
+
     try:
 
         class _StreamingLLM:
@@ -296,14 +348,30 @@ async def test_cancel_during_provider_streaming_settles_quota_once_and_recovers(
 
             async def stream_answer(self, *a: Any, **kw: Any) -> AsyncIterator[StreamChunk]:
                 self.calls += 1
-                if self.calls == 1:
-                    yield StreamChunk(delta="Tier-1 RTO is ")
-                    first_token_sent.set()
-                    try:
-                        await asyncio.sleep(30.0)
-                    except asyncio.CancelledError:
-                        stream_cancelled.set()
-                        raise
+                if not reached.is_set():
+                    if barrier == "tool":
+                        yield StreamChunk(
+                            tool_calls=[
+                                ToolCallChunk(
+                                    id="a", index=0, name="list_kb_documents", arguments_json="{}"
+                                ),
+                                ToolCallChunk(
+                                    id="b",
+                                    index=1,
+                                    name="hybrid_search",
+                                    arguments_json='{"query":"RTO"}',
+                                ),
+                            ]
+                        )
+                        yield StreamChunk(
+                            delta="", is_final=True, prompt_tokens=40, completion_tokens=15
+                        )
+                        return
+                    if barrier == "stream":
+                        yield StreamChunk(delta="Tier-1 RTO is ")
+                    else:
+                        yield StreamChunk(delta="Tier-1 RTO is <= 15 minutes [1].\n")
+                    await block()
                 else:
                     yield StreamChunk(delta="Tier-1 RTO is <= 15 minutes [1].")
                     yield StreamChunk(
@@ -314,6 +382,8 @@ async def test_cancel_during_provider_streaming_settles_quota_once_and_recovers(
             async def rerank(
                 self, q: str, ps: list[ParentChunkRecord], top_k: int = 5
             ) -> list[ScoredParent]:
+                if barrier == "rerank" and not reached.is_set():
+                    await block()
                 return [ScoredParent(parent=p, score=0.95) for p in ps[:top_k]]
 
         llm = _StreamingLLM()
@@ -324,6 +394,7 @@ async def test_cancel_during_provider_streaming_settles_quota_once_and_recovers(
             reranker_provider=_FastReranker(),
             llm_providers={"CLOUD_API": llm},
             rate_limiter=limiter,
+            redis_quota_store=store,
             default_inference_mode="CLOUD_API",
             semantic_routing_mode="deterministic",
         )
@@ -332,20 +403,25 @@ async def test_cancel_during_provider_streaming_settles_quota_once_and_recovers(
         req1 = ChatStreamRequest(
             collection_id="ops",
             question="What is Tier-1 RTO?",
-            rag_mode="fast",
+            rag_mode="agentic" if barrier == "tool" else "fast",
             inference_mode="CLOUD_API",
         )
         prep1 = await svc.prepare_turn(req1, visitor_id="vis_a", persist_user_message=True)
-        quota_status = await limiter.areserve_stage_spend(
-            "10.0.0.1",
+        quota_status = await _reserve_paid_stage(
+            redis_quota_store=store,
+            rate_limiter=limiter,
+            settings=Settings(_env_file=None),
+            client_ip="10.0.0.1",
+            has_byok_key=False,
+            is_local_mode=False,
             usage_id="usage_cancel_1",
-            stage="rag_generation",
+            stage=stage,
             reserve_cost_usd=0.01,
             charge_visible_query=True,
         )
         ledger = TurnUsageLedger(usage_id="usage_cancel_1")
         ledger.record_stage_reservation(
-            stage="rag_generation",
+            stage=stage,
             reservation_id=quota_status.reservation_id,
             reserved_usd=0.01,
         )
@@ -364,20 +440,42 @@ async def test_cancel_during_provider_streaming_settles_quota_once_and_recovers(
         )
 
         async def _consume_until_cancel() -> None:
-            async for _ in gen:
+            async for _ in _heartbeat(gen):
                 pass
 
         task = asyncio.create_task(_consume_until_cancel())
-        await asyncio.wait_for(first_token_sent.wait(), timeout=5.0)
+        await asyncio.wait_for(reached.wait(), timeout=5.0)
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
-        await gen.aclose()
-        # Re-invoking settle must be strictly idempotent (exactly-once settlement)
-        await ledger.settle_interrupted(limiter)
-
+        # No manual cleanup until the actual transport has settled the reservation.
         assert stream_cancelled.is_set()
-        assert ledger.reconciled is True
+        assert ledger.reconciled
+        cost = 0.0 if pre_dispatch else 0.01
+        if store:
+            spy.assert_awaited_once_with(
+                usage_id=ledger.usage_id, stage=stage, actual_cost_usd=cost
+            )
+            receipt = await client.get(
+                f"{store._ns}:receipt:{len(ledger.usage_id)}:{ledger.usage_id}:{stage}"
+            )
+            recorded = json.loads(receipt)
+            assert recorded["done"] and recorded["amount"] == round(cost * 100_000_000)
+            assert await limiter.ainspect_global_daily_spend_usd() == 0
+            inspect = store.inspect_quota
+        else:
+            options = {"release_unused": True} if pre_dispatch else {}
+            spy.assert_awaited_once_with(quota_status.reservation_id, cost, **options)
+            assert await limiter.ainspect_global_daily_spend_usd() == pytest.approx(cost)
+            inspect = limiter.ainspect
+        assert (await inspect("10.0.0.1")).hourly_used == 1
+        assert (await inspect("10.0.0.2")).hourly_used == 0
+        if barrier == "tool":
+            assert tool_calls == ["list_kb_documents"]
+        if pre_dispatch:
+            assert llm.calls == 0
+        await ledger.settle_interrupted(limiter, redis_quota_store=store)
+        assert spy.await_count == 1
         # Visitor B is completely unaffected and subsequent request recovers cleanly
         req2 = ChatStreamRequest(
             collection_id="ops",
@@ -405,3 +503,5 @@ async def test_cancel_during_provider_streaming_settles_quota_once_and_recovers(
         assert done_payload["refusal_triggered"] is False
     finally:
         await repo.close()
+        if client is not None:
+            await client.aclose()
