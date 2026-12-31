@@ -43,7 +43,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AutoHideEvidenceDrawer } from "@/components/AutoHideEvidenceDrawer";
 import { DocumentUploader } from "@/components/DocumentUploader";
 import { formatFriendlyDocLabel, MarkdownAnswer } from "@/components/MarkdownAnswer";
-import { resolveTurnOutcome, shouldShowNoVerifiedMatchesCard } from "@/lib/turn-outcome";
+import {
+  buildCollapsedTraceSummary,
+  resolveTurnOutcome,
+  shouldShowNoVerifiedMatchesCard,
+} from "@/lib/turn-outcome";
 import { ProviderSettingsDrawer } from "@/components/ProviderSettingsDrawer";
 import {
   ApiClientError,
@@ -55,6 +59,7 @@ import {
   fetchProviderQuota,
   fetchRuntimeCapabilities,
   fetchSessionMessages,
+  fetchWorkspaceDiscovery,
   renameSession,
   seedCollections,
   submitMessageFeedback,
@@ -66,6 +71,7 @@ import {
   resolveInitialInferenceMode,
 } from "@/lib/inference-mode";
 import { streamChatEvents } from "@/lib/sse-client";
+import { createClientTurnTimer, type ClientTurnMetrics } from "@/lib/stream-metrics";
 import {
   broadcastSyncEvent,
   readPersistedInferenceMode,
@@ -90,6 +96,7 @@ import type {
   RuntimeCapabilities,
   SessionBYOKConfig,
   StreamTurnStatus,
+  WorkspaceDiscoveryResponse,
 } from "@/types/api";
 
 const LAST_SESSION_STORAGE_KEY = "sovereign_rag_last_session_id";
@@ -116,6 +123,7 @@ interface ChatTurn {
   attempts?: AttemptTraceRecord[];
   agentTrace?: NodeStatusEventPayload[];
   totalLatencyMs?: number;
+  clientMetrics?: ClientTurnMetrics;
   retriesUsed?: number;
   streamStatus?: StreamTurnStatus;
   refusalTriggered?: boolean;
@@ -380,52 +388,24 @@ function extractRewrittenQueries(turn: ChatTurn): string[] {
 }
 
 function buildCollapsedTraceLabel(turn: ChatTurn): string {
-  const sourceCount = turn.citations.length;
-  const sourceWord = sourceCount === 1 ? "source" : "sources";
   const checkedNames =
     turn.searchedCollectionNames && turn.searchedCollectionNames.length > 0
       ? turn.searchedCollectionNames
       : turn.routedCollectionName
         ? [turn.routedCollectionName]
         : [];
-
-  const outcome = resolveTurnOutcome(turn);
-  if (outcome === "grounded_transform") {
-    return sourceCount > 0
-      ? `Explained previous answer · Verified (${sourceCount} ${sourceWord})`
-      : "Explained previous answer";
-  }
-  if (
-    outcome === "social" ||
-    outcome === "product_metadata" ||
-    outcome === "clarification" ||
-    outcome === "out_of_scope" ||
-    outcome === "security_refusal"
-  ) {
-    return "Direct response";
-  }
-  if (outcome === "budget_exhausted") {
-    return "Budget limit reached";
-  }
-  if (turn.intentRoute === "direct") {
-    return "Direct response";
-  }
-  if (turn.fallbackApplied || checkedNames.length > 1) {
-    const count = Math.max(checkedNames.length, turn.searchedCollections?.length ?? 2);
-    return outcome === "no_verified_matches"
-      ? `Checked ${count} collections · 0 verified matches`
-      : `Checked ${count} collections · Fallback applied`;
-  }
-  const scopeLabel = checkedNames[0] || "Workspace";
-  if (outcome === "no_verified_matches") {
-    return `Searched ${scopeLabel} · 0 verified matches`;
-  }
-  if (outcome === "retrieved_references") {
-    return `Searched ${scopeLabel} · Retrieved references (${sourceCount} ${sourceWord})`;
-  }
-  return sourceCount > 0
-    ? `Searched ${scopeLabel} · Verified (${sourceCount} ${sourceWord})`
-    : `Searched ${scopeLabel}`;
+  const toolCount = (turn.agentTrace ?? []).filter(
+    (s) => s.node.startsWith("Tool:") && s.status === "completed",
+  ).length;
+  return buildCollapsedTraceSummary({
+    citationsCount: turn.citations.length,
+    outcome: resolveTurnOutcome(turn),
+    searchedCollectionNames: checkedNames,
+    searchedCollectionsCount: turn.searchedCollections?.length ?? checkedNames.length,
+    fallbackApplied: Boolean(turn.fallbackApplied),
+    intentRoute: turn.intentRoute,
+    toolCount,
+  });
 }
 
 function groupSessionsByDate(sessions: ChatSessionRead[]): Array<{
@@ -463,6 +443,8 @@ export function ChatApp() {
   const [collectionsLoaded, setCollectionsLoaded] = useState<boolean>(false);
   const [activeScope, setActiveScope] = useState<string>("auto");
   const [capabilities, setCapabilities] = useState<RuntimeCapabilities | null>(null);
+  const [discovery, setDiscovery] = useState<WorkspaceDiscoveryResponse | null>(null);
+  const [starterAudience, setStarterAudience] = useState<"beginner" | "technical">("beginner");
   const [serverLocalConfigured, setServerLocalConfigured] = useState(true);
   const [inferenceMode, setInferenceMode] = useState<InferenceMode>(() =>
     resolveInitialInferenceMode({
@@ -696,6 +678,11 @@ export function ChatApp() {
       }
       setCapabilities(caps);
       setServerLocalConfigured(caps.server_local_configured);
+    });
+    void fetchWorkspaceDiscovery().then((disc) => {
+      if (disc) {
+        setDiscovery(disc);
+      }
     });
     void fetchProviderPresets()
       .then((presetsRes) => {
@@ -1137,6 +1124,7 @@ export function ChatApp() {
 
     const controller = new AbortController();
     abortControllerRef.current = controller;
+    const turnTimer = createClientTurnTimer();
 
     let liveNodes: NodeStatusEventPayload[] = [];
     let liveCitations: CitationItem[] = [];
@@ -1157,6 +1145,7 @@ export function ChatApp() {
         signal: controller.signal,
         onEvent: (event) => {
           if (event.type === "node_status") {
+            turnTimer.markFirstStatus();
             liveNodes = [...liveNodes, event.payload];
             setStreamingNodes(liveNodes);
             const nextStatus = mapNodeToStreamStatus(event.payload.node);
@@ -1168,6 +1157,7 @@ export function ChatApp() {
               ),
             );
           } else if (event.type === "token") {
+            turnTimer.markFirstToken(event.payload.delta);
             accumulatedContent += event.payload.delta;
             setMessages((prev) =>
               prev.map((m) =>
@@ -1194,7 +1184,11 @@ export function ChatApp() {
               ),
             );
           } else if (event.type === "done") {
+            if (receivedDone || receivedError) {
+              return;
+            }
             receivedDone = true;
+            const clientMetrics = turnTimer.finish();
             setActiveSessionId(event.payload.session_id);
             const resolvedSessionCol =
               scopeToUse !== "auto"
@@ -1226,6 +1220,7 @@ export function ChatApp() {
                       attempts: event.payload.attempts,
                       agentTrace: liveNodes,
                       totalLatencyMs: event.payload.total_latency_ms,
+                      clientMetrics,
                       retriesUsed: event.payload.retries_used,
                       citationMode: event.payload.citation_mode ?? m.citationMode,
                       responseProvenance:
@@ -1250,11 +1245,15 @@ export function ChatApp() {
               .catch(() => {});
             refreshQuota(byokConfig);
           } else if (event.type === "error") {
+            if (receivedDone || receivedError) {
+              return;
+            }
             receivedError = true;
+            const clientMetrics = turnTimer.finish();
             setMessages((prev) =>
               prev.map((m) =>
                 m.id === assistantTempId
-                  ? { ...m, streamStatus: "failed", errorBanner: event.payload }
+                  ? { ...m, streamStatus: "failed", clientMetrics, errorBanner: event.payload }
                   : m,
               ),
             );
@@ -1510,7 +1509,32 @@ export function ChatApp() {
     [collections],
   );
 
+  useEffect(() => {
+    void fetchWorkspaceDiscovery(activeScope).then((disc) => {
+      if (disc) {
+        setDiscovery(disc);
+      }
+    });
+  }, [activeScope, collections.length]);
+
   const starters = useMemo(() => {
+    if (discovery && discovery.total_ready_documents > 0) {
+      const preferred =
+        starterAudience === "technical"
+          ? [...discovery.technical_starters, ...discovery.beginner_starters]
+          : [...discovery.beginner_starters, ...discovery.technical_starters];
+      if (preferred.length > 0) {
+        const seen = new Set<string>();
+        return preferred
+          .filter((item) => {
+            if (seen.has(item.prompt)) return false;
+            seen.add(item.prompt);
+            return true;
+          })
+          .slice(0, 4)
+          .map((item) => ({ title: item.title, prompt: item.prompt }));
+      }
+    }
     if (activeScope === "malaysian_enterprise_policy" || activeScope === "it_infra_sops") {
       return STARTERS_BY_SCOPE[activeScope];
     }
@@ -1518,7 +1542,7 @@ export function ChatApp() {
       return STARTERS_BY_SCOPE.auto;
     }
     return GENERIC_CUSTOM_STARTERS;
-  }, [activeScope, hasDemoCollections]);
+  }, [activeScope, discovery, hasDemoCollections, starterAudience]);
 
   const providerModeConflict = useMemo(
     () => getProviderModeConflict(inferenceMode, byokConfig),
@@ -2519,13 +2543,40 @@ export function ChatApp() {
                   )}
                 </div>
               ) : (
-                <Suggestions
-                  items={starters}
-                  onSelect={(prompt) => {
-                    setDraft(prompt);
-                    textareaRef.current?.focus();
-                  }}
-                />
+                <div className="flex flex-col items-center gap-3">
+                  <Suggestions
+                    items={starters}
+                    onSelect={(prompt) => {
+                      setDraft(prompt);
+                      textareaRef.current?.focus();
+                    }}
+                  />
+                  <div className="flex flex-wrap items-center justify-center gap-2 text-xs">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDraft("What documents are available?");
+                        textareaRef.current?.focus();
+                      }}
+                      className="rounded-full border border-borderSubtle bg-surface px-3 py-1.5 text-textSecondary transition hover:border-sovereign/50 hover:text-textPrimary"
+                    >
+                      Explore documents
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setStarterAudience((prev) =>
+                          prev === "beginner" ? "technical" : "beginner",
+                        )
+                      }
+                      className="rounded-full border border-borderSubtle bg-surface px-3 py-1.5 text-textSecondary transition hover:border-sovereign/50 hover:text-textPrimary"
+                    >
+                      {starterAudience === "beginner"
+                        ? "Show me technical examples"
+                        : "Show me examples"}
+                    </button>
+                  </div>
+                </div>
               )
             ) : (
               <p className="py-2 text-center text-xs text-textSecondary">

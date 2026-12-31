@@ -386,6 +386,7 @@ class StreamChunk(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
+    local_timings_ms: dict[str, float] = Field(default_factory=dict)
     delta: str = ""
     tool_calls: list[ToolCallChunk] = Field(default_factory=list)
     # Transient provider continuation metadata (never exposed to SSE, UI, or SQLite).

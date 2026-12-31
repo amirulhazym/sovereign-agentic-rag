@@ -179,7 +179,22 @@ export interface CitationsEventPayload {
   citation_mode?: CitationMode;
 }
 
+export interface StageSpan {
+  stage: string;
+  parent_stage?: string | null;
+  request_id?: string;
+  start_ms: number;
+  end_ms: number;
+  duration_ms: number;
+  candidate_count?: number | null;
+  cache_hit?: boolean | null;
+  cold_start?: boolean | null;
+  retry_count?: number;
+  fallback_reason?: string | null;
+}
+
 export interface StageTelemetry {
+  request_id?: string | null;
   intent?: string | null;
   effective_route?: string | null;
   reason_code?: string | null;
@@ -187,11 +202,16 @@ export interface StageTelemetry {
   evidence_source?: string | null;
   context_policy?: string | null;
   response_provenance?: string | null;
+  queue_ms?: number | null;
   workspace_probe_ms?: number | null;
   router_ms?: number | null;
+  semantic_ms?: number | null;
   embedding_ms?: number | null;
   retrieval_ms?: number | null;
+  hydration_ms?: number | null;
   reranker_ms?: number | null;
+  rerank_original_ms?: number | null;
+  rerank_expanded_ms?: number | null;
   provider_ttft_ms?: number | null;
   user_visible_ttft_ms?: number | null;
   total_latency_ms?: number | null;
@@ -207,6 +227,8 @@ export interface StageTelemetry {
   cost_source?: "provider_reported" | "estimated" | "zero_deterministic" | "unknown" | null;
   quota_consumed?: boolean | null;
   cold_start?: boolean | null;
+  cancelled?: boolean;
+  spans?: StageSpan[];
 }
 
 export interface ResponseSegment {
@@ -412,6 +434,61 @@ export interface StudioPinVerifyResponse {
   auth_token?: string | null;
 }
 
+export interface PublicStudioDocumentItem {
+  doc_id: string;
+  collection_id: string;
+  filename: string;
+  doc_type: string;
+  language: string;
+  page_count: number;
+  chunk_count: number;
+  created_at: string;
+}
+
+export interface PublicDocumentPageSnippet {
+  page_number: number;
+  section_header: string;
+  breadcrumb: string;
+  snippet: string;
+}
+
+export interface PublicDocumentPreviewResponse {
+  doc_id: string;
+  collection_id: string;
+  filename: string;
+  page_count: number;
+  pages: PublicDocumentPageSnippet[];
+}
+
+export interface PublicTraceSummary {
+  trace_id: string;
+  session_id: string;
+  collection_id: string;
+  inference_mode: string;
+  intent_route: string;
+  searched_collections: string[];
+  fallback_applied: boolean;
+  citation_count: number;
+  refusal_triggered: boolean;
+  total_latency_ms: number;
+  tool_names: string[];
+  created_at: string;
+}
+
+export interface PublicStudioOverviewResponse {
+  app_version: string;
+  public_demo_mode: boolean;
+  studio_mode: "public_readonly" | "admin";
+  accessible_collection_count: number;
+  ready_document_count: number;
+  published_eval_summary: {
+    generated_at: string;
+    sample_count: number;
+    pass_rate: number;
+    judge_count: number;
+  } | null;
+}
+
 export interface ReadinessResponse {
   status: "ready" | "degraded";
   checks: Record<string, string>;
@@ -444,6 +521,44 @@ export interface AccessibleCollectionSummary {
   id: string;
   name: string;
   document_count: number;
+}
+
+export interface StarterQuestion {
+  title: string;
+  prompt: string;
+  collection_id: string;
+  audience: "beginner" | "technical";
+  suggested_followup?: string;
+}
+
+export interface DocumentDiscoveryItem {
+  doc_id: string;
+  collection_id: string;
+  filename: string;
+  title: string;
+  doc_type: string;
+  language: string;
+  page_count: number;
+  headings: string[];
+}
+
+export interface CollectionDiscoveryCard {
+  id: string;
+  title: string;
+  description: string;
+  document_count: number;
+  topic_summary: string;
+  documents: DocumentDiscoveryItem[];
+}
+
+export interface WorkspaceDiscoveryResponse {
+  revision_hash: string;
+  scope: string;
+  total_collections: number;
+  total_ready_documents: number;
+  collections: CollectionDiscoveryCard[];
+  beginner_starters: StarterQuestion[];
+  technical_starters: StarterQuestion[];
 }
 
 export interface RuntimeCapabilities {

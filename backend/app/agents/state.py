@@ -67,6 +67,7 @@ class AttemptTraceRecord(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
+    executed_tools: list[str] = Field(default_factory=list)
     attempt: int
     rewritten_queries: list[str] = Field(default_factory=list)
     collections_searched: list[str] = Field(default_factory=list)
@@ -141,10 +142,12 @@ class RAGGraphState(TypedDict):
     language_filter: str | None
     doc_type_filter: str | None
     detected_language: Literal["en", "ms", "mixed"]
+    detected_language_override: Literal["en", "ms", "mixed"] | None
     route: IntentRoute
     rewritten_queries: list[str]
     previous_queries: list[str]
     candidate_parents: list[ParentChunkRecord]
+    graph_parent_ids: list[str]
     reranked_parents: list[ScoredParent]
     relevant_parents: list[ScoredParent]
     retry_count: int

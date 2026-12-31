@@ -139,3 +139,81 @@ export function resolveTurnOutcome(turn: TurnOutcomeInput): TurnOutcomeKind {
 export function shouldShowNoVerifiedMatchesCard(turn: TurnOutcomeInput): boolean {
   return resolveTurnOutcome(turn) === "no_verified_matches";
 }
+
+export interface CollapsedTraceSummaryInput {
+  citationsCount: number;
+  outcome: TurnOutcomeKind | "verified";
+  searchedCollectionNames: string[];
+  searchedCollectionsCount?: number;
+  fallbackApplied: boolean;
+  intentRoute?: string;
+  toolCount?: number;
+}
+
+/**
+ * Honest single-line trace summary (Step 7 / V331-F02 fix).
+ * Displays "Fallback applied" ONLY when `fallbackApplied === true`; multi-collection
+ * searches without fallback report collection count, tool count, and evidence status separately.
+ */
+export function buildCollapsedTraceSummary(input: CollapsedTraceSummaryInput): string {
+  const sourceCount = input.citationsCount;
+  const sourceWord = sourceCount === 1 ? "source" : "sources";
+  const toolSuffix =
+    input.toolCount && input.toolCount > 0
+      ? ` · ${input.toolCount} ${input.toolCount === 1 ? "tool" : "tools"}`
+      : "";
+
+  if (input.outcome === "grounded_transform") {
+    return sourceCount > 0
+      ? `Explained previous answer · Verified (${sourceCount} ${sourceWord})`
+      : "Explained previous answer";
+  }
+  if (
+    input.outcome === "social" ||
+    input.outcome === "product_metadata" ||
+    input.outcome === "clarification" ||
+    input.outcome === "out_of_scope" ||
+    input.outcome === "security_refusal"
+  ) {
+    return "Direct response";
+  }
+  if (input.outcome === "budget_exhausted") {
+    return "Budget limit reached";
+  }
+  if (input.intentRoute === "direct") {
+    return "Direct response";
+  }
+
+  const colCount = Math.max(
+    input.searchedCollectionNames.length,
+    input.searchedCollectionsCount ?? 0,
+  );
+  if (input.fallbackApplied) {
+    const count = Math.max(colCount, 2);
+    return input.outcome === "no_verified_matches"
+      ? `Checked ${count} collections · 0 verified matches`
+      : `Checked ${count} collections · Fallback applied`;
+  }
+  if (colCount > 1) {
+    if (input.outcome === "no_verified_matches") {
+      return `Checked ${colCount} collections${toolSuffix} · 0 verified matches`;
+    }
+    if (input.outcome === "retrieved_references") {
+      return `Checked ${colCount} collections${toolSuffix} · Retrieved references (${sourceCount} ${sourceWord})`;
+    }
+    return sourceCount > 0
+      ? `Checked ${colCount} collections${toolSuffix} · Verified (${sourceCount} ${sourceWord})`
+      : `Checked ${colCount} collections${toolSuffix}`;
+  }
+
+  const scopeLabel = input.searchedCollectionNames[0] || "Workspace";
+  if (input.outcome === "no_verified_matches") {
+    return `Searched ${scopeLabel}${toolSuffix} · 0 verified matches`;
+  }
+  if (input.outcome === "retrieved_references") {
+    return `Searched ${scopeLabel}${toolSuffix} · Retrieved references (${sourceCount} ${sourceWord})`;
+  }
+  return sourceCount > 0
+    ? `Searched ${scopeLabel}${toolSuffix} · Verified (${sourceCount} ${sourceWord})`
+    : `Searched ${scopeLabel}${toolSuffix}`;
+}

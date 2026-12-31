@@ -5,6 +5,7 @@ ParentChunk payloads (preventing table/clause truncation in Qdrant), and chat hi
 """
 
 import json
+import time
 from datetime import UTC, datetime
 from typing import Any
 from uuid import uuid4
@@ -15,6 +16,7 @@ from sqlalchemy import (
     Float,
     ForeignKey,
     Integer,
+    LargeBinary,
     String,
     Text,
     UniqueConstraint,
@@ -33,6 +35,7 @@ from sqlalchemy.ext.asyncio import (
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
+from app.agents.routing.clarification_state import PendingClarificationRecord
 from app.core.exceptions import (
     CollectionConflictError,
     CollectionNotFoundError,
@@ -235,19 +238,91 @@ class RateLimitEventORM(Base):
     settled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
 
 
+class PendingClarificationORM(Base):
+    """Bounded per-session clarification state keyed by (workspace_id, visitor_id, session_id)."""
+
+    __tablename__ = "pending_clarifications"
+
+    workspace_id: Mapped[str] = mapped_column(String(64), primary_key=True, default="default")
+    visitor_id: Mapped[str] = mapped_column(String(64), primary_key=True, default="")
+    session_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    topic: Mapped[str] = mapped_column(String(120), default="", nullable=False)
+    missing_detail: Mapped[str] = mapped_column(String(240), default="", nullable=False)
+    origin_message_id: Mapped[str] = mapped_column(String(128), default="", nullable=False)
+    attempts: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    language: Mapped[str] = mapped_column(String(16), default="en", nullable=False)
+    turn_version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    collection_scope: Mapped[str] = mapped_column(String(64), default="auto", nullable=False)
+    expires_at_epoch: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utc_now, onupdate=_utc_now
+    )
+
+
+class IngestionJobORM(Base):
+    """Durable ingestion job state supporting leases, retries, quarantine, and idempotency."""
+
+    __tablename__ = "ingestion_jobs"
+    __table_args__ = (
+        UniqueConstraint(
+            "tenant_id",
+            "collection_id",
+            "doc_id",
+            "revision",
+            "stage",
+            name="uq_ingestion_job_idempotency",
+        ),
+    )
+
+    job_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    tenant_id: Mapped[str] = mapped_column(String(128), default="default", index=True)
+    collection_id: Mapped[str] = mapped_column(String(64), index=True, nullable=False)
+    doc_id: Mapped[str] = mapped_column(String(128), index=True, nullable=False)
+    revision: Mapped[str] = mapped_column(String(128), nullable=False)
+    stage: Mapped[str] = mapped_column(String(32), default="core_index", nullable=False)
+    attempt: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    max_attempts: Mapped[int] = mapped_column(Integer, default=3, nullable=False)
+    lease_owner: Mapped[str] = mapped_column(String(128), default="", nullable=False)
+    lease_expires_at: Mapped[float] = mapped_column(Float, default=0.0, index=True, nullable=False)
+    status: Mapped[str] = mapped_column(String(24), default="queued", index=True, nullable=False)
+    error_category: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+    error_message: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    next_run_after: Mapped[float] = mapped_column(Float, default=0.0, index=True, nullable=False)
+    created_at_epoch: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    updated_at_epoch: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+
+
+class IngestionPayloadORM(Base):
+    """Durable staged upload bytes keyed by ingestion job_id for crash-restart recovery."""
+
+    __tablename__ = "ingestion_payloads"
+
+    job_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    filename: Mapped[str] = mapped_column(String(255), nullable=False)
+    content_hash: Mapped[str] = mapped_column(String(128), nullable=False)
+    payload: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    byte_size: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    created_at_epoch: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+
+
 class SQLiteRepository:
     """Async persistence adapter for workspace state, parent chunks, traces, and chat history."""
 
     def __init__(self, sqlite_url: str) -> None:
         self._engine: AsyncEngine = create_async_engine(sqlite_url, future=True)
 
-        @event.listens_for(self._engine.sync_engine, "connect")
+        self._pg = self._engine.dialect.name == "postgresql"
+        if self._engine.dialect.name not in {"sqlite", "postgresql"}:
+            raise ValueError("Unsupported storage dialect")
+
         def _set_sqlite_pragma(dbapi_conn: Any, _connection_record: Any) -> None:
             cursor = dbapi_conn.cursor()
             cursor.execute("PRAGMA foreign_keys=ON")
             cursor.execute("PRAGMA journal_mode=WAL")
             cursor.close()
 
+        if not self._pg:
+            event.listen(self._engine.sync_engine, "connect", _set_sqlite_pragma)
         self._session_factory: async_sessionmaker[AsyncSession] = async_sessionmaker(
             self._engine, expire_on_commit=False
         )
@@ -255,6 +330,33 @@ class SQLiteRepository:
 
     async def init_schema(self) -> None:
         """Create tables and run versioned idempotent schema migrations (incl. v3.3.0 FTS5)."""
+        if self._pg:
+            from sqlalchemy import inspect
+
+            async with self._engine.begin() as conn:
+                await conn.execute(text("SELECT pg_advisory_xact_lock(34001)"))
+                await conn.run_sync(Base.metadata.create_all)
+
+                def check_schema(sync):
+                    inspector = inspect(sync)
+                    for table in Base.metadata.sorted_tables:
+                        existing = {c["name"] for c in inspector.get_columns(table.name)}
+                        if set(table.columns.keys()) - existing:
+                            raise RuntimeError(f"Incompatible PostgreSQL schema: {table.name}")
+
+                await conn.run_sync(check_schema)
+                await conn.execute(text("""
+                    CREATE TABLE IF NOT EXISTS workspace_docs_fts (
+                        doc_id text PRIMARY KEY REFERENCES documents(doc_id) ON DELETE CASCADE,
+                        collection_id text NOT NULL, filename text NOT NULL,
+                        section_headers text NOT NULL, content_preview text NOT NULL,
+                        tokens tsvector GENERATED ALWAYS AS (to_tsvector('simple',
+                          filename || ' ' || section_headers || ' ' || content_preview)) STORED)
+                """))
+                await conn.execute(text("CREATE INDEX IF NOT EXISTS workspace_tokens_idx "
+                                        "ON workspace_docs_fts USING gin(tokens)"))
+            self.fts5_enabled = True
+            return
         async with self._engine.begin() as conn:
             await conn.run_sync(Base.metadata.create_all)
             await conn.execute(
@@ -339,6 +441,26 @@ class SQLiteRepository:
                 ),
                 {
                     "ver": "v330_sessions_nullable_provenance",
+                    "ts": _utc_now().isoformat(),
+                },
+            )
+            await conn.execute(
+                text(
+                    "INSERT OR IGNORE INTO schema_migrations (version, applied_at) "
+                    "VALUES (:ver, :ts)"
+                ),
+                {
+                    "ver": "v340_clarifications_and_ingestion_jobs",
+                    "ts": _utc_now().isoformat(),
+                },
+            )
+            await conn.execute(
+                text(
+                    "INSERT OR IGNORE INTO schema_migrations (version, applied_at) "
+                    "VALUES (:ver, :ts)"
+                ),
+                {
+                    "ver": "v340_durable_upload_payloads",
                     "ts": _utc_now().isoformat(),
                 },
             )
@@ -1162,9 +1284,11 @@ class SQLiteRepository:
                     )
                     existing = (await session.execute(existing_stmt)).scalar_one_or_none()
                     if existing is not None:
+                        if existing.settled:
+                            return
                         if safe_cost > 0.0:
                             existing.cost_usd = round(safe_cost, 8)
-                            existing.settled = settled
+                        existing.settled = settled
                         return
                 if safe_cost <= 0.0:
                     return
@@ -1246,6 +1370,8 @@ class SQLiteRepository:
         day_cutoff = now_epoch - 86400.0
         async with self._session_factory() as session:
             async with session.begin():
+                if self._pg:
+                    await session.execute(text("SELECT pg_advisory_xact_lock(34002)"))
                 await session.execute(
                     delete(RateLimitEventORM).where(
                         RateLimitEventORM.created_at_epoch <= day_cutoff
@@ -1424,6 +1550,833 @@ class SQLiteRepository:
                     "retry_after_seconds": 0,
                     "reservation_id": request_ref if reserved > 0.0 else "",
                 }
+
+    async def atomic_reserve_stage_spend(
+        self,
+        *,
+        client_ip: str,
+        now_epoch: float,
+        usage_id: str,
+        stage: str,
+        hourly_limit: int,
+        daily_limit: int,
+        global_daily_limit: int,
+        global_daily_spend_cap_usd: float,
+        has_byok_key: bool,
+        is_local_mode: bool,
+        reserve_cost_usd: float,
+        charge_visible_query: bool = False,
+    ) -> dict[str, Any]:
+        """Atomically reserve incremental spend for `(usage_id, stage)` with replay safety.
+
+        Guarantees at most ONE visible hosted query (`hosted_ip` + `global_query`) is charged
+        per logical `usage_id` even across multiple paid stages (e.g. semantic classifier +
+        generation + agentic steps), and returns existing reservation on duplicate replay.
+        """
+        hour_cutoff = now_epoch - 3600.0
+        day_cutoff = now_epoch - 86400.0
+        stage_ref = f"{usage_id}:{stage}"[:64]
+        query_ref = f"q:{usage_id}"[:64]
+        async with self._session_factory() as session:
+            async with session.begin():
+                await session.execute(
+                    delete(RateLimitEventORM).where(
+                        RateLimitEventORM.created_at_epoch <= day_cutoff
+                    )
+                )
+
+                ip_stmt = (
+                    select(RateLimitEventORM.created_at_epoch)
+                    .where(
+                        RateLimitEventORM.event_type == "hosted_ip",
+                        RateLimitEventORM.client_ip == client_ip,
+                        RateLimitEventORM.created_at_epoch > day_cutoff,
+                    )
+                    .order_by(RateLimitEventORM.created_at_epoch.asc())
+                )
+                ip_epochs = (await session.execute(ip_stmt)).scalars().all()
+                hourly_used = sum(1 for ts in ip_epochs if ts > hour_cutoff)
+                daily_used = len(ip_epochs)
+
+                if has_byok_key or is_local_mode:
+                    return {
+                        "allowed": True,
+                        "reason": "exempt",
+                        "hourly_used": hourly_used,
+                        "daily_used": daily_used,
+                        "retry_after_seconds": 0,
+                        "reservation_id": "",
+                        "replayed": False,
+                    }
+
+                # Idempotent replay check for the same logical (usage_id, stage)
+                existing_stage = (
+                    await session.execute(
+                        select(RateLimitEventORM)
+                        .where(
+                            RateLimitEventORM.event_type == "spend",
+                            RateLimitEventORM.request_ref == stage_ref,
+                        )
+                        .limit(1)
+                    )
+                ).scalar_one_or_none()
+                if existing_stage is not None:
+                    return {
+                        "allowed": True,
+                        "reason": "replayed",
+                        "hourly_used": hourly_used,
+                        "daily_used": daily_used,
+                        "retry_after_seconds": 0,
+                        "reservation_id": stage_ref,
+                        "replayed": True,
+                    }
+
+                reserved = max(float(reserve_cost_usd), 0.0)
+                if global_daily_spend_cap_usd > 0.0 and reserved > 0.0:
+                    spend_stmt = (
+                        select(
+                            RateLimitEventORM.created_at_epoch,
+                            RateLimitEventORM.cost_usd,
+                        )
+                        .where(
+                            RateLimitEventORM.event_type == "spend",
+                            RateLimitEventORM.created_at_epoch > day_cutoff,
+                        )
+                        .order_by(RateLimitEventORM.created_at_epoch.asc())
+                    )
+                    spend_rows = (await session.execute(spend_stmt)).all()
+                    current_spend = sum(float(r[1]) for r in spend_rows)
+                    projected_spend = current_spend + reserved
+                    if (
+                        current_spend >= global_daily_spend_cap_usd
+                        or projected_spend > global_daily_spend_cap_usd + 1e-12
+                    ):
+                        oldest_spend = float(spend_rows[0][0]) if spend_rows else now_epoch
+                        retry_after = max(int((oldest_spend + 86400.0) - now_epoch) + 1, 60)
+                        return {
+                            "allowed": False,
+                            "reason": "global_spend",
+                            "hourly_used": hourly_used,
+                            "daily_used": daily_used,
+                            "retry_after_seconds": retry_after,
+                        }
+
+                # Check whether this logical turn already consumed its single visible query slot
+                already_charged_query = (
+                    await session.execute(
+                        select(RateLimitEventORM.id)
+                        .where(
+                            RateLimitEventORM.event_type == "hosted_ip",
+                            RateLimitEventORM.request_ref == query_ref,
+                        )
+                        .limit(1)
+                    )
+                ).scalar_one_or_none() is not None
+
+                need_visible_charge = charge_visible_query and not already_charged_query
+                if need_visible_charge:
+                    if global_daily_limit > 0:
+                        global_stmt = (
+                            select(RateLimitEventORM.created_at_epoch)
+                            .where(
+                                RateLimitEventORM.event_type == "global_query",
+                                RateLimitEventORM.created_at_epoch > day_cutoff,
+                            )
+                            .order_by(RateLimitEventORM.created_at_epoch.asc())
+                        )
+                        global_epochs = (await session.execute(global_stmt)).scalars().all()
+                        if len(global_epochs) >= global_daily_limit:
+                            retry_after = max(int((global_epochs[0] + 86400.0) - now_epoch) + 1, 60)
+                            return {
+                                "allowed": False,
+                                "reason": "global_query",
+                                "hourly_used": hourly_used,
+                                "daily_used": daily_used,
+                                "retry_after_seconds": retry_after,
+                            }
+                    if hourly_used >= hourly_limit:
+                        oldest_in_hour = next(
+                            (ts for ts in ip_epochs if ts > hour_cutoff), now_epoch
+                        )
+                        retry_after = max(int((oldest_in_hour + 3600.0) - now_epoch) + 1, 1)
+                        return {
+                            "allowed": False,
+                            "reason": "hourly",
+                            "hourly_used": hourly_used,
+                            "daily_used": daily_used,
+                            "retry_after_seconds": retry_after,
+                        }
+                    if daily_used >= daily_limit:
+                        oldest_in_day = ip_epochs[0] if ip_epochs else now_epoch
+                        retry_after = max(int((oldest_in_day + 86400.0) - now_epoch) + 1, 1)
+                        return {
+                            "allowed": False,
+                            "reason": "daily",
+                            "hourly_used": hourly_used,
+                            "daily_used": daily_used,
+                            "retry_after_seconds": retry_after,
+                        }
+                    session.add(
+                        RateLimitEventORM(
+                            event_type="hosted_ip",
+                            client_ip=client_ip,
+                            created_at_epoch=now_epoch,
+                            request_ref=query_ref,
+                            settled=True,
+                        )
+                    )
+                    session.add(
+                        RateLimitEventORM(
+                            event_type="global_query",
+                            client_ip="",
+                            created_at_epoch=now_epoch,
+                            request_ref=query_ref,
+                            settled=True,
+                        )
+                    )
+                    hourly_used += 1
+                    daily_used += 1
+
+                if reserved > 0.0:
+                    session.add(
+                        RateLimitEventORM(
+                            event_type="spend",
+                            client_ip="",
+                            created_at_epoch=now_epoch,
+                            cost_usd=round(reserved, 8),
+                            request_ref=stage_ref,
+                            settled=False,
+                        )
+                    )
+                return {
+                    "allowed": True,
+                    "reason": "ok",
+                    "hourly_used": hourly_used,
+                    "daily_used": daily_used,
+                    "retry_after_seconds": 0,
+                    "reservation_id": stage_ref if reserved > 0.0 else "",
+                    "replayed": False,
+                }
+
+    async def get_pending_clarification(
+        self,
+        *,
+        workspace_id: str = "default",
+        visitor_id: str = "",
+        session_id: str,
+        now_epoch: float | None = None,
+    ) -> PendingClarificationRecord | None:
+        """Fetch active non-expired pending clarification for `(workspace, visitor, session)`."""
+        import time as _time
+
+        now = now_epoch if now_epoch is not None else _time.time()
+        async with self._session_factory() as session:
+            row = await session.get(
+                PendingClarificationORM,
+                (workspace_id, visitor_id, session_id),
+            )
+            if row is None or (row.expires_at_epoch > 0.0 and row.expires_at_epoch <= now):
+                return None
+            return PendingClarificationRecord(
+                workspace_id=row.workspace_id,
+                visitor_id=row.visitor_id,
+                session_id=row.session_id,
+                topic=row.topic,
+                missing_detail=row.missing_detail,
+                origin_message_id=row.origin_message_id,
+                attempts=row.attempts,
+                language=row.language,  # type: ignore[arg-type]
+                turn_version=row.turn_version,
+                collection_scope=row.collection_scope,
+                expires_at_epoch=row.expires_at_epoch,
+            )
+
+    async def upsert_pending_clarification(
+        self,
+        record: PendingClarificationRecord,
+        *,
+        expected_turn_version: int | None = None,
+    ) -> PendingClarificationRecord | None:
+        """Upsert bounded clarification record with optional optimistic `turn_version` guard."""
+        async with self._session_factory() as session:
+            async with session.begin():
+                row = await session.get(
+                    PendingClarificationORM,
+                    (record.workspace_id, record.visitor_id, record.session_id),
+                )
+                if row is None:
+                    if expected_turn_version is not None and expected_turn_version != 0:
+                        return None
+                    session.add(
+                        PendingClarificationORM(
+                            workspace_id=record.workspace_id,
+                            visitor_id=record.visitor_id,
+                            session_id=record.session_id,
+                            topic=record.topic[:120],
+                            missing_detail=record.missing_detail[:240],
+                            origin_message_id=record.origin_message_id[:128],
+                            attempts=record.attempts,
+                            language=record.language,
+                            turn_version=record.turn_version,
+                            collection_scope=record.collection_scope[:64],
+                            expires_at_epoch=record.expires_at_epoch,
+                        )
+                    )
+                    return record
+
+                if (
+                    expected_turn_version is not None
+                    and row.turn_version != expected_turn_version
+                ):
+                    return None
+                row.topic = record.topic[:120]
+                row.missing_detail = record.missing_detail[:240]
+                row.origin_message_id = record.origin_message_id[:128]
+                row.attempts = record.attempts
+                row.language = record.language
+                row.turn_version = record.turn_version
+                row.collection_scope = record.collection_scope[:64]
+                row.expires_at_epoch = record.expires_at_epoch
+                return record
+
+    async def clear_pending_clarification(
+        self,
+        *,
+        workspace_id: str = "default",
+        visitor_id: str = "",
+        session_id: str,
+    ) -> None:
+        """Remove any active pending clarification for `(workspace_id, visitor_id, session_id)`."""
+        async with self._session_factory() as session:
+            async with session.begin():
+                await session.execute(
+                    delete(PendingClarificationORM).where(
+                        PendingClarificationORM.workspace_id == workspace_id,
+                        PendingClarificationORM.visitor_id == visitor_id,
+                        PendingClarificationORM.session_id == session_id,
+                    )
+                )
+
+    async def list_visitor_execution_traces(
+        self,
+        *,
+        visitor_id: str,
+        session_id: str | None = None,
+        limit: int = 30,
+    ) -> list[ExecutionTraceRead]:
+        """Return execution traces strictly owned by `visitor_id` (empty if visitor_id blank)."""
+        if not visitor_id:
+            return []
+        async with self._session_factory() as session:
+            stmt = (
+                select(ExecutionTraceORM)
+                .where(ExecutionTraceORM.visitor_id == visitor_id)
+                .order_by(ExecutionTraceORM.created_at.desc())
+                .limit(limit)
+            )
+            if session_id:
+                stmt = stmt.where(ExecutionTraceORM.session_id == session_id)
+            rows = (await session.execute(stmt)).scalars().all()
+            return [self._to_execution_trace_read(r) for r in rows]
+
+    async def get_execution_trace_with_owner(
+        self, trace_id: str
+    ) -> tuple[ExecutionTraceRead, str]:
+        """Return `(ExecutionTraceRead, owner_visitor_id)` or raise TraceNotFoundError."""
+        async with self._session_factory() as session:
+            row = await session.get(ExecutionTraceORM, trace_id)
+            if row is None:
+                raise TraceNotFoundError(trace_id)
+            return self._to_execution_trace_read(row), row.visitor_id
+
+    async def enqueue_ingestion_job(
+        self,
+        *,
+        tenant_id: str = "default",
+        collection_id: str,
+        doc_id: str,
+        revision: str,
+        staged: tuple[str, bytes, int, int] | None = None,
+        stage: str = "core_index",
+        max_attempts: int = 3,
+        now_epoch: float = 0.0,
+    ) -> Any:
+        """Idempotently persist an ingestion job keyed by (tenant, collection, doc, rev, stage)."""
+        from app.services.ingestion_jobs import IngestionJobRecord
+
+        ts = float(now_epoch or _utc_now().timestamp())
+        async with self._session_factory() as session:
+            async with session.begin():
+                if self._pg:
+                    await session.execute(text("SELECT pg_advisory_xact_lock(34003)"))
+                existing = (
+                    await session.execute(
+                        select(IngestionJobORM).where(
+                            IngestionJobORM.tenant_id == tenant_id,
+                            IngestionJobORM.collection_id == collection_id,
+                            IngestionJobORM.doc_id == doc_id,
+                            IngestionJobORM.revision == revision,
+                            IngestionJobORM.stage == stage,
+                        )
+                    )
+                ).scalar_one_or_none()
+                if existing is not None:
+                    return self._to_ingestion_job_record(existing, IngestionJobRecord)
+                row = IngestionJobORM(
+                    job_id=f"job_{uuid4().hex[:14]}",
+                    tenant_id=tenant_id,
+                    collection_id=collection_id,
+                    doc_id=doc_id,
+                    revision=revision,
+                    stage=stage,
+                    attempt=0,
+                    max_attempts=max(1, int(max_attempts)),
+                    lease_owner="",
+                    lease_expires_at=0.0,
+                    status="queued",
+                    error_category="",
+                    error_message="",
+                    next_run_after=0.0,
+                    created_at_epoch=ts,
+                    updated_at_epoch=ts,
+                )
+                session.add(row)
+                if staged is not None:
+                    from app.repositories.payload_store import PayloadStorageLimitError
+
+                    filename, data, per_file, aggregate = staged
+                    if len(data) > per_file:
+                        raise PayloadStorageLimitError("Per-file staging cap exceeded.")
+                    # Flush first to serialize capacity checks under SQLite's writer lock.
+                    await session.flush()
+                    total = await session.scalar(
+                        select(func.coalesce(func.sum(IngestionPayloadORM.byte_size), 0))
+                    )
+                    if int(total or 0) + len(data) > aggregate:
+                        raise PayloadStorageLimitError("Aggregate staging cap exceeded.")
+                    session.add(
+                        IngestionPayloadORM(
+                            job_id=row.job_id,
+                            filename=filename[:255],
+                            content_hash=revision,
+                            payload=data,
+                            byte_size=len(data),
+                            created_at_epoch=ts,
+                        )
+                    )
+                return self._to_ingestion_job_record(row, IngestionJobRecord)
+
+    async def get_ingestion_job(self, job_id: str) -> Any:
+        """Fetch an ingestion job by ID, or None if absent."""
+        from app.services.ingestion_jobs import IngestionJobRecord
+
+        async with self._session_factory() as session:
+            row = await session.get(IngestionJobORM, job_id)
+            if row is None:
+                return None
+            return self._to_ingestion_job_record(row, IngestionJobRecord)
+
+    async def list_ingestion_jobs(
+        self,
+        *,
+        doc_id: str | None = None,
+        limit: int = 50,
+    ) -> list[Any]:
+        """List persisted durable ingestion jobs, optionally filtered by `doc_id`."""
+        from app.services.ingestion_jobs import IngestionJobRecord
+
+        async with self._session_factory() as session:
+            stmt = (
+                select(IngestionJobORM)
+                .order_by(IngestionJobORM.created_at_epoch.desc())
+                .limit(limit)
+            )
+            if doc_id is not None:
+                stmt = stmt.where(IngestionJobORM.doc_id == doc_id)
+            rows = (await session.execute(stmt)).scalars().all()
+            return [self._to_ingestion_job_record(r, IngestionJobRecord) for r in rows]
+
+    async def list_runnable_ingestion_jobs(
+        self,
+        *,
+        now_epoch: float,
+        limit: int = 20,
+    ) -> list[Any]:
+        """Return queued/retrying jobs eligible to execute at or before `now_epoch`."""
+        from app.services.ingestion_jobs import IngestionJobRecord
+
+        async with self._session_factory() as session:
+            stmt = (
+                select(IngestionJobORM)
+                .where(
+                    IngestionJobORM.status.in_(("queued", "retrying")),
+                    IngestionJobORM.next_run_after <= now_epoch,
+                )
+                .order_by(IngestionJobORM.created_at_epoch.asc())
+                .limit(limit)
+            )
+            rows = (await session.execute(stmt)).scalars().all()
+            return [self._to_ingestion_job_record(r, IngestionJobRecord) for r in rows]
+
+    async def get_total_ingestion_payload_bytes(self) -> int:
+        async with self._session_factory() as session:
+            res = await session.execute(
+                select(func.coalesce(func.sum(IngestionPayloadORM.byte_size), 0))
+            )
+            return int(res.scalar() or 0)
+
+    async def save_ingestion_payload(
+        self,
+        *,
+        job_id: str,
+        filename: str,
+        content_hash: str,
+        payload: bytes,
+        now_epoch: float,
+    ) -> None:
+        async with self._session_factory() as session:
+            async with session.begin():
+                existing = await session.get(IngestionPayloadORM, job_id)
+                if existing is not None:
+                    existing.filename = filename[:255]
+                    existing.content_hash = content_hash[:128]
+                    existing.payload = payload
+                    existing.byte_size = len(payload)
+                    existing.created_at_epoch = float(now_epoch)
+                else:
+                    session.add(
+                        IngestionPayloadORM(
+                            job_id=job_id,
+                            filename=filename[:255],
+                            content_hash=content_hash[:128],
+                            payload=payload,
+                            byte_size=len(payload),
+                            created_at_epoch=float(now_epoch),
+                        )
+                    )
+
+    async def load_ingestion_payload(self, job_id: str) -> dict[str, Any] | None:
+        async with self._session_factory() as session:
+            row = await session.get(IngestionPayloadORM, job_id)
+            if row is None:
+                return None
+            return {
+                "job_id": row.job_id,
+                "filename": row.filename,
+                "content_hash": row.content_hash,
+                "payload": bytes(row.payload),
+                "byte_size": int(row.byte_size),
+                "created_at_epoch": float(row.created_at_epoch),
+            }
+
+    async def delete_ingestion_payload(self, job_id: str) -> bool:
+        async with self._session_factory() as session:
+            async with session.begin():
+                row = await session.get(IngestionPayloadORM, job_id)
+                if row is None:
+                    return False
+                await session.delete(row)
+                return True
+
+    async def cleanup_orphaned_ingestion_payloads(self) -> int:
+        """Delete staged payloads whose job no longer exists or is completed/cancelled."""
+        async with self._session_factory() as session:
+            async with session.begin():
+                active_ids = set(
+                    (
+                        await session.execute(
+                            select(IngestionJobORM.job_id).where(
+                                IngestionJobORM.status.in_(
+                                    ("queued", "running", "retrying", "quarantined")
+                                )
+                            )
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+                payload_ids = list(
+                    (await session.execute(select(IngestionPayloadORM.job_id))).scalars().all()
+                )
+                removed = 0
+                for pid in payload_ids:
+                    if pid not in active_ids:
+                        await session.execute(
+                            delete(IngestionPayloadORM).where(IngestionPayloadORM.job_id == pid)
+                        )
+                        removed += 1
+                return removed
+
+    async def claim_ingestion_job(
+        self,
+        *,
+        job_id: str,
+        worker_id: str,
+        lease_seconds: float,
+        now_epoch: float,
+    ) -> Any:
+        """Atomically claim a specific job via single conditional SQL UPDATE (zero race)."""
+        from sqlalchemy import or_, update
+
+        from app.services.ingestion_jobs import IngestionJobRecord
+
+        new_exp = float(now_epoch) + max(1.0, float(lease_seconds))
+        async with self._session_factory() as session:
+            async with session.begin():
+                if self._pg:
+                    locked = await session.scalar(
+                        select(IngestionJobORM.job_id)
+                        .where(IngestionJobORM.job_id == job_id)
+                        .with_for_update(skip_locked=True)
+                    )
+                    if locked is None:
+                        return None
+                stmt = (
+                    update(IngestionJobORM)
+                    .where(
+                        IngestionJobORM.job_id == job_id,
+                        or_(
+                            (IngestionJobORM.status.in_(("queued", "retrying")))
+                            & (IngestionJobORM.next_run_after <= float(now_epoch)),
+                            (IngestionJobORM.status == "running")
+                            & (IngestionJobORM.lease_expires_at <= float(now_epoch)),
+                        ),
+                    )
+                    .values(
+                        status="running",
+                        attempt=IngestionJobORM.attempt + 1,
+                        lease_owner=worker_id,
+                        lease_expires_at=new_exp,
+                        updated_at_epoch=float(now_epoch),
+                    )
+                )
+                row = (await session.execute(stmt.returning(IngestionJobORM))).scalar_one_or_none()
+                return (
+                    self._to_ingestion_job_record(row, IngestionJobRecord)
+                    if row is not None
+                    else None
+                )
+
+    async def renew_ingestion_job_lease(
+        self,
+        *,
+        job_id: str,
+        expected_lease_owner: str,
+        expected_attempt: int,
+        lease_seconds: float,
+        now_epoch: float,
+    ) -> bool:
+        """Atomically extend lease_expires_at only if this worker still owns the active attempt."""
+        from sqlalchemy import update
+
+        new_exp = float(now_epoch) + max(1.0, float(lease_seconds))
+        async with self._session_factory() as session:
+            async with session.begin():
+                res = await session.execute(
+                    update(IngestionJobORM)
+                    .where(
+                        IngestionJobORM.job_id == job_id,
+                        IngestionJobORM.status == "running",
+                        IngestionJobORM.lease_expires_at > now_epoch,
+                        IngestionJobORM.lease_owner == expected_lease_owner,
+                        IngestionJobORM.attempt == int(expected_attempt),
+                    )
+                    .values(
+                        lease_expires_at=new_exp,
+                        updated_at_epoch=float(now_epoch),
+                    )
+                )
+                return bool(res.rowcount)
+
+    async def fenced_update_ingestion_job(
+        self,
+        job_id: str,
+        *,
+        expected_lease_owner: str,
+        expected_attempt: int,
+        status: str | None = None,
+        lease_owner: str | None = None,
+        lease_expires_at: float | None = None,
+        error_category: str | None = None,
+        error_message: str | None = None,
+        next_run_after: float | None = None,
+        now_epoch: float | None = None,
+    ) -> Any:
+        """Atomically update job state ONLY if lease_owner and attempt still match."""
+        from sqlalchemy import update
+
+        from app.services.ingestion_jobs import IngestionJobRecord
+
+        values: dict[str, Any] = {}
+        if status is not None:
+            values["status"] = status
+        if lease_owner is not None:
+            values["lease_owner"] = lease_owner
+        if lease_expires_at is not None:
+            values["lease_expires_at"] = float(lease_expires_at)
+        if error_category is not None:
+            values["error_category"] = error_category[:128]
+        if error_message is not None:
+            values["error_message"] = error_message[:500]
+        if next_run_after is not None:
+            values["next_run_after"] = float(next_run_after)
+        if now_epoch is not None:
+            values["updated_at_epoch"] = float(now_epoch)
+        if not values:
+            return await self.get_ingestion_job(job_id)
+
+        async with self._session_factory() as session:
+            async with session.begin():
+                res = await session.execute(
+                    update(IngestionJobORM)
+                    .where(
+                        IngestionJobORM.job_id == job_id,
+                        IngestionJobORM.status == "running",
+                        IngestionJobORM.lease_expires_at > (
+                            now_epoch if now_epoch is not None else time.time()
+                        ),
+                        IngestionJobORM.lease_owner == expected_lease_owner,
+                        IngestionJobORM.attempt == int(expected_attempt),
+                    )
+                    .values(**values)
+                )
+                if not res.rowcount:
+                    return None
+                row = await session.get(IngestionJobORM, job_id)
+                return (
+                    self._to_ingestion_job_record(row, IngestionJobRecord)
+                    if row is not None
+                    else None
+                )
+
+    async def claim_next_ingestion_job(
+        self,
+        *,
+        worker_id: str,
+        now_epoch: float,
+        lease_seconds: float = 60.0,
+        job_id: str | None = None,
+    ) -> Any:
+        """Grant only one worker a due job, including when dispatch races replay."""
+        from sqlalchemy import update
+
+        from app.services.ingestion_jobs import IngestionJobRecord
+
+        jobs = IngestionJobORM
+        due = (jobs.status.in_(("queued", "retrying")), jobs.next_run_after <= now_epoch)
+        if job_id is None:
+            target = (
+                select(jobs.job_id)
+                .where(*due)
+                .order_by(jobs.created_at_epoch, jobs.job_id)
+                .limit(1)
+                .scalar_subquery()
+            )
+        else:
+            target = job_id
+        statement = (
+            update(jobs)
+            .where(*due, jobs.job_id == target)
+            .values(
+                status="running",
+                attempt=jobs.attempt + 1,
+                lease_owner=worker_id,
+                lease_expires_at=now_epoch + max(1.0, lease_seconds),
+                updated_at_epoch=now_epoch,
+            )
+            .returning(jobs)
+            .execution_options(synchronize_session=False)
+        )
+        async with self._session_factory() as session, session.begin():
+            row = (await session.execute(statement)).scalar_one_or_none()
+            return self._to_ingestion_job_record(row, IngestionJobRecord) if row else None
+
+    async def recover_stranded_ingestion_jobs(self, *, now_epoch: float) -> int:
+        """Recover running ingestion jobs whose lease expired at or before `now_epoch`."""
+        recovered = 0
+        async with self._session_factory() as session:
+            async with session.begin():
+                rows = (
+                    await session.execute(
+                        select(IngestionJobORM).where(
+                            IngestionJobORM.status == "running",
+                            IngestionJobORM.lease_expires_at > 0.0,
+                            IngestionJobORM.lease_expires_at <= now_epoch,
+                        )
+                    )
+                ).scalars().all()
+                for row in rows:
+                    row.lease_owner = ""
+                    row.lease_expires_at = 0.0
+                    row.updated_at_epoch = float(now_epoch)
+                    if int(row.attempt) >= int(row.max_attempts):
+                        row.status = "quarantined"
+                        row.error_category = "lease_expired_exhausted"
+                    else:
+                        row.status = "queued"
+                        row.next_run_after = float(now_epoch)
+                    recovered += 1
+        return recovered
+
+    async def update_ingestion_job(
+        self,
+        job_id: str,
+        *,
+        status: str | None = None,
+        attempt: int | None = None,
+        lease_owner: str | None = None,
+        lease_expires_at: float | None = None,
+        next_run_after: float | None = None,
+        error_category: str | None = None,
+        error_message: str | None = None,
+        now_epoch: float | None = None,
+    ) -> Any:
+        """Update fields on an existing durable ingestion job."""
+        from app.services.ingestion_jobs import IngestionJobRecord
+
+        ts = float(now_epoch if now_epoch is not None else _utc_now().timestamp())
+        async with self._session_factory() as session:
+            async with session.begin():
+                row = await session.get(IngestionJobORM, job_id)
+                if row is None:
+                    raise ValueError(f"Unknown ingestion job: {job_id}")
+                if status is not None:
+                    row.status = status
+                if attempt is not None:
+                    row.attempt = int(attempt)
+                if lease_owner is not None:
+                    row.lease_owner = lease_owner
+                if lease_expires_at is not None:
+                    row.lease_expires_at = float(lease_expires_at)
+                if next_run_after is not None:
+                    row.next_run_after = float(next_run_after)
+                if error_category is not None:
+                    row.error_category = error_category
+                if error_message is not None:
+                    row.error_message = error_message
+                row.updated_at_epoch = ts
+                return self._to_ingestion_job_record(row, IngestionJobRecord)
+
+    @staticmethod
+    def _to_ingestion_job_record(row: IngestionJobORM, cls: type[Any]) -> Any:
+        return cls(
+            job_id=row.job_id,
+            tenant_id=row.tenant_id,
+            collection_id=row.collection_id,
+            doc_id=row.doc_id,
+            revision=row.revision,
+            stage=row.stage,
+            attempt=row.attempt,
+            max_attempts=row.max_attempts,
+            lease_owner=row.lease_owner,
+            lease_expires_at=row.lease_expires_at,
+            status=row.status,
+            error_category=row.error_category,
+            error_message=row.error_message,
+            next_run_after=row.next_run_after,
+            created_at_epoch=row.created_at_epoch,
+            updated_at_epoch=row.updated_at_epoch,
+        )
 
     @staticmethod
     def _to_execution_trace_read(row: ExecutionTraceORM) -> ExecutionTraceRead:

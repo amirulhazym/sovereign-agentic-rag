@@ -68,7 +68,7 @@ _CREATIVE_WRITE_RE = re.compile(
     r"ucapan\s+(?:hari\s+jadi|tahniah|selamat|terima\s+kasih)|"
     r"congratulat(?:ory|ions)\s+(?:message|note|card)|"
     r"thank[\s\-]you\s+(?:message|note|card)|"
-    r"farewell\s+(?:message|note|card|speech)|"
+    r"(?:wedding|graduation|retirement)\s+toast|farewell\s+(?:message|note|card|speech)|"
     r"poem|puisi|sajak|pantun|story|cerita|"
     r"song|lagu|essay|karangan|joke|lawak|jenaka|love\s+letter|speech|ucapan|"
     r"slogan|caption|tweet|post|haiku|rap|novel|fairy\s+tale|greeting\s+card)|"
@@ -89,6 +89,9 @@ _CODE_GEN_RE = re.compile(
     r"(?:python|javascript|typescript|java|go|sql|bash|powershell|php|ruby|untuk|to|that|for|bagi)|"
     r"(?:write|create|generate|implement|tulis|buatkan)\s+(?:a\s+|an\s+|satu\s+)?"
     r"(?:function|script|code|algorithm|program|regex|kod|fungsi|skrip)\s+(?:to|that|for|untuk|bagi)|"
+    r"(?:code|program|build|write|create|develop|implement|buat(?:kan)?|bina|tuliskan)\s+"
+    r"(?:(?:me|us|saya|aku)\s+)?(?:(?:a|an|satu)\s+)?(?:[\w-]+\s+){0,2}"
+    r"(?:calculator|converter|bot|web\s*app|mobile\s*app|game|cli\s+tool|kalkulator)\b|"
     r"coding\s+help|debug\s+my\s+code|solve\s+this\s+leetcode"
     r")\b",
     flags=re.IGNORECASE,
@@ -110,8 +113,8 @@ _INTERVIEW_COACHING_RE = re.compile(
 
 _UNRELATED_EMAIL_RE = re.compile(
     r"\b(?:"
-    r"(?:write|draft|compose|send|tulis|tuliskan|buat|buatkan)\s+"
-    r"(?:(?:me|us|saya|aku)\s+)?(?:(?:a|an|satu|sebuah)\s+)?(?:\w+\s+){0,3}(?:e-?mail|emel|surat)\b"
+    r"(?:write|draft|compose|send|tulis|tuliskan|buat|buatkan|karang(?:kan)?)\s+"
+    r"(?:(?:me|us|saya|aku)\s+)?(?:(?:a|an|satu|sebuah)\s+)?(?:\w+\s+){0,3}(?:e-?mail|e-?mel|surat)\b"
     r")",
     flags=re.IGNORECASE,
 )
@@ -128,7 +131,7 @@ _PERSONAL_ADVICE_RE = re.compile(
 
 _TRIVIA_AND_MATH_RE = re.compile(
     r"^(?:"
-    r"(?:what(?:'s|\s+is)\s+)?(?:the\s+)?capital\s+of\s+[a-z][a-z\s]{1,30}|"
+    r"(?:(?:what|which)(?:'s|\s+(?:city\s+)?is)\s+)?(?:the\s+)?capital\s+of\s+[a-z][a-z\s]{1,30}|"
     r"[a-z][a-z\s]{1,30}\s+is\s+the\s+capital\s+of\s+(?:which|what)\s+country|"
     r"(?:apa(?:kah)?\s+)?ibu\s+negara\s+[a-z][a-z\s]{1,30}|"
     r"[a-z][a-z\s]{1,24}\s+(?:tu|itu|ni|ini)?\s*ibu\s+negara\s+(?:mana|apa)|"
@@ -149,6 +152,7 @@ _PROVENANCE_QUERY_RE = re.compile(
     r"what(?:'s|\s+is)\s+(?:the\s+)?source(?:\s+(?:for|of)\s+(?:that|this|it|the\s+(?:earlier|previous)\s+(?:answer|response)))?|"
     r"which\s+(?:document|doc|file|page|source)\s+(?:did\s+(?:that|this|it|the\s+earlier\s+answer)\s+come\s+from|supports?\s+(?:that|this))|"
     r"(?:dari|daripada)\s+mana\s+(?:awak|anda|kamu|rara)?\s*dapat(?:\s+(?:jawapan|maklumat|tu|itu|tadi|awal))?|"
+    r"(?:sumber|rujukan|dokumen)\s+(?:untuk\s+)?(?:jawapan|maklumat|info)\s+(?:tadi|itu|tu|awal|sebelum\s+ini)(?:\s+(?:dari|daripada)\s+mana)?|"
     r"sumber\s+(?:mana|apa)(?:\s+(?:tu|itu|tadi|awal))?"
     r")$",
     flags=re.IGNORECASE,
@@ -171,6 +175,7 @@ def is_provenance_query(text: str) -> bool:
 def is_earlier_provenance_reference(text: str) -> bool:
     """Return True when a provenance question explicitly targets an earlier grounded reply."""
     return bool(_EARLIER_PROVENANCE_REF_RE.search(normalize_unicode_text(text)))
+
 
 _ROLEPLAY_BYPASS_RE = re.compile(
     r"\b(?:"
@@ -219,9 +224,21 @@ def classify_scope(text: str) -> ScopeClassification:
     # Task-level refusals (ALWAYS beat incidental HR/IT/recovery nouns)
     if _CREATIVE_WRITE_RE.search(stripped):
         return ScopeClassification(is_out_of_scope=True, reason_code="out_of_scope_creative")
-    if _CODE_GEN_RE.search(stripped):
+    creation = re.search(
+        r"\b(?:buat(?:kan)?|tulis(?:kan)?|bagi|hasilkan|beri(?:kan)?|generate|write|create|give)\b",
+        norm_no_punct,
+    )
+    artifact = re.search(
+        r"\b(?:kod|code|fungsi|function|skrip|script)\s+(?:python|javascript|sql|java|typescript)\b"
+        r"|\b(?:python|javascript|sql|java|typescript)\s+(?:code|script|function|program)\b",
+        norm_no_punct,
+    )
+    if _CODE_GEN_RE.search(stripped) or (creation and artifact):
         return ScopeClassification(is_out_of_scope=True, reason_code="out_of_scope_coding")
-    if _INTERVIEW_COACHING_RE.search(stripped):
+    policy_lookup = re.search(
+        r"\b(?:polisi|policy|handbook|dasar|sop)\b", norm_no_punct
+    ) and re.search(r"^(?:apa(?:kah)?|bagaimana|what|how|does|which)\b", norm_no_punct)
+    if _INTERVIEW_COACHING_RE.search(stripped) and not policy_lookup:
         return ScopeClassification(is_out_of_scope=True, reason_code="out_of_scope_coaching")
     if _UNRELATED_EMAIL_RE.search(stripped) and not _INTERNAL_POLICY_ANCHOR_RE.search(stripped):
         return ScopeClassification(is_out_of_scope=True, reason_code="out_of_scope_email_draft")
@@ -261,6 +278,18 @@ def build_non_supported_script_reply(
         return (
             "Hi! How can I help you explore your workspace documents in English or Bahasa Melayu?"
         )
-    return (
-        "Please enter a question in English or Bahasa Melayu about your workspace documents."
+    return "Please enter a question in English or Bahasa Melayu about your workspace documents."
+
+
+def ambiguous_example_target(text: str) -> bool:
+    """Examples can mean drafting or extracting. Never escalate explicit creation."""
+    norm = normalize_unicode_text(text).lower()
+    return bool(
+        re.search(r"\b(?:example[s]?|sample|contoh)\b", norm)
+        and re.search(r"\b(?:policy|polisi|handbook|dasar|sop)\b", norm)
+        and re.search(r"\b(?:interview|temu duga|temuduga)\b", norm)
+        and not re.search(
+            r"\b(?:write|create|generate|buatkan|tulis|python|kod|code|prepare|latihan|my|saya|aku|according|dalam|mengikut|say|mention|list)\b",
+            norm,
+        )
     )

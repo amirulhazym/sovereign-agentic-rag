@@ -159,3 +159,36 @@ async def test_sqlite_parent_chunks_populated_during_ingestion(tmp_path: Path) -
         assert len(parents) == 1
         assert parents[0].section_header == "Klausa 4.2"
         assert "bayaran 2x" in parents[0].content
+
+
+def test_graph_ingest_delete_and_outage(tmp_path):
+    from app.repositories.neo4j_graph_repo import InMemoryGraphRepository
+
+    graph = InMemoryGraphRepository()
+    app = create_app(
+        settings=Settings(
+            sqlite_url=f"sqlite+aiosqlite:///{tmp_path}/g.db",
+            graph_extraction_enabled=True,
+            graph_rag_enabled=True,
+        ),
+        graph_repo=graph,
+        vector_repo=InMemoryVectorRepository(),
+        embedding_provider=FakeEmbeddingProvider(dense_dim=16),
+    )
+    with TestClient(app) as client:
+        root = "/api/v1/collections"
+        client.post(root, json={"id": "ops", "name": "Operations"})
+        url = root + "/ops/documents"
+        for name, line in (
+            ("a", "Team Orion owns Node Delta."),
+            ("b", "Node Delta reports to Director Lim."),
+        ):
+            client.post(url, files={"file": (name + ".md", line.encode(), "text/markdown")})
+        assert len(graph._edges) == 2
+        doc = next(iter(graph._edges.values())).provenance.doc_id
+        assert client.delete(url + "/" + doc).is_success
+        assert len(graph._edges) == 1
+        graph.set_unavailable(True)
+        client.post(url, files={"file": ("c.md", b"Alpha owns Beta.", "text/markdown")})
+        assert len(client.get(url).json()) == 2
+        assert all(d["status"].lower() == "ready" for d in client.get(url).json())

@@ -1,8 +1,8 @@
 # Hosting and inference costs
 
-[Rollout instructions](Deployment-Altare.md) · [Evaluation costs](Benchmark-Notes.md) · [Local setup](../README.md#run-locally)
+[Rollout instructions](Deployment-Altare.md) · [PostgreSQL portability plan](Deployment-PostgreSQL-Plan.md) · [Evaluation costs](Benchmark-Notes.md) · [Local setup](../README.md#run-locally)
 
-The reference deployment uses an existing free allocation on Altare Singapore and Vercel Hobby. Check current account eligibility and capacity before creating resources. A zero hosting bill depends on staying within the provider limits.
+The reference deployment uses an existing free allocation on Altare Singapore and Vercel Hobby. Optional distributed Redis (`REDIS_ENABLED=false`) and Neo4j GraphRAG (`GRAPH_RAG_ENABLED=false`) profiles stay disabled by default so single-node reference deployments incur zero external database or queue hosting cost. Check current account eligibility and capacity before creating resources. A zero hosting bill depends on staying within the provider limits.
 
 | Component | Where it runs | Cost boundary |
 | --- | --- | --- |

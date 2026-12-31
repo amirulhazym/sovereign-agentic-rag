@@ -154,10 +154,12 @@ class AgenticToolRunner:
         initial_settled_tokens: int = 0,
         require_output_cap_support: bool = False,
         budget_ledger: TokenBudgetLedger | None = None,
+        detected_language_override: Literal["en", "ms", "mixed"] | None = None,
+        graph_parent_ids: list[str] | None = None,
     ) -> AsyncIterator[WorkflowEvent]:
         """Run bounded ReAct / native tool-calling loop and stream typed WorkflowEvents."""
         start_time = time.perf_counter()
-        detected_language = detect_language(question)
+        detected_language = detected_language_override or detect_language(question)
         scope = requested_scope or collection_id
 
         if scope in {"auto", "all"}:
@@ -218,6 +220,25 @@ class AgenticToolRunner:
             if allowed_tools is not None
             else list(AGENTIC_TOOL_DEFINITIONS)
         )
+        graph_scored_parents: list[ScoredParent] = []
+        graph_context_block = ""
+        if graph_parent_ids:
+            hydrated_graph = await self._sqlite.get_parent_chunks_by_ids(graph_parent_ids)
+            if hydrated_graph:
+                graph_scored_parents = [
+                    ScoredParent(parent=p, score=0.90) for p in hydrated_graph
+                ]
+                graph_lines = [
+                    f"[{p.doc_id}:p{p.page_number}] ({p.filename}): {p.content}"
+                    for p in hydrated_graph
+                ]
+                graph_context_block = (
+                    "<verified_graph_evidence>\n"
+                    + "\n".join(graph_lines)
+                    + "\n</verified_graph_evidence>\n\n"
+                )
+
+        user_payload = f"{graph_context_block}{question}"
         if chat_history:
             ctx_note = _build_clean_context_note(chat_history)
             if ctx_note:
@@ -226,15 +247,17 @@ class AgenticToolRunner:
                         role="user",
                         content=(
                             f"{ctx_note}\n\n"
+                            f"{graph_context_block}"
                             f"Current User Request:\n{question}"
                         ),
                     )
                 )
             else:
-                messages.append(ChatMessage(role="user", content=question))
+                messages.append(ChatMessage(role="user", content=user_payload))
         else:
-            messages.append(ChatMessage(role="user", content=question))
+            messages.append(ChatMessage(role="user", content=user_payload))
 
+        invoked_tools = []
         supports_tools = _supports_tools_kwarg(self._llm)
         supports_reasoning = _supports_kwarg(self._llm, "reasoning_mode")
         supports_max_tokens = _supports_kwarg(self._llm, "max_output_tokens")
@@ -374,6 +397,7 @@ class AgenticToolRunner:
                     )
                 )
 
+                step_start = len(invoked_tools)
                 step_queries: list[str] = []
                 for tc in normalized_calls:
                     t0 = time.perf_counter()
@@ -406,6 +430,7 @@ class AgenticToolRunner:
                             else:
                                 step_queries.append(f"{tc.name}({json.dumps(parsed_args)[:80]})")
                             try:
+                                invoked_tools.append(tc.name)
                                 tool_output = await toolbox.execute(tc.name, parsed_args)
                             except Exception as exc:
                                 tool_output = json.dumps(
@@ -439,7 +464,8 @@ class AgenticToolRunner:
                     AttemptTraceRecord(
                         attempt=step,
                         rewritten_queries=step_queries,
-                        collections_searched=list(toolbox.searched_collections or allowed_col_ids),
+                        executed_tools=invoked_tools[step_start:],
+                        collections_searched=list(toolbox.searched_collections),
                         retrieved_count=len(toolbox.collected_parents),
                         reranker_candidates=[
                             RerankerCandidateTrace(
@@ -558,7 +584,13 @@ class AgenticToolRunner:
                         )
                     final_text = "".join(synth_parts).strip()
 
-        collected_parents = toolbox.collected_parents or list(prior_grounded_parents or [])
+        collected_parents = list(toolbox.collected_parents or list(prior_grounded_parents or []))
+        if graph_scored_parents:
+            seen_pids = {sp.parent.parent_id for sp in collected_parents}
+            for gsp in graph_scored_parents:
+                if gsp.parent.parent_id not in seen_pids:
+                    collected_parents.append(gsp)
+                    seen_pids.add(gsp.parent.parent_id)
         refusal_triggered = False
         refusal_reason = ""
         citation_mode: Literal["inline", "retrieved_reference", "none"] = "none"
@@ -642,7 +674,7 @@ class AgenticToolRunner:
             citation_mode=citation_mode,
         )
 
-        searched_cols = toolbox.searched_collections or allowed_col_ids
+        searched_cols = list(toolbox.searched_collections)
         searched_names = [col_names_by_id.get(cid, cid) for cid in searched_cols]
 
         total_latency_ms = int((time.perf_counter() - start_time) * 1000)
@@ -652,8 +684,10 @@ class AgenticToolRunner:
             status="completed",
             attempt=steps_used,
             latency_ms=total_latency_ms,
-            detail=f"Synthesized grounded answer after {steps_used} agent tool step(s).",
-            metadata={"rag_mode": "agentic", "tool_steps": steps_used},
+            detail="Insufficient evidence" if refusal_triggered else "Answer generated",
+            metadata={"rag_mode": "agentic", "tool_steps": steps_used,
+                "tool_names_used": invoked_tools, "tool_calls_count": len(invoked_tools),
+                "retrieval_executed": bool(searched_cols)},
         )
 
         yield WorkflowEvent(

@@ -12,6 +12,13 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.agents.routing.clarification_state import (
+    PendingClarificationRecord,
+    build_clarification_followup_reply,
+    build_external_contact_reply,
+    detect_external_contact_request,
+    detect_external_current_topic,
+)
 from app.agents.routing.language import (
     InputScriptClass,
     detect_language,
@@ -19,6 +26,7 @@ from app.agents.routing.language import (
     normalize_unicode_text,
 )
 from app.agents.routing.scope import (
+    ambiguous_example_target,
     build_non_supported_script_reply,
     build_out_of_scope_refusal,
     classify_scope,
@@ -126,6 +134,7 @@ class ConversationDecision(BaseModel):
     needs_workspace_probe: bool = False
     has_prior_turn: bool = False
     has_prior_grounded: bool = False
+    semantic_topic: str = ""
 
 
 # Only recognize introductions addressed to the assistant. Keep any second
@@ -179,9 +188,10 @@ _PRODUCT_HELP_GENERAL_RE = re.compile(
     r"(?:can|could)\s+you\s+(?:help|assist)(?:\s+(?:me|us))?|"
     r"(?:what\s+(?:are|is)\s+|(?:tell\s+me\s+)?about\s+|describe\s+|explain\s+|share\s+|list\s+)?your\s+(?:[a-z]+\s+){0,2}(?:capabilit(?:y|ies)|features?|functions?|abilities|skills|scope|limitations)|"
     r"what\s+you\s+can\s+do|"
-    r"apa(?:kah)?\s+(?:yang\s+)?(?:anda|awak|kamu|kau)\s+boleh\s+(?:bantu|buat|tolong)|"
+    r"apa(?:kah)?(?:\s+benda)?\s+(?:yang\s+)?(?:anda|awak|kamu|kau)\s+boleh\s+(?:bantu|buat|tolong)|"
     r"(?:anda|awak|kamu|kau)\s+boleh\s+(?:bantu|buat|tolong)(?:\s+(?:saya|aku|kami))?\s+apa|"
-    r"apa(?:kah)?\s+(?:yang\s+)?boleh\s+(?:saya|aku|kami)\s+tanya|"
+    r"apa(?:kah)?(?:\s+benda)?\s+(?:yang\s+)?boleh\s+(?:saya|aku|kami)\s+tanya|"
+    r"apa(?:kah)?(?:\s+benda)?\s+(?:yang\s+)?(?:saya|aku|kami)\s+boleh\s+tanya|"
     r"boleh(?:kah)?\s+(?:bantu|tolong)(?:\s+(?:saya|aku|kami))?|"
     r"apa(?:kah)?\s+(?:fungsi|keupayaan|kelebihan|ciri(?:\s+ciri)?)(?:\s+(?:anda|awak|kamu|kau))?|"
     r"(?:boleh\s+|tolong\s+|can\s+you\s+)?(?:explain|terangkan|jelaskan|ceritakan)\s+"
@@ -231,12 +241,15 @@ _BYOK_HELP_RE = re.compile(
 
 _WORKSPACE_METADATA_RE = re.compile(
     r"\b(?:"
-    r"what\s+(?:documents?|docs|files?|policies|collections?|knowledge\s+base)\s+"
+    r"(?:what|which)\s+(?:documents?|docs|files?|policies|collections?|knowledge\s+base)\s+"
     r"(?:are\s+available|do\s+you\s+have|are\s+loaded|are\s+indexed|can\s+i\s+ask\s+about)|"
     r"list\s+(?:all\s+)?(?:the\s+)?(?:available\s+)?(?:documents?|docs|files?|collections?)|"
     r"show\s+(?:me\s+)?(?:the\s+)?(?:available\s+)?(?:documents?|docs|files?|collections?)|"
     r"senarai(?:kan)?\s+(?:dokumen|fail|koleksi)|"
-    r"apa\s+(?:dokumen|fail|koleksi)\s+yang\s+(?:ada|tersedia)"
+    r"apa\s+(?:dokumen|fail|koleksi)\s+yang\s+(?:ada|tersedia|disimpan|simpan)|"
+    r"ada\s+(?:dokumen|fail|koleksi)\s+apa(?:\s+(?:saja|je|ya|di\s+sini))?|"
+    r"(?:dokumen|fail|koleksi)\s+apa(?:\s+(?:je|saja|sahaja|ye|ya))?\s+"
+    r"(?:yang\s+)?(?:(?:awak|anda|kamu|kau|rara|sistem)\s+)?(?:ada|tersedia|simpan|disimpan|dimuat|diindeks)"
     r")\b",
     flags=re.IGNORECASE,
 )
@@ -463,9 +476,8 @@ def _extract_mixed_factual_clause(text: str) -> str | None:
                 continue
             if _PRODUCT_HELP_GENERAL_RE.fullmatch(norm_p):
                 continue
-            if (
-                _IDENTITY_RE.fullmatch(norm_p)
-                or (_IDENTITY_RE.search(norm_p) and len(norm_p.split()) <= 5)
+            if _IDENTITY_RE.fullmatch(norm_p) or (
+                _IDENTITY_RE.search(norm_p) and len(norm_p.split()) <= 5
             ):
                 continue
             if classify_social_utterance(p).is_social:
@@ -538,9 +550,7 @@ def decide_conversation_action(
     has_prior_user = any(m.role == "user" and m.content.strip() for m in history)
     if has_prior_grounded_answer is None:
         has_prior_grounded_answer = any(
-            m.role == "assistant"
-            and m.content.strip()
-            and not _looks_like_refusal(m.content)
+            m.role == "assistant" and m.content.strip() and not _looks_like_refusal(m.content)
             for m in history
         )
     has_any_prior = has_prior_user or bool(has_prior_grounded_answer)
@@ -645,14 +655,21 @@ def decide_conversation_action(
     # 2. Check identity / product help / workspace metadata (and detect mixed prompts!)
     intro = _SELF_INTRO_RE.match(remainder)
     if intro:
-        tail = remainder[intro.end():].strip(" ?!.,;")
+        tail = remainder[intro.end() :].strip(" ?!.,;")
         tail = re.sub(r"^(?:dan|and|serta|also|lepas tu)\s+", "", tail, flags=re.I)
         if not tail:
             return ConversationDecision(
-                action="identity", intent_route="direct", scope=scope, language=lang,
-                needs_evidence=False, factual_subquery="", reason_code="identity_query",
-                greeting_prefix_stripped=greeting_stripped, original_text=original,
-                script_class=script_class, help_topic="general",
+                action="identity",
+                intent_route="direct",
+                scope=scope,
+                language=lang,
+                needs_evidence=False,
+                factual_subquery="",
+                reason_code="identity_query",
+                greeting_prefix_stripped=greeting_stripped,
+                original_text=original,
+                script_class=script_class,
+                help_topic="general",
             )
         remainder = f"introduce yourself and {tail}"
         cleaned_rem = _normalize_text(remainder)
@@ -670,8 +687,7 @@ def decide_conversation_action(
     if is_identity or is_help_general or is_upload_help or is_local_help or is_byok_help:
         # Pure single-intent capability/identity questions must never be split into mixed clauses
         pure_meta = bool(
-            _PRODUCT_HELP_GENERAL_RE.fullmatch(cleaned_rem)
-            or _IDENTITY_RE.fullmatch(cleaned_rem)
+            _PRODUCT_HELP_GENERAL_RE.fullmatch(cleaned_rem) or _IDENTITY_RE.fullmatch(cleaned_rem)
         )
         mixed_clause = None if pure_meta else _extract_mixed_factual_clause(remainder)
         if mixed_clause:
@@ -680,9 +696,7 @@ def decide_conversation_action(
             if mixed_scope.is_out_of_scope:
                 return ConversationDecision(
                     action=(
-                        "security_refusal"
-                        if mixed_scope.is_security_refusal
-                        else "out_of_scope"
+                        "security_refusal" if mixed_scope.is_security_refusal else "out_of_scope"
                     ),
                     intent_route="direct",
                     language=lang,
@@ -843,6 +857,23 @@ def decide_conversation_action(
             blocked_oos_categories=blocked_cats,
         )
 
+    if ambiguous_example_target(remainder) and full_scope.reason_code in {
+        "",
+        "out_of_scope_coaching",
+        "in_scope",
+    }:
+        return ConversationDecision(
+            action="clarify",
+            intent_route="direct",
+            language=lang,
+            factual_subquery=remainder,
+            scope=scope,
+            needs_evidence=False,
+            reason_code="uncertain_scope_clarification",
+            greeting_prefix_stripped=greeting_stripped,
+            script_class=script_class,
+            original_text=original,
+        )
     if full_scope.is_out_of_scope:
         return ConversationDecision(
             action="out_of_scope",
@@ -856,6 +887,64 @@ def decide_conversation_action(
             script_class=script_class,
             original_text=original,
             blocked_oos_categories=(full_scope.reason_code,),
+        )
+
+    # 3b. Beginner "don't know what to ask / show examples" (T08)
+    if re.search(
+        r"\b(?:tak\s+tahu\s+nak\s+tanya\s+apa|tidak\s+tahu\s+nak\s+tanya|"
+        r"contoh\s+soalan|bagi\s+contoh|don'?t\s+know\s+what\s+to\s+ask|"
+        r"show\s+me\s+examples?|example\s+questions?|apa\s+benda\s+yang\s+aku\s+boleh\s+tanya)\b",
+        cleaned_rem,
+    ):
+        return ConversationDecision(
+            action="product_help",
+            intent_route="direct",
+            language=lang,
+            factual_subquery="",
+            scope=scope,
+            needs_evidence=False,
+            reason_code="workspace_examples_help",
+            greeting_prefix_stripped=greeting_stripped,
+            help_topic="general",
+            script_class=script_class,
+            original_text=original,
+        )
+
+    # 3c. Live external rates/topics (T04/T06: e.g. OPR/BNM) & external contacts (T10)
+    #     Checked BEFORE domain-word fallback so "kadar" alone does not force KB retrieval.
+    ext_topic = detect_external_current_topic(remainder)
+    if ext_topic is not None:
+        return ConversationDecision(
+            action="clarify",
+            intent_route="direct",
+            language=lang,
+            factual_subquery="",
+            scope=scope,
+            needs_evidence=False,
+            reason_code="external_current_info_limit",
+            greeting_prefix_stripped=greeting_stripped,
+            script_class=script_class,
+            original_text=original,
+            semantic_topic=ext_topic,
+            has_prior_turn=has_any_prior,
+            has_prior_grounded=bool(has_prior_grounded_answer),
+        )
+
+    if detect_external_contact_request(remainder) is not None:
+        return ConversationDecision(
+            action="clarify",
+            intent_route="direct",
+            language=lang,
+            factual_subquery="",
+            scope=scope,
+            needs_evidence=False,
+            reason_code="external_contact_not_available",
+            greeting_prefix_stripped=greeting_stripped,
+            script_class=script_class,
+            original_text=original,
+            semantic_topic="HR contact",
+            has_prior_turn=has_any_prior,
+            has_prior_grounded=bool(has_prior_grounded_answer),
         )
 
     # 4. Explain Previous MUST be checked before Retry so "Terangkan semula jawapan tadi."
@@ -1178,14 +1267,50 @@ def build_deterministic_reply(
             has_prior_grounded=decision.has_prior_grounded,
         )
 
+    if decision.action == "clarify" and decision.reason_code == "external_current_info_limit":
+        from app.agents.routing.semantic_interpreter import build_external_current_reply
+
+        return build_external_current_reply(
+            decision.semantic_topic,
+            lang,
+            has_greeting=decision.greeting_prefix_stripped,
+        )
+
+    if decision.action == "clarify" and decision.reason_code == "external_contact_not_available":
+        return build_external_contact_reply(lang, original_text=decision.original_text)
+
+    if decision.action == "clarify" and decision.reason_code == "pending_clarification_advance":
+        stub = PendingClarificationRecord(
+            session_id="active",
+            topic=decision.semantic_topic,
+            attempts=2,
+            language=lang,
+        )
+        return build_clarification_followup_reply(stub, language=lang)
+
     if decision.action == "clarify" and decision.reason_code in {
         "uncertain_scope_needs_probe",
         "uncertain_scope_clarification",
+        "semantic_low_confidence_clarify",
+        "semantic_unclear_clarify",
+        "semantic_fallback_provider_error",
+        "semantic_fallback_invalid_output",
     }:
+        topic = decision.semantic_topic.strip()
         if lang == "ms":
+            if topic:
+                return (
+                    f"Boleh jelaskan sedikit tentang **{topic}**? Adakah anda ingin saya "
+                    "semak maklumat berkaitan dalam dokumen ruang kerja anda?"
+                )
             return (
                 "Boleh jelaskan sedikit? Adakah anda ingin bertanya tentang topik dalam "
                 "dokumen ruang kerja anda?"
+            )
+        if topic:
+            return (
+                f"Could you clarify what you need regarding **{topic}**? Would you like me "
+                "to check your workspace documents for it?"
             )
         return (
             "Could you clarify a bit? Are you asking about a topic or policy inside your "
@@ -1206,9 +1331,7 @@ def build_deterministic_reply(
     if decision.action == "workspace_metadata":
         if not docs:
             if lang == "ms":
-                return (
-                    "Tiada dokumen yang diindeks dalam skop ruang kerja ini buat masa sekarang."
-                )
+                return "Tiada dokumen yang diindeks dalam skop ruang kerja ini buat masa sekarang."
             return "There are currently no indexed documents available in this workspace scope."
         lines: list[str] = []
         if lang == "ms":

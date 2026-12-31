@@ -46,6 +46,14 @@ _FTS_STOPWORDS = frozenset(
         "those",
         "about",
         "into",
+        "please",
+        "thanks",
+        "thank",
+        "hello",
+        "today",
+        "current",
+        "latest",
+        "now",
         "apa",
         "apakah",
         "berapa",
@@ -57,12 +65,42 @@ _FTS_STOPWORDS = frozenset(
         "dalam",
         "pada",
         "saya",
+        "aku",
         "anda",
         "awak",
+        "kau",
+        "kamu",
         "boleh",
         "tidak",
         "tak",
         "ada",
+        "hai",
+        "helo",
+        "salam",
+        "tolong",
+        "sila",
+        "pasal",
+        "tentang",
+        "mengenai",
+        "semasa",
+        "terkini",
+        "sekarang",
+        "bagitau",
+        "beritahu",
+        "tahu",
+        "kan",
+        "sikit",
+        "saja",
+        "nak",
+        "mau",
+        "mahu",
+        "punya",
+        "kadar",
+        "hari",
+        "ini",
+        "itu",
+        "jadi",
+        "selamat",
     }
 )
 
@@ -234,6 +272,20 @@ async def query_workspace_relevance(
             f"WHERE workspace_docs_fts MATCH :q{scope_clause} "
             "ORDER BY rank ASC LIMIT :limit"
         )
+        pg = conn.dialect.name == "postgresql"
+        if pg:
+            terms = safe_fts.replace('"', '').split(" OR ")
+            params.pop("q")
+            expressions = []
+            for i, term in enumerate(terms):
+                params[f"term{i}"] = term
+                expressions.append(f"plainto_tsquery('simple', :term{i})")
+            tsquery = "(" + " || ".join(expressions) + ")"
+            sql = (
+                "SELECT doc_id, collection_id, filename, ts_rank(tokens, "
+                f"{tsquery}) AS rank FROM workspace_docs_fts "
+                f"WHERE tokens @@ {tsquery}{scope_clause} ORDER BY rank DESC, doc_id LIMIT :limit"
+            )
         try:
             rows = (await conn.execute(text(sql), params)).all()
             hits = [
@@ -247,11 +299,12 @@ async def query_workspace_relevance(
             ]
             return WorkspaceProbeResult(
                 hits=hits,
-                backend="fts5",
+                backend="tsvector" if pg else "fts5",
                 latency_ms=max(int((time.perf_counter() - t0) * 1000), 0),
             )
         except Exception:
-            pass
+            if pg:
+                raise
 
     # Fallback: normalized LIKE match against documents table metadata
     terms = [

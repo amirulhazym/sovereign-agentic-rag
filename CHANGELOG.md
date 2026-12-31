@@ -6,6 +6,36 @@ This project uses a Keep a Changelog-inspired structure. The standalone evaluati
 
 ## [Unreleased]
 
+## [3.4.0] - 2026-12-30 (Release Candidate - Not Yet Deployed)
+
+Consolidated RC branch `feat/v340-final-rc` off `main @ 6f9463b` (reconciling stacked draft PRs [#11](https://github.com/amirulhazym/sovereign-agentic-rag/pull/11)-[#15](https://github.com/amirulhazym/sovereign-agentic-rag/pull/15)). Serving version `3.4.0` (`backend/app/core/config.py`); standalone `eval/` remains `0.2.0`. Production currently remains on `v3.3.0` pending owner authorization.
+
+### Added
+- Monotonic `StageSpan` instrumentation (`TelemetryRecorder`, `compute_non_overlapping_wall_ms`, switchable `TELEMETRY_SPANS_ENABLED`), single terminal SSE guarantee, `asyncio.shield` disconnect/cancel budget reconciliation, and frontend stream timing helper (`frontend/src/lib/stream-metrics.ts`).
+- Provider-neutral structured `SemanticIntentInterpreter` (`backend/app/agents/routing/semantic_interpreter.py`) supporting `SEMANTIC_ROUTING_MODE` (`deterministic`, `hybrid` [default], `semantic_first`) with explicit 9-key JSON schema prompt, Ollama JSON schema `format`, strict `extra="forbid"` output schema, untrusted `<untrusted_*>` user-role delimiting, zero bound tools, foreign `refers_to_turn` stripping, and strict `LOCAL_ONPREM` cloud-fallback prohibition.
+- Bounded persistent clarification state (`pending_clarifications` table + `backend/app/agents/routing/clarification_state.py`) keyed by `(workspace_id, visitor_id, session_id)` with optimistic `turn_version` guard, TTL expiry, and reviewed acronym glossary (`OPR`, `BNM`, `SBR`) preventing repeated OPR clarification loops and fabricated external contacts.
+- Dynamic authorized workspace discovery endpoint `GET /api/v1/workspace/discovery` (`backend/app/services/discovery.py`) with `Cache-Control: private, no-store`, revision-hashed beginner and technical starter questions gated strictly on active `READY` documents (never surfacing PDPA starters when no PDPA doc is `READY`), zero LLM calls on page load, plus `"Explore documents"` and `"Show me examples"` UI actions.
+- Role-aware Public Read-Only Studio projection (`backend/app/services/studio_projection.py` + 5 `/api/v1/studio/public/*` routes with `Cache-Control: private, no-store`) exposing authorized `READY` documents, page previews, published evaluation summaries, and strictly visitor-isolated sanitized traces without requiring Admin PIN.
+- Server-derived immutable `AccessContext` (`backend/app/core/access_context.py`), narrow storage protocols (`backend/app/repositories/protocols.py`), replaceable `PayloadStoreProtocol` + `SQLitePayloadStore` (`backend/app/repositories/payload_store.py`, additive `ingestion_payloads` table), additive SQLite `ingestion_jobs` table, and restartable `DurableIngestionExecutor` (`backend/app/services/ingestion_jobs.py`) with atomic SQLite job claim, stale-worker attempt fencing, periodic lease renewal, >20 job pagination, bounded background recovery loop with graceful lifespan shutdown, bounded retry quarantine, and delete/revise cancellation.
+- Optional feature-flagged adapters (both `OFF` by default; standard SQLite+Qdrant deployments do not require them):
+  - `RedisJobQueue` + fail-closed `RedisDistributedQuotaStore` (`REDIS_ENABLED=false`) with atomic Lua `EVAL` hourly & daily per-IP limits, global spend cap, `TurnUsageLedger` settlement, and `RATE_LIMIT_ENABLED=false` enterprise bypass.
+  - Optional Neo4j traversal and deterministic relation projection with source checks in both retrieval modes. Graph reads and writes are disabled by default.
+- Optional [PostgreSQL profile](docs/Deployment-PostgreSQL-Plan.md) for isolated trials. SQLite WAL remains the default.
+
+### Changed
+- Split pure `prepare_preflight()` from cost-bearing stage reservations (`TurnUsageLedger` + atomic `areserve_stage_spend`), enforcing one logical `usage_id` per turn, idempotent replays, concurrency cap enforcement, and rejecting `zero_deterministic` exemptions whenever a paid semantic classifier runs.
+- Improved multi-collection `AgenticToolBox._hybrid_search` with fair round-robin interleaving before the 20-parent cap, single dense+sparse embedding reuse across collections, request-local memoization, conditional 2nd rerank pass (`top_pass1_score < tau_high`), re-verified authorization before hydration, and per-collection timeout reporting (`search_incomplete`, `timed_out_collections`).
+- Upgraded provenance resolution (`T15`) so `"where did you get that?"` resolves the prior substantive grounded answer across brief thank-you turns while refusing stale citations after out-of-scope refusals or deleted/revoked documents.
+- Expanded Malay workspace metadata detection (`"ada dokumen apa"`) and FTS5 stopword filtering with verified `LIKE` fallback.
+
+### Fixed
+- Fixed `V331-F02` in `frontend/src/lib/turn-outcome.ts` and `ChatApp.tsx`: `"Fallback applied"` now renders strictly when `fallbackApplied === true`, showing searched collection count and tool count independently.
+- Prevented repeated generic clarification loops on OPR follow-ups (`T04`/`T05`) and prevented stale or deleted ingestion jobs from resurrecting removed documents (`T20`).
+
+### Security
+- Preserved `require_studio_auth` on all admin `/api/v1/studio/*` management routes; Public Studio enforces visitor-only trace ownership (`403` on foreign/anonymous trace IDs) and explicit field allowlists excluding prompts, hidden reasoning, raw tool payloads, and secrets.
+- Enforced strict parameterized read-only Cypher templates and `ALLOWED_RELATION_TYPES` on the optional GraphRAG adapter (never executing model-authored Cypher) and credential redaction (`redact_redis_url`) on Redis URIs.
+
 ## [3.3.0] - 2026-12-28
 
 Consolidated through [PR #7](https://github.com/amirulhazym/sovereign-agentic-rag/pull/7) and [PR #9](https://github.com/amirulhazym/sovereign-agentic-rag/pull/9) (`main` merge commit [`0d0f860`](https://github.com/amirulhazym/sovereign-agentic-rag/commit/0d0f860e05925fc042e2a5b12886eacb9df9d706)). Serving version `3.3.0` (`backend/app/core/config.py`).

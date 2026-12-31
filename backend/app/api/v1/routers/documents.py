@@ -6,6 +6,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, File, Response, UploadF
 
 from app.core.config import Settings
 from app.core.dependencies import (
+    get_ingestion_executor,
     get_ingestion_service,
     get_settings,
     get_sqlite_repo,
@@ -23,6 +24,7 @@ from app.schemas.workspace import (
 )
 from app.services.chunking import HierarchicalChunker
 from app.services.ingestion import DocumentIngestionService, UploadDispatchResult
+from app.services.ingestion_jobs import DurableIngestionExecutor
 
 router = APIRouter(prefix="/api/v1", tags=["documents"])
 
@@ -40,9 +42,10 @@ async def upload_document(
     response: Response,
     file: Annotated[UploadFile, File(...)],
     ingestion_service: Annotated[DocumentIngestionService, Depends(get_ingestion_service)],
+    ingestion_executor: Annotated[DurableIngestionExecutor, Depends(get_ingestion_executor)],
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> UploadDispatchResult:
-    """Validate size & SHA-256 deduplicate upload, dispatching CPU parsing via BackgroundTasks."""
+    """Validate size & SHA-256 deduplicate upload, dispatching durable job via BackgroundTasks."""
     file_bytes = await file.read(settings.max_upload_bytes + 1)
     if len(file_bytes) > settings.max_upload_bytes:
         raise PayloadTooLargeError(settings.max_upload_bytes)
@@ -56,12 +59,16 @@ async def upload_document(
         response.status_code = status.HTTP_200_OK
         return result
 
-    background_tasks.add_task(
-        ingestion_service.process_document,
-        doc_id=result.document.doc_id,
+    job = await ingestion_executor.enqueue(
         collection_id=collection_id,
+        doc_id=result.document.doc_id,
+        revision=result.document.content_hash,
         filename=filename,
         file_bytes=file_bytes,
+    )
+    background_tasks.add_task(
+        ingestion_executor.resume_job,
+        job_id=job.job_id,
     )
     return result
 
@@ -73,6 +80,7 @@ async def upload_document(
     summary="Delete document from both Qdrant vector index and SQLite storage",
 )
 async def delete_document(
+    ingestion_service: Annotated[DocumentIngestionService, Depends(get_ingestion_service)],
     collection_id: str,
     doc_id: str,
     sqlite_repo: Annotated[SQLiteRepository, Depends(get_sqlite_repo)],
@@ -81,6 +89,7 @@ async def delete_document(
     """Remove all ChildChunk vectors from Qdrant and cascade-delete SQLite document & parents."""
     await sqlite_repo.delete_document(collection_id, doc_id)
     await vector_repo.delete_document(collection_id, doc_id)
+    await ingestion_service.prune_graph(collection_id, doc_id)
     return DeleteResourceResponse(deleted=True, resource_id=doc_id)
 
 

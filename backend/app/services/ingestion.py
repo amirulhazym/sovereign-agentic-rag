@@ -39,6 +39,17 @@ class UploadDispatchResult(BaseModel):
 class DocumentIngestionService:
     """Deep module orchestrating deduplication, PyMuPDF4LLM parsing, chunking, and indexing."""
 
+    projection_repo = None
+
+    async def prune_graph(self, collection_id, doc_id):
+        if self.projection_repo is not None:
+            try:
+                await self.projection_repo.delete_document_edges(
+                    tenant_id="default", collection_id=collection_id, doc_id=doc_id
+                )
+            except Exception:
+                logger.warning("Optional graph cleanup unavailable")
+
     def __init__(
         self,
         *,
@@ -134,13 +145,23 @@ class DocumentIngestionService:
             ]
             await self._vectors.upsert_chunks(upserts)
 
-            return await self._sqlite.update_document_status(
+            ready = await self._sqlite.update_document_status(
                 doc_id,
                 DocumentStatus.READY,
                 language=detected_lang,
                 page_count=len(pages),
                 chunk_count=len(children),
             )
+            if self.projection_repo is not None:
+                try:
+                    from app.services.graph_projection import project_document
+
+                    await asyncio.wait_for(project_document(
+                        self.projection_repo, collection_id, doc_id, ready.content_hash, parents
+                    ),timeout=15)
+                except Exception:
+                    logger.warning("Optional graph projection unavailable")
+            return ready
         except Exception as exc:
             logger.exception("Ingestion failed for doc_id=%s (%s)", doc_id, filename)
             return await self._sqlite.update_document_status(

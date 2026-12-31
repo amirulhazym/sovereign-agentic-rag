@@ -157,7 +157,7 @@ async def test_local_onprem_adapter_uses_native_api_chat_with_think_false() -> N
         path0, body0 = captured_requests[0]
         assert path0 == "/api/chat"
         assert body0["think"] is False
-        assert body0["format"] == "json"
+        assert body0["format"] == _RouterDecision.model_json_schema()
         assert body0["options"]["temperature"] == 0.0
         assert body0["options"]["num_ctx"] == 8192
         assert "/no_think" in body0["messages"][-1]["content"]

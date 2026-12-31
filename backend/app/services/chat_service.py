@@ -1,5 +1,7 @@
 """Orchestrates chat session memory, auto-routing, dual-mode streaming, and trace persistence."""
 
+import asyncio
+import contextlib
 import logging
 import re
 import time
@@ -28,6 +30,11 @@ from app.agents.nodes import (
     is_greeting_only,
     is_retry_cue,
 )
+from app.agents.routing.clarification_state import (
+    DEFAULT_CLARIFICATION_TTL_SECONDS,
+    PendingClarificationRecord,
+    matches_pending_topic,
+)
 from app.agents.routing.decision_contract import (
     ConversationPolicyDecision,
     build_policy_decision,
@@ -36,6 +43,11 @@ from app.agents.routing.scope import (
     build_out_of_scope_refusal,
     is_earlier_provenance_reference,
 )
+from app.agents.routing.semantic_interpreter import (
+    SemanticIntentInterpreter,
+    SemanticRoutingMode,
+    map_semantic_to_decision,
+)
 from app.core.exceptions import (
     AppError,
     CollectionNotFoundError,
@@ -43,7 +55,7 @@ from app.core.exceptions import (
     ProviderUnavailableError,
     SessionNotFoundError,
 )
-from app.core.rate_limiter import InMemoryIPRateLimiter
+from app.core.rate_limiter import InMemoryIPRateLimiter, TurnUsageLedger
 from app.core.security import SecurityManager, redact_sensitive_text
 from app.providers.base import ChatMessage, LLMProvider, estimate_llm_cost_usd
 from app.providers.embeddings import EmbeddingProvider, RerankerProvider, ScoredParent
@@ -63,7 +75,7 @@ from app.schemas.chat import (
     ResponseSegment,
     TokenEventPayload,
 )
-from app.schemas.telemetry import StageTelemetry
+from app.schemas.telemetry import StageTelemetry, TelemetryRecorder
 from app.schemas.workspace import (
     ChatMessageRead,
     CollectionRead,
@@ -85,6 +97,7 @@ class PriorTurnContext:
     prior_last_assistant_provenance: str = ""
     prior_last_assistant_citations: list[dict[str, Any]] = field(default_factory=list)
     prior_last_assistant_source_message_id: str | None = None
+    prior_last_turn_was_brief_gratitude: bool = False
     prior_substantive_question: str = ""
     prior_turn_failed_or_refused: bool = False
     prior_turn_was_out_of_scope: bool = False
@@ -103,7 +116,39 @@ class PreparedChatTurn:
     persist_session: bool = True
     router_ms: int | None = None
     workspace_probe_ms: int | None = None
+    semantic_ms: int | None = None
+    semantic_fallback_reason: str | None = None
     policy: ConversationPolicyDecision | None = None
+    requires_semantic_interpretation: bool = False
+    valid_session_message_ids: set[str] = field(default_factory=set)
+    prior_collection_id: str = ""
+    pending_clarification: PendingClarificationRecord | None = None
+
+
+def verified_paths_from_parents(paths, authorized_parents, ready_revisions):
+    """Keep a path only if every supporting page belongs to its current document."""
+    ids: dict[str, None] = {}
+    count = 0
+    for path in paths:
+        edges = path.get("edges") or []
+        if not edges:
+            continue
+        for edge in edges:
+            parent = authorized_parents.get(edge.get("chunk_id"))
+            if (
+                not parent
+                or parent.doc_id != edge.get("doc_id")
+                or parent.collection_id != edge.get("collection_id")
+                or parent.page_number != edge.get("page_number")
+                or not edge.get("revision")
+                or ready_revisions.get(parent.doc_id) != edge["revision"]
+            ):
+                break
+        else:
+            count += 1
+            for edge in edges:
+                ids[edge["chunk_id"]] = None
+    return count, list(ids)
 
 
 def format_sse(event_name: str, payload: BaseModel) -> str:
@@ -254,6 +299,11 @@ class ChatService:
         agentic_reasoning_mode: Literal["auto", "disabled", "enabled"] = "auto",
         fast_rag_reasoning_max_effort: Literal["low", "high", "max"] = "high",
         agentic_reasoning_max_effort: Literal["low", "high", "max"] = "high",
+        monotonic_clock: Callable[[], float] = time.perf_counter,
+        telemetry_spans_enabled: bool = True,
+        semantic_routing_mode: SemanticRoutingMode = "hybrid",
+        graph_augmentation_service: Any | None = None,
+        redis_quota_store: Any | None = None,
     ) -> None:
         self._sqlite = sqlite_repo
         self._vectors = vector_repo
@@ -272,6 +322,12 @@ class ChatService:
         self._agentic_reasoning_mode = agentic_reasoning_mode
         self._fast_reasoning_max_effort = fast_rag_reasoning_max_effort
         self._agentic_reasoning_max_effort = agentic_reasoning_max_effort
+        self._clock = monotonic_clock
+        self._telemetry_spans_enabled = telemetry_spans_enabled
+        self._semantic_routing_mode: SemanticRoutingMode = semantic_routing_mode
+        self._semantic_interpreter = SemanticIntentInterpreter(clock=monotonic_clock)
+        self._graph_aug = graph_augmentation_service
+        self._redis_quota_store = redis_quota_store
 
     async def _build_prior_turn_context(
         self,
@@ -312,9 +368,12 @@ class ChatService:
             break
 
         last_asst: ChatMessageRead | None = None
+        last_user: ChatMessageRead | None = None
         for rec in reversed(prior_records):
-            if rec.role == "assistant":
+            if last_asst is None and rec.role == "assistant":
                 last_asst = rec
+            elif last_asst is not None and last_user is None and rec.role == "user":
+                last_user = rec
                 break
 
         grounded_rec: ChatMessageRead | None = None
@@ -323,9 +382,28 @@ class ChatService:
                 grounded_rec = rec
                 break
 
-        # R2-03: Capture immediately preceding assistant provenance & source_message_id
-        # so provenance questions do not blindly surface stale citations after social/refusal turns.
         last_asst_prov = last_asst.response_provenance if last_asst else ""
+        last_turn_was_brief_gratitude = bool(
+            last_asst is not None
+            and last_asst_prov == "social"
+            and last_user is not None
+            and any(
+                tok in last_user.content.lower()
+                for tok in (
+                    "thanks",
+                    "thank you",
+                    "tq",
+                    "terima kasih",
+                    "appreciated",
+                    "awesome",
+                    "great",
+                    "okay",
+                    "ok",
+                    "baik",
+                    "mantap",
+                )
+            )
+        )
         last_asst_cites: list[dict[str, Any]] = list(last_asst.citations) if last_asst else []
         last_asst_src_id: str | None = (
             getattr(last_asst, "source_message_id", None) if last_asst else None
@@ -345,6 +423,7 @@ class ChatService:
                 prior_last_assistant_provenance=last_asst_prov,
                 prior_last_assistant_citations=last_asst_cites,
                 prior_last_assistant_source_message_id=last_asst_src_id,
+                prior_last_turn_was_brief_gratitude=last_turn_was_brief_gratitude,
                 prior_substantive_question=prior_substantive,
                 prior_turn_failed_or_refused=prior_failed_or_refused,
                 prior_turn_was_out_of_scope=prior_was_oos,
@@ -412,6 +491,24 @@ class ChatService:
             prior_turn_was_out_of_scope=prior_was_oos,
         )
 
+    async def prepare_preflight(
+        self,
+        request: ChatStreamRequest,
+        *,
+        byok_override: BYOKProviderOverride | None = None,
+        visitor_id: str | None = None,
+        capabilities: RuntimeCapabilities | None = None,
+        persist_user_message: bool = False,
+    ) -> PreparedChatTurn:
+        """Pure preflight with ZERO paid calls (auth, SSRF, scope, deterministic fast-path)."""
+        return await self.prepare_turn(
+            request,
+            byok_override=byok_override,
+            visitor_id=visitor_id,
+            capabilities=capabilities,
+            persist_user_message=persist_user_message,
+        )
+
     async def prepare_turn(
         self,
         request: ChatStreamRequest,
@@ -461,11 +558,28 @@ class ChatService:
                     if explicit_scope and existing_session.collection_id != request.collection_id:
                         requested_session_id = None
 
+        pending_clarification: PendingClarificationRecord | None = None
         if requested_session_id:
             prior_records = await self._sqlite.list_session_messages(
                 requested_session_id,
                 visitor_id=visitor_id,
             )
+            pending_clarification = await self._sqlite.get_pending_clarification(
+                workspace_id="default",
+                visitor_id=visitor_id or "",
+                session_id=requested_session_id,
+            )
+            if (
+                pending_clarification is not None
+                and explicit_scope
+                and pending_clarification.collection_scope not in {"auto", request.collection_id}
+            ):
+                await self._sqlite.clear_pending_clarification(
+                    workspace_id="default",
+                    visitor_id=visitor_id or "",
+                    session_id=requested_session_id,
+                )
+                pending_clarification = None
 
         fallback_cid = request.collection_id if explicit_scope else (prior_collection_id or "auto")
         # Lazy evidence hydration: do NOT load ParentChunks before intent classification!
@@ -476,7 +590,7 @@ class ChatService:
         chat_history = compress_chat_history(sanitized_history)
 
         has_grounded_prior = bool(light_ctx.prior_grounded_answer)
-        router_t0 = time.perf_counter()
+        router_t0 = self._clock()
         decision = decide_conversation_action(
             request.question,
             scope="auto" if not explicit_scope else request.collection_id,
@@ -485,8 +599,23 @@ class ChatService:
             prior_turn_failed_or_refused=light_ctx.prior_turn_failed_or_refused,
             prior_turn_was_out_of_scope=light_ctx.prior_turn_was_out_of_scope,
         )
-        router_ms = max(int((time.perf_counter() - router_t0) * 1000), 0)
+        router_ms = max(int((self._clock() - router_t0) * 1000), 0)
         workspace_probe_ms: int | None = None
+
+        # Step 4: Advance an active pending clarification instead of repeating generic text!
+        if (
+            pending_clarification is not None
+            and not decision.needs_evidence
+            and decision.action == "clarify"
+            and matches_pending_topic(pending_clarification, request.question)
+        ):
+            decision = decision.model_copy(
+                update={
+                    "reason_code": "pending_clarification_advance",
+                    "semantic_topic": pending_clarification.topic,
+                    "needs_workspace_probe": False,
+                }
+            )
 
         # F02/F03: Run lightweight authorized SQLite FTS5 probe ONLY on genuinely uncertain
         # inputs (never on obvious greetings or confidently refused out-of-scope requests).
@@ -581,6 +710,10 @@ class ChatService:
                 router_ms=router_ms,
                 workspace_probe_ms=workspace_probe_ms,
                 policy=policy,
+                requires_semantic_interpretation=self._should_invoke_semantic(decision),
+                valid_session_message_ids={r.message_id for r in prior_records},
+                prior_collection_id=prior_collection_id,
+                pending_clarification=pending_clarification,
             )
 
         # 3. Evidence/LLM turns validate collection & provider strictly
@@ -647,7 +780,143 @@ class ChatService:
             router_ms=router_ms,
             workspace_probe_ms=workspace_probe_ms,
             policy=policy,
+            requires_semantic_interpretation=self._should_invoke_semantic(decision),
+            valid_session_message_ids={r.message_id for r in prior_records},
+            prior_collection_id=prior_collection_id,
+            pending_clarification=pending_clarification,
         )
+
+    def _should_invoke_semantic(self, decision: ConversationDecision) -> bool:
+        """Determine whether metered semantic interpretation should run for this preflight."""
+        if self._semantic_routing_mode == "deterministic":
+            return False
+        if decision.action == "security_refusal" or decision.script_class != "supported":
+            return False
+        if decision.action == "out_of_scope":
+            return False
+        if self._semantic_routing_mode == "semantic_first":
+            return True
+        # Default `hybrid`: invoke semantic interpreter on genuinely ambiguous turns
+        return decision.reason_code == "uncertain_scope_clarification"
+
+    async def run_semantic_interpretation(
+        self,
+        prepared: PreparedChatTurn,
+        *,
+        request: ChatStreamRequest,
+        byok_override: BYOKProviderOverride | None = None,
+        pending_clarification_topic: str | None = None,
+    ) -> PreparedChatTurn:
+        """Run metered provider-neutral semantic interpretation after Step 2 reservation.
+
+        Strictly respects private LOCAL_ONPREM isolation (never falls back to CLOUD_API).
+        """
+        if not prepared.requires_semantic_interpretation:
+            return prepared
+
+        ephemeral_client = None
+        llm_provider: LLMProvider | None = None
+        if byok_override is not None:
+            override_cfg = self._llm_registry.resolve_override_config(byok_override)
+            llm_provider, ephemeral_client = self._llm_registry.build_ephemeral_adapter(
+                override_cfg
+            )
+        else:
+            # Strict private isolation: LOCAL_ONPREM only reads LOCAL_ONPREM; NEVER CLOUD_API!
+            llm_provider = self._llm_providers.get(prepared.mode)
+
+        if llm_provider is None:
+            prepared.semantic_fallback_reason = "semantic_fallback_provider_unavailable"
+            return prepared
+
+        try:
+            all_cols = await self._sqlite.list_collections()
+            authorized_topics = [
+                friendly_collection_name(c.id, c.name)
+                for c in all_cols
+                if request.collection_id in {"auto", "all", c.id}
+            ]
+            recent_lines = [
+                f"{'User' if m.role == 'user' else 'Assistant'}: {m.content[:160]}"
+                for m in prepared.chat_history[-4:]
+                if m.role in {"user", "assistant"} and m.content.strip()
+            ]
+            outcome = await self._semantic_interpreter.interpret(
+                llm_provider=llm_provider,
+                user_message=request.question,
+                authorized_topics=authorized_topics,
+                recent_context=recent_lines,
+                pending_clarification_topic=pending_clarification_topic,
+                valid_session_message_ids=prepared.valid_session_message_ids,
+            )
+        finally:
+            if ephemeral_client is not None:
+                await ephemeral_client.aclose()
+
+        prepared.semantic_ms = outcome.latency_ms
+        if not outcome.ok or outcome.result is None:
+            prepared.semantic_fallback_reason = outcome.fallback_reason
+            # Preserve safe deterministic preflight decision while billing classifier call
+            prepared.policy = build_policy_decision(
+                action=prepared.decision.action,
+                intent_route=prepared.decision.intent_route,
+                language=prepared.decision.language,
+                reason_code=prepared.decision.reason_code,
+                needs_evidence=prepared.decision.needs_evidence,
+                social_subtype=prepared.decision.social_subtype,
+                rag_mode=request.rag_mode,
+                inference_mode=prepared.mode,
+                has_byok_key=bool(byok_override and byok_override.api_key),
+                fast_reasoning_mode=self._fast_reasoning_mode,
+                agentic_reasoning_mode=self._agentic_reasoning_mode,
+                fast_reasoning_max_effort=self._fast_reasoning_max_effort,
+                agentic_reasoning_max_effort=self._agentic_reasoning_max_effort,
+                semantic_classifier_used=True,
+            )
+            return prepared
+
+        explicit_scope = request.collection_id not in {"auto", "all"}
+        mapped_decision = map_semantic_to_decision(
+            outcome.result,
+            original_text=request.question,
+            scope="auto" if not explicit_scope else request.collection_id,
+            has_prior_turn=bool(prepared.chat_history),
+            has_prior_grounded=bool(prepared.prior_ctx.prior_grounded_answer),
+        )
+        prepared.decision = mapped_decision
+        prepared.policy = build_policy_decision(
+            action=mapped_decision.action,
+            intent_route=mapped_decision.intent_route,
+            language=mapped_decision.language,
+            reason_code=mapped_decision.reason_code,
+            needs_evidence=mapped_decision.needs_evidence,
+            social_subtype=mapped_decision.social_subtype,
+            rag_mode=request.rag_mode,
+            inference_mode=prepared.mode,
+            has_byok_key=bool(byok_override and byok_override.api_key),
+            fast_reasoning_mode=self._fast_reasoning_mode,
+            agentic_reasoning_mode=self._agentic_reasoning_mode,
+            fast_reasoning_max_effort=self._fast_reasoning_max_effort,
+            agentic_reasoning_max_effort=self._agentic_reasoning_max_effort,
+            semantic_classifier_used=True,
+        )
+
+        # If semantic interpretation upgraded the turn to require retrieval, resolve collection now
+        if mapped_decision.needs_evidence and prepared.collection is None:
+            if explicit_scope:
+                prepared.collection = await self._sqlite.get_collection(request.collection_id)
+            else:
+                cols = await self._sqlite.list_collections()
+                if not cols:
+                    raise CollectionNotFoundError(request.collection_id)
+                selection_query = mapped_decision.factual_subquery or request.question
+                prepared.collection = await auto_select_collection(
+                    question=selection_query,
+                    collections=cols,
+                    sqlite_repo=self._sqlite,
+                    embedding_provider=self._embedder,
+                )
+        return prepared
 
     async def commit_user_turn(
         self,
@@ -756,16 +1025,26 @@ class ChatService:
         persist_session: bool = True,
         router_ms: int | None = None,
         workspace_probe_ms: int | None = None,
+        semantic_ms: int | None = None,
+        semantic_fallback_reason: str | None = None,
         quota_consumed: bool | None = None,
         policy: ConversationPolicyDecision | None = None,
+        request_id: str = "",
+        usage_ledger: TurnUsageLedger | None = None,
     ) -> AsyncIterator[str]:
         """Execute deterministic reply or bounded RAG workflow and yield typed SSE frames."""
-        stream_t0 = time.perf_counter()
+        resolved_request_id = request_id or f"req_{uuid4().hex[:12]}"
+        recorder = TelemetryRecorder(
+            request_id=resolved_request_id,
+            clock=self._clock,
+            enabled=self._telemetry_spans_enabled,
+        )
+        stream_t0 = self._clock()
         was_auto_routed = request.collection_id in {"auto", "all"}
         effective_scope = "auto" if was_auto_routed else request.collection_id
         resolved_router_ms = router_ms
         if decision is None:
-            r_t0 = time.perf_counter()
+            r_t0 = self._clock()
             resolved_decision = decide_conversation_action(
                 request.question,
                 scope=effective_scope,
@@ -778,9 +1057,32 @@ class ChatService:
                     prior_ctx and prior_ctx.prior_turn_was_out_of_scope
                 ),
             )
-            resolved_router_ms = max(int((time.perf_counter() - r_t0) * 1000), 0)
+            resolved_router_ms = max(int((self._clock() - r_t0) * 1000), 0)
         else:
             resolved_decision = decision
+        if resolved_router_ms is not None:
+            recorder.record_manual_span(
+                stage="routing",
+                start_ms=0,
+                end_ms=resolved_router_ms,
+            )
+        if workspace_probe_ms is not None:
+            probe_start = resolved_router_ms or 0
+            recorder.record_manual_span(
+                stage="workspace_probe",
+                parent_stage="routing",
+                start_ms=probe_start,
+                end_ms=probe_start + workspace_probe_ms,
+            )
+        if semantic_ms is not None:
+            sem_start = (resolved_router_ms or 0) + (workspace_probe_ms or 0)
+            recorder.record_manual_span(
+                stage="semantic_interpretation",
+                parent_stage="routing",
+                start_ms=sem_start,
+                end_ms=sem_start + semantic_ms,
+                fallback_reason=semantic_fallback_reason,
+            )
 
         # Zero-LLM deterministic path shared across BOTH Fast RAG and Agentic Tools
         if not resolved_decision.needs_evidence:
@@ -820,6 +1122,15 @@ class ChatService:
                 ):
                     cited = prior_ctx.prior_last_assistant_citations
                     target_is_last = True
+                elif (
+                    prior_ctx
+                    and prior_ctx.prior_last_turn_was_brief_gratitude
+                    and prior_ctx.prior_grounded_citations
+                ):
+                    # Step 4 (T15): Intervening brief gratitude ("Thanks!") keeps the prior
+                    # substantive grounded answer relevant; distinct OOS/refusal turns do NOT.
+                    cited = prior_ctx.prior_grounded_citations
+                    target_is_last = False
                 elif prior_ctx and asks_earlier and prior_ctx.prior_grounded_citations:
                     cited = prior_ctx.prior_grounded_citations
                     target_is_last = False
@@ -920,11 +1231,17 @@ class ChatService:
                 )
             message_id = f"msg_{uuid4().hex[:12]}"
             trace_id = f"trace_{uuid4().hex[:12]}"
-            user_visible_ttft_ms = max(int((time.perf_counter() - stream_t0) * 1000), 0)
+            user_visible_ttft_ms = max(int((self._clock() - stream_t0) * 1000), 0)
             yield format_sse("token", TokenEventPayload(delta=reply_text))
             yield format_sse("citations", CitationsEventPayload(sources=[], citation_mode="none"))
-            det_total_ms = max(int((time.perf_counter() - stream_t0) * 1000), 0)
+            det_total_ms = max(int((self._clock() - stream_t0) * 1000), 0)
+            recorder.record_manual_span(
+                stage="deterministic_reply",
+                start_ms=0,
+                end_ms=det_total_ms,
+            )
             det_telemetry = StageTelemetry(
+                request_id=resolved_request_id,
                 intent=resolved_decision.action,
                 effective_route="deterministic",
                 reason_code=resolved_decision.reason_code,
@@ -947,6 +1264,7 @@ class ChatService:
                 ),
                 workspace_probe_ms=workspace_probe_ms,
                 router_ms=resolved_router_ms,
+                semantic_ms=semantic_ms,
                 embedding_ms=None,
                 retrieval_ms=None,
                 reranker_ms=None,
@@ -962,10 +1280,34 @@ class ChatService:
                 reasoning_mode="none",
                 reasoning_effort="none",
                 estimated_cost_usd=0.0,
-                cost_source="zero_deterministic",
-                quota_consumed=False if quota_consumed is None else quota_consumed,
+                cost_source=(
+                    "estimated"
+                    if (policy is not None and policy.semantic_classifier_used)
+                    else "zero_deterministic"
+                ),
+                quota_consumed=(
+                    True
+                    if (
+                        policy is not None
+                        and policy.semantic_classifier_used
+                        and policy.billing_responsibility == "hosted_quota"
+                    )
+                    else (False if quota_consumed is None else quota_consumed)
+                ),
                 cold_start=None,
+                spans=recorder.spans,
             )
+            if (
+                usage_ledger is not None
+                and self._rate_limiter is not None
+                and mode == "CLOUD_API"
+                and (byok_override is None or not byok_override.api_key)
+            ):
+                await usage_ledger.reconcile_once(
+                    self._rate_limiter,
+                    stage_actual_costs={},
+                    redis_quota_store=self._redis_quota_store,
+                )
 
             det_segment_type: Literal[
                 "social_text",
@@ -1005,6 +1347,43 @@ class ChatService:
                     ),
                     segments=[s.model_dump() for s in det_segments],
                 )
+                # Step 4: Persist or clear bounded pending clarification state
+                if resolved_decision.action == "clarify" and resolved_decision.semantic_topic:
+                    existing_pending = await self._sqlite.get_pending_clarification(
+                        workspace_id="default",
+                        visitor_id=visitor_id or "",
+                        session_id=session_id,
+                    )
+                    next_attempts = min(
+                        (existing_pending.attempts + 1) if existing_pending is not None else 1,
+                        5,
+                    )
+                    next_ver = (
+                        (existing_pending.turn_version + 1)
+                        if existing_pending is not None
+                        else 1
+                    )
+                    await self._sqlite.upsert_pending_clarification(
+                        PendingClarificationRecord(
+                            workspace_id="default",
+                            visitor_id=visitor_id or "",
+                            session_id=session_id,
+                            topic=resolved_decision.semantic_topic,
+                            missing_detail=resolved_decision.reason_code,
+                            origin_message_id=message_id,
+                            attempts=next_attempts,
+                            language=resolved_decision.language,
+                            turn_version=next_ver,
+                            collection_scope=effective_scope,
+                            expires_at_epoch=time.time() + DEFAULT_CLARIFICATION_TTL_SECONDS,
+                        )
+                    )
+                elif resolved_decision.action not in {"social", "clarify"}:
+                    await self._sqlite.clear_pending_clarification(
+                        workspace_id="default",
+                        visitor_id=visitor_id or "",
+                        session_id=session_id,
+                    )
                 if collection is not None:
                     await self._sqlite.save_execution_trace(
                         trace_id=trace_id,
@@ -1133,6 +1512,13 @@ class ChatService:
             else ""
         )
 
+        if not social_intro and resolved_decision.greeting_prefix_stripped:
+            opener = resolved_decision.original_text.strip().casefold()
+            if opener.startswith(("assalam", "assalamu")):
+                social_intro = "Waalaikumsalam! "
+            else:
+                social_intro = "Hi! " if resolved_decision.language == "en" else "Hai! "
+
         resolved_policy = policy or build_policy_decision(
             action=resolved_decision.action,
             intent_route=resolved_decision.intent_route,
@@ -1153,7 +1539,87 @@ class ChatService:
             resolved_policy.inference_requirement == "agentic_tools"
             and bool(resolved_policy.allowed_tools)
         )
+        terminal_emitted = False
+        reservation_settled = False
+        provider_started = use_agentic
+        event_stream = None
         try:
+            verified_graph_parent_ids: list[str] = []
+            if self._graph_aug is not None:
+                from app.agents.graph_augmentation import is_relationship_query
+                from app.core.access_context import build_access_context
+
+                if is_relationship_query(effective_question):
+                    allowed_cols = (
+                        [c.id for c in await self._sqlite.list_collections()]
+                        if was_auto_routed
+                        else [collection.id]
+                    )
+                    access_ctx = build_access_context(
+                        principal_id=visitor_id or "anonymous",
+                        allowed_collection_ids=allowed_cols,
+                    )
+                    ready_revisions: dict[str, str] = {}
+                    for cid in allowed_cols:
+                        for d in await self._sqlite.list_collection_documents(cid):
+                            if d.status == DocumentStatus.READY:
+                                ready_revisions[d.doc_id] = d.content_hash
+                    phrase_seeds = re.findall(
+                        r"\b[A-Z][A-Za-z0-9\-]*(?:\s+[A-Z][A-Za-z0-9\-]*){1,3}\b",
+                        effective_question,
+                    )
+                    token_seeds = re.findall(
+                        r"[A-Za-z0-9][A-Za-z0-9_\-]{2,48}", effective_question
+                    )
+                    seed_tokens = list(dict.fromkeys([*phrase_seeds, *token_seeds]))[:6]
+                    g_res = await self._graph_aug.augment(
+                        query=effective_question,
+                        seed_entities=seed_tokens,
+                        access_context=access_ctx,
+                        active_doc_ids=set(ready_revisions),
+                    )
+                    keys = {
+                        e["chunk_id"]
+                        for path in g_res.verified_paths
+                        for e in path.get("edges", [])
+                        if e.get("chunk_id")
+                    }
+                    parents = (
+                        await self._sqlite.get_parent_chunks_by_ids(sorted(keys))
+                        if keys
+                        else []
+                    )
+                    verified_count, verified_graph_parent_ids = verified_paths_from_parents(
+                        g_res.verified_paths,
+                        {
+                            p.parent_id: p
+                            for p in parents
+                            if access_ctx.can_access_document(p.collection_id, p.doc_id)
+                        },
+                        ready_revisions,
+                    )
+                    yield format_sse(
+                        "node_status",
+                        NodeStatusEventPayload(
+                            node="GraphAugmentation",
+                            status="completed" if g_res.graph_available else "degraded",
+                            attempt=1,
+                            latency_ms=0,
+                            detail=(
+                                g_res.note
+                                or f"Verified {verified_count} graph paths "
+                                f"({len(verified_graph_parent_ids)} parents)"
+                            ),
+                            metadata={
+                                "graph_available": g_res.graph_available,
+                                "incomplete_coverage": g_res.incomplete_coverage,
+                                "verified_paths": verified_count,
+                                "verified_parent_ids": len(verified_graph_parent_ids),
+                                "conflict_notes": list(g_res.conflict_notes),
+                            },
+                        ),
+                    )
+
             if use_agentic:
                 runner = AgenticToolRunner(
                     sqlite_repo=self._sqlite,
@@ -1189,6 +1655,8 @@ class ChatService:
                     reasoning_effort=resolved_policy.reasoning_policy.effort,
                     max_output_tokens=resolved_policy.response_budget,
                     allowed_tools=resolved_policy.allowed_tools,
+                    detected_language_override=resolved_decision.language,
+                    graph_parent_ids=verified_graph_parent_ids,
                 )
             else:
                 pol_rmode_fast: Literal["auto", "disabled", "enabled"] = (
@@ -1215,6 +1683,8 @@ class ChatService:
                     reasoning_mode=pol_rmode_fast,
                     reasoning_effort=resolved_policy.reasoning_policy.effort,
                     max_output_tokens=resolved_policy.response_budget,
+                    detected_language_override=resolved_decision.language,
+                    graph_parent_ids=verified_graph_parent_ids,
                 )
 
             user_visible_ttft_ms: int | None = None
@@ -1227,6 +1697,8 @@ class ChatService:
                     break
 
                 if event.event_type == "node_status":
+                    if event.node == "GroundedGenerator":
+                        provider_started = True
                     metadata = dict(event.metadata)
                     detail = event.detail
                     if event.node.startswith("Tool:") and event.status == "completed":
@@ -1238,6 +1710,21 @@ class ChatService:
                     elif event.node == "CrossEncoderReranker" and event.status == "completed":
                         reranker_ms_total = (reranker_ms_total or 0) + max(
                             int(event.latency_ms), 0
+                        )
+                    if event.status in {"completed", "retrying"}:
+                        end_now = recorder.elapsed_ms()
+                        dur = max(int(event.latency_ms), 0)
+                        recorder.record_manual_span(
+                            stage=event.node,
+                            parent_stage="agentic" if use_agentic else "fast_rag",
+                            start_ms=max(end_now - dur, 0),
+                            end_ms=end_now,
+                            retry_count=max(int(event.attempt), 0),
+                            fallback_reason=(
+                                "cross_collection_fallback"
+                                if metadata.get("fallback_applied")
+                                else None
+                            ),
                         )
                     if (
                         event.node == "QueryRouter"
@@ -1263,9 +1750,10 @@ class ChatService:
                         agent_trace.append(payload.model_dump())
                     yield format_sse("node_status", payload)
                 elif event.event_type == "token":
+                    provider_started = True
                     if user_visible_ttft_ms is None and event.delta:
                         user_visible_ttft_ms = max(
-                            int((time.perf_counter() - stream_t0) * 1000), 0
+                            int((self._clock() - stream_t0) * 1000), 0
                         )
                     yield format_sse("token", TokenEventPayload(delta=event.delta))
                 elif event.event_type == "citations":
@@ -1303,14 +1791,8 @@ class ChatService:
                         event.routed_collection_name
                         or friendly_collection_name(collection.id, collection.name)
                     )
-                    searched_cols = event.searched_collections or (
-                        [final_collection_id]
-                        if final_collection_id and final_collection_id not in {"auto", "all"}
-                        else []
-                    )
-                    searched_names = event.searched_collection_names or (
-                        [final_collection_name] if final_collection_name else []
-                    )
+                    searched_cols = list(event.searched_collections or [])
+                    searched_names = list(event.searched_collection_names or [])
 
                     # R2-05: Distinguish inline verified citations vs un-cited retrieved references!
                     has_inline_citations = (
@@ -1350,7 +1832,7 @@ class ChatService:
                     final_answer_text = event.answer
                     cite_keys = [c.citation_key for c in event.citations]
                     segments: list[ResponseSegment] = []
-                    if resolved_decision.social_intro_needed and social_intro:
+                    if social_intro and final_answer_text.startswith(social_intro):
                         segments.append(
                             ResponseSegment(
                                 type="social_text",
@@ -1421,6 +1903,11 @@ class ChatService:
                         source_message_id=source_msg_id,
                         segments=[s.model_dump() for s in segments],
                     )
+                    await self._sqlite.clear_pending_clarification(
+                        workspace_id="default",
+                        visitor_id=visitor_id or "",
+                        session_id=session_id,
+                    )
                     await self._sqlite.save_execution_trace(
                         trace_id=trace_id,
                         message_id=message_id,
@@ -1480,17 +1967,28 @@ class ChatService:
                             cost_source = "estimated" if applied_heuristic else "provider_reported"
                         else:
                             cost_source = "unknown"
-                        if spend_reservation_id:
+                        if usage_ledger is not None and not reservation_settled:
+                            stage_key = "agentic_execution" if use_agentic else "rag_generation"
+                            await usage_ledger.reconcile_once(
+                                self._rate_limiter,
+                                stage_actual_costs={stage_key: turn_cost},
+                                redis_quota_store=self._redis_quota_store,
+                            )
+                            reservation_settled = True
+                        elif spend_reservation_id and not reservation_settled:
                             await self._rate_limiter.asettle_spend(
                                 spend_reservation_id, turn_cost
                             )
-                        elif turn_cost > 0.0:
+                            reservation_settled = True
+                        elif turn_cost > 0.0 and not reservation_settled:
                             await self._rate_limiter.arecord_hosted_spend(turn_cost)
+                            reservation_settled = True
                     elif mode == "LOCAL_ONPREM":
                         turn_cost = 0.0
                         cost_source = "zero_deterministic"
 
                     rag_telemetry = StageTelemetry(
+                        request_id=resolved_request_id,
                         intent=resolved_decision.action,
                         effective_route=(
                             f"{'agentic' if use_agentic else 'fast'}:{event.intent_route}"
@@ -1510,6 +2008,7 @@ class ChatService:
                         response_provenance=computed_provenance,
                         workspace_probe_ms=workspace_probe_ms,
                         router_ms=resolved_router_ms,
+                        semantic_ms=semantic_ms,
                         embedding_ms=None,
                         retrieval_ms=retrieval_ms_total,
                         reranker_ms=reranker_ms_total,
@@ -1542,56 +2041,88 @@ class ChatService:
                             )
                         ),
                         cold_start=None,
+                        spans=recorder.spans,
                     )
-                    yield format_sse(
-                        "done",
-                        DoneEventPayload(
-                            message_id=message_id,
-                            session_id=session_id,
-                            mode=mode,
-                            rag_mode="agentic" if use_agentic else "fast",
-                            retries_used=event.retries_used,
-                            cache_hit_tokens=event.cache_hit_tokens,
-                            total_latency_ms=event.latency_ms,
-                            refusal_triggered=event.refusal_triggered,
-                            trace_id=trace_id,
-                            ttft_ms=event.ttft_ms,
-                            prompt_tokens=event.prompt_tokens,
-                            completion_tokens=event.completion_tokens,
-                            routed_collection_id=final_collection_id,
-                            routed_collection_name=final_collection_name,
-                            intent_route=event.intent_route,
-                            detected_language=event.detected_language,
-                            searched_collections=searched_cols,
-                            searched_collection_names=searched_names,
-                            fallback_applied=event.fallback_applied,
-                            citation_mode=event.citation_mode,
-                            attempts=attempts_serialized,
-                            conversation_action=resolved_decision.action,
-                            refusal_reason=event.refusal_reason or None,
-                            telemetry=rag_telemetry,
-                            segments=segments,
-                        ),
-                    )
+                    if not terminal_emitted:
+                        terminal_emitted = True
+                        yield format_sse(
+                            "done",
+                            DoneEventPayload(
+                                message_id=message_id,
+                                session_id=session_id,
+                                mode=mode,
+                                rag_mode="agentic" if use_agentic else "fast",
+                                retries_used=event.retries_used,
+                                cache_hit_tokens=event.cache_hit_tokens,
+                                total_latency_ms=event.latency_ms,
+                                refusal_triggered=event.refusal_triggered,
+                                trace_id=trace_id,
+                                ttft_ms=event.ttft_ms,
+                                prompt_tokens=event.prompt_tokens,
+                                completion_tokens=event.completion_tokens,
+                                routed_collection_id=final_collection_id,
+                                routed_collection_name=final_collection_name,
+                                intent_route=event.intent_route,
+                                detected_language=event.detected_language,
+                                searched_collections=searched_cols,
+                                searched_collection_names=searched_names,
+                                fallback_applied=event.fallback_applied,
+                                citation_mode=event.citation_mode,
+                                attempts=attempts_serialized,
+                                conversation_action=resolved_decision.action,
+                                refusal_reason=event.refusal_reason or None,
+                                telemetry=rag_telemetry,
+                                segments=segments,
+                            ),
+                        )
         except AppError as exc:
-            yield format_sse(
-                "error",
-                ErrorEventPayload(
-                    code=exc.code,
-                    message=redact_sensitive_text(exc.message),
-                    recoverable=True,
-                ),
-            )
+            if not terminal_emitted:
+                terminal_emitted = True
+                yield format_sse(
+                    "error",
+                    ErrorEventPayload(
+                        code=exc.code,
+                        message=redact_sensitive_text(exc.message),
+                        recoverable=True,
+                    ),
+                )
         except Exception:
             logger.exception("Unexpected SSE stream failure for session_id=%s", session_id)
-            yield format_sse(
-                "error",
-                ErrorEventPayload(
-                    code="STREAM_INTERNAL_ERROR",
-                    message="An unexpected error occurred while streaming the response.",
-                    recoverable=False,
-                ),
-            )
+            if not terminal_emitted:
+                terminal_emitted = True
+                yield format_sse(
+                    "error",
+                    ErrorEventPayload(
+                        code="STREAM_INTERNAL_ERROR",
+                        message="An unexpected error occurred while streaming the response.",
+                        recoverable=False,
+                    ),
+                )
         finally:
+            if event_stream is not None and hasattr(event_stream, "aclose"):
+                with contextlib.suppress(Exception):
+                    await event_stream.aclose()
+            if (
+                not reservation_settled
+                and self._rate_limiter is not None
+                and mode == "CLOUD_API"
+                and (byok_override is None or not byok_override.api_key)
+            ):
+                reservation_settled = True
+                if usage_ledger is not None:
+                    with contextlib.suppress(Exception):
+                        settle = (
+                            usage_ledger.settle_interrupted
+                            if provider_started or not terminal_emitted
+                            else usage_ledger.reconcile_once
+                        )
+                        await settle(
+                            self._rate_limiter, redis_quota_store=self._redis_quota_store
+                        )
+                elif spend_reservation_id:
+                    with contextlib.suppress(Exception):
+                        await asyncio.shield(
+                            self._rate_limiter.asettle_spend(spend_reservation_id, 0.0)
+                        )
             if ephemeral_client is not None:
                 await ephemeral_client.aclose()

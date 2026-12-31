@@ -284,7 +284,7 @@ async def test_f02_f03_f04_f08_f09_integrated_http_flow(tmp_path: Path) -> None:
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             # F12: candidate version identity check
             caps = (await client.get("/api/v1/capabilities")).json()
-            assert caps["app_version"] == "3.3.0"
+            assert caps["app_version"] == "3.4.0"
 
             # F09: Fresh auto-scope social session MUST keep collection_id=NULL (not all_cols[0]!)
             r_soc = await client.post(

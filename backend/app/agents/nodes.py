@@ -877,6 +877,8 @@ class RAGAgentNodes:
             has_prior_grounded_answer=has_prior_grounded,
             prior_turn_failed_or_refused=prior_failed_or_refused,
         )
+        if state.get("detected_language_override"):
+            detected_lang = state["detected_language_override"]  # type: ignore[assignment]
         # Never downgrade an FTS5-verified retrieval query back to `direct` inside LangGraph.
         if route == "direct" and state.get("route") in {
             "single_collection",
@@ -1220,6 +1222,9 @@ class RAGAgentNodes:
         for hit in all_hits:
             if hit.parent_id not in parent_ids:
                 parent_ids.append(hit.parent_id)
+        for gp_id in state.get("graph_parent_ids") or []:
+            if gp_id not in parent_ids:
+                parent_ids.append(gp_id)
 
         hydrated_parents = await self._sqlite.get_parent_chunks_by_ids(parent_ids)
 

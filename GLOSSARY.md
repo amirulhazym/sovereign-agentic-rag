@@ -66,8 +66,20 @@ Typed answer segment (`social_text`, `verified_claim`, `retrieved_reference`, `p
 ### `TokenBudgetLedger` (`v3.3.0`)
 Per-request cumulative token reservation ledger (`backend/app/agents/token_budget.py`) running conservative serialized input preflight checks (messages + tool schemas + framing + safety margin) before every Agentic Tools provider call including forced final synthesis, retaining conservative reservations when usage is missing or partial.
 
-### `TurnOutcome` (`v3.3.0`)
-Unified frontend classification (`frontend/src/lib/turn-outcome.ts`) shared across live SSE, final `done` events, and reloaded chat history so `no_verified_matches` renders strictly after a completed evidence search returns zero verified matches.
+### `TurnOutcome` (`v3.3.0` / `v3.4.0`)
+Unified frontend classification (`frontend/src/lib/turn-outcome.ts`) shared across live SSE, final `done` events, and reloaded chat history so `no_verified_matches` renders strictly after a completed evidence search returns zero verified matches, and `buildCollapsedTraceSummary()` displays `"Fallback applied"` strictly when `fallbackApplied === true`.
+
+### `SemanticIntentInterpreter` (`v3.4.0`)
+Provider-neutral structured LLM intent classifier (`backend/app/agents/routing/semantic_interpreter.py`) configurable via `SEMANTIC_ROUTING_MODE` (`deterministic`, `hybrid` [default], `semantic_first`). Runs metered under Step 2 spend reservations with untrusted `<untrusted_*>` user-role delimiting, strict `extra="forbid"` schema validation, and zero bound tools.
+
+### `PendingClarification` (`v3.4.0`)
+Bounded per-session clarification record persisted in SQLite `pending_clarifications` (`backend/app/agents/routing/clarification_state.py`), keyed by `(workspace_id, visitor_id, session_id)` with optimistic `turn_version` protection and TTL expiry so follow-up turns advance cleanly without repeating identical prompts.
+
+### `AccessContext` (`v3.4.0`)
+Immutable server-derived authorization boundary (`backend/app/core/access_context.py`) carrying `principal_id`, `tenant_id`, `workspace_id`, `allowed_collection_ids`, optional `allowed_document_ids`, `permission_revision`, and `is_admin` across lexical, vector, durable ingestion, graph, and cache operations.
+
+### `DurableIngestionExecutor` (`v3.4.0`)
+Restartable local ingestion runner (`backend/app/services/ingestion_jobs.py`) backed by SQLite `ingestion_jobs` (and compatible with optional `RedisJobQueue` when `REDIS_ENABLED=true`) providing idempotent `(tenant_id, collection_id, doc_id, revision, stage)` keys, lease recovery, retry quarantine, and delete/revise cancellation.
 
 ### `RuntimeCapabilities` (`v3.2.2`)
 Safe, secret-free JSON view returned by `GET /api/v1/capabilities` reflecting live runtime configuration and caller permissions (`app_version`, `public_demo_mode`, `public_demo_readonly_kb`, `can_upload_documents`, `can_manage_kb`, `studio_requires_auth`, `studio_authorized`, `server_local_configured`, `server_cloud_configured`, `default_inference_mode`, `supported_languages`, `byok_allowed_hosts_enforced`, and `accessible_collections`). Drives both deterministic backend help replies and permission-aware frontend controls with safe fallback when talking to older backends.

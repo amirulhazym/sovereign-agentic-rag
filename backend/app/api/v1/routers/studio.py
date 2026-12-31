@@ -17,12 +17,23 @@ from app.core.dependencies import (
     get_vector_repo,
     require_studio_auth,
 )
+from app.core.exceptions import DocumentNotFoundError, ForbiddenOperationError
 from app.core.security import SecurityManager
 from app.providers.base import LLMProvider
 from app.repositories.qdrant_repo import VectorRepository
 from app.repositories.sqlite_repo import SQLiteRepository
-from app.schemas.workspace import ExecutionTraceRead, FeedbackExportItem
+from app.schemas.workspace import DocumentStatus, ExecutionTraceRead, FeedbackExportItem
 from app.services.parsers.registry import DocumentParserRegistry
+from app.services.studio_projection import (
+    PublicDocumentPreviewResponse,
+    PublicStudioDocumentItem,
+    PublicStudioOverviewResponse,
+    PublicTraceSummary,
+    project_public_document,
+    project_public_page_snippets,
+    project_public_trace,
+    project_published_eval_summary,
+)
 
 router = APIRouter(prefix="/api/v1/studio", tags=["studio"])
 
@@ -239,3 +250,159 @@ async def verify_studio_pin(
         return StudioPinVerifyResponse(pin_required=True, authorized=True, auth_token=token)
 
     return StudioPinVerifyResponse(pin_required=True, authorized=False)
+
+
+# --- Public Read-Only Studio Projection Endpoints (Step 6) ---
+# Strictly visitor-scoped and allowlisted; never expose admin health, secrets,
+# raw prompts, reasoning_content, or other visitors' sessions/traces.
+
+
+@router.get(
+    "/public/overview",
+    response_model=PublicStudioOverviewResponse,
+    summary="Visitor-safe read-only Studio overview without Admin PIN",
+)
+async def get_public_studio_overview(
+    request: Request,
+    response: Response,
+    settings: Annotated[Settings, Depends(get_settings)],
+    security: Annotated[SecurityManager, Depends(get_security_manager)],
+    sqlite_repo: Annotated[SQLiteRepository, Depends(get_sqlite_repo)],
+) -> PublicStudioOverviewResponse:
+    response.headers["Cache-Control"] = "private, no-store"
+    is_admin = (
+        not security.is_studio_auth_required()
+        or security.is_studio_request_authorized(request)
+    )
+    cols = await sqlite_repo.list_collections()
+    ready_count = 0
+    for col in cols:
+        docs = await sqlite_repo.list_collection_documents(col.id)
+        ready_count += sum(1 for d in docs if d.status == DocumentStatus.READY)
+
+    latest_report: dict[str, Any] | None = None
+    reports_dir = _resolve_eval_reports_dir(settings.eval_reports_dir)
+    if reports_dir.is_dir():
+        json_files = sorted(
+            reports_dir.glob("*.json"),
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        )
+        for path in json_files[:1]:
+            try:
+                parsed = json.loads(path.read_text(encoding="utf-8"))
+                if isinstance(parsed, dict):
+                    latest_report = parsed
+            except Exception:
+                latest_report = None
+
+    return PublicStudioOverviewResponse(
+        app_version=settings.app_version,
+        public_demo_mode=settings.public_demo_mode,
+        studio_mode="admin" if is_admin else "public_readonly",
+        accessible_collection_count=len(cols),
+        ready_document_count=ready_count,
+        published_eval_summary=project_published_eval_summary(latest_report),
+    )
+
+
+@router.get(
+    "/public/documents",
+    response_model=list[PublicStudioDocumentItem],
+    summary="List authorized READY documents for Public Read-Only Studio",
+)
+async def list_public_studio_documents(
+    response: Response,
+    sqlite_repo: Annotated[SQLiteRepository, Depends(get_sqlite_repo)],
+    collection_id: Annotated[str | None, Query()] = None,
+) -> list[PublicStudioDocumentItem]:
+    response.headers["Cache-Control"] = "private, no-store"
+    cols = await sqlite_repo.list_collections()
+    target_cols = (
+        [c for c in cols if c.id == collection_id]
+        if collection_id and collection_id not in {"auto", "all"}
+        else cols
+    )
+    items: list[PublicStudioDocumentItem] = []
+    for col in target_cols:
+        docs = await sqlite_repo.list_collection_documents(col.id)
+        for d in docs:
+            if d.status == DocumentStatus.READY:
+                items.append(project_public_document(d))
+    return items
+
+
+@router.get(
+    "/public/documents/{doc_id}/preview",
+    response_model=PublicDocumentPreviewResponse,
+    summary="Return sanitized page-level snippets for a single READY document",
+)
+async def get_public_document_preview(
+    doc_id: str,
+    response: Response,
+    sqlite_repo: Annotated[SQLiteRepository, Depends(get_sqlite_repo)],
+) -> PublicDocumentPreviewResponse:
+    response.headers["Cache-Control"] = "private, no-store"
+    doc = await sqlite_repo.get_document(doc_id)
+    if doc.status != DocumentStatus.READY:
+        raise DocumentNotFoundError(doc_id)
+    parents = await sqlite_repo.list_document_parent_chunks(doc_id)
+    return PublicDocumentPreviewResponse(
+        doc_id=doc.doc_id,
+        collection_id=doc.collection_id,
+        filename=doc.filename,
+        page_count=doc.page_count,
+        pages=project_public_page_snippets(parents),
+    )
+
+
+@router.get(
+    "/public/traces",
+    response_model=list[PublicTraceSummary],
+    summary="List the caller's own sanitized execution traces (strict visitor isolation)",
+)
+async def list_public_studio_traces(
+    request: Request,
+    response: Response,
+    sqlite_repo: Annotated[SQLiteRepository, Depends(get_sqlite_repo)],
+    security: Annotated[SecurityManager, Depends(get_security_manager)],
+    session_id: Annotated[str | None, Query()] = None,
+    limit: Annotated[int, Query(ge=1, le=50)] = 20,
+) -> list[PublicTraceSummary]:
+    response.headers["Cache-Control"] = "private, no-store"
+    visitor_id, _ = security.resolve_visitor(request, mint_if_missing=False)
+    if not visitor_id:
+        return []
+    traces = await sqlite_repo.list_visitor_execution_traces(
+        visitor_id=visitor_id,
+        session_id=session_id,
+        limit=limit,
+    )
+    return [project_public_trace(t) for t in traces]
+
+
+@router.get(
+    "/public/traces/{trace_id}",
+    response_model=PublicTraceSummary,
+    summary="Fetch a single visitor-owned sanitized trace projection",
+)
+async def get_public_studio_trace(
+    trace_id: str,
+    request: Request,
+    response: Response,
+    sqlite_repo: Annotated[SQLiteRepository, Depends(get_sqlite_repo)],
+    security: Annotated[SecurityManager, Depends(get_security_manager)],
+) -> PublicTraceSummary:
+    response.headers["Cache-Control"] = "private, no-store"
+    visitor_id, _ = security.resolve_visitor(request, mint_if_missing=False)
+    is_admin = (
+        not security.is_studio_auth_required()
+        or security.is_studio_request_authorized(request)
+    )
+    trace, owner_vid = await sqlite_repo.get_execution_trace_with_owner(trace_id)
+    if not is_admin and (not visitor_id or owner_vid != visitor_id):
+        raise ForbiddenOperationError(
+            "You do not have access to this execution trace.",
+            code="TRACE_ACCESS_DENIED",
+        )
+    return project_public_trace(trace)

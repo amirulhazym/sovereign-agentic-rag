@@ -20,7 +20,7 @@ class Settings(BaseSettings):
     )
 
     app_name: str = "sovereign-agentic-rag"
-    app_version: str = "3.3.0"
+    app_version: str = "3.4.0"
 
     default_inference_mode: Literal["LOCAL_ONPREM", "CLOUD_API"] = "LOCAL_ONPREM"
 
@@ -76,6 +76,7 @@ class Settings(BaseSettings):
     qdrant_local_path: str = ""
     qdrant_collection_name: str = "sovereign_rag_chunks"
     fastembed_cache_dir: str = ""
+    database_url: str = ""
     sqlite_url: str = "sqlite+aiosqlite:///./sovereign_rag.db"
     seed_collections_dir: str = ""
     eval_reports_dir: str = ""
@@ -105,11 +106,35 @@ class Settings(BaseSettings):
     # Bounded agent loop invariant
     max_retries: int = 2
 
+    # Switchable monotonic stage-span telemetry (Step 1)
+    telemetry_spans_enabled: bool = True
+
+    # Semantic intent routing mode (Step 3): deterministic | hybrid (default) | semantic_first
+    semantic_routing_mode: Literal["deterministic", "hybrid", "semantic_first"] = "hybrid"
+
     # Adaptive reasoning policies (application-level, translated per provider)
     fast_rag_reasoning_mode: Literal["auto", "disabled", "enabled"] = "auto"
     agentic_reasoning_mode: Literal["auto", "disabled", "enabled"] = "auto"
     fast_rag_reasoning_max_effort: Literal["low", "high", "max"] = "high"
     agentic_reasoning_max_effort: Literal["low", "high", "max"] = "high"
+
+    # Optional Redis distributed worker & authoritative quota profile (Step 9, default OFF)
+    redis_enabled: bool = False
+    redis_url: str = ""
+    redis_worker_concurrency: int = 2
+    redis_lease_seconds: float = 60.0
+
+    # Optional Neo4j GraphRAG read-only traversal adapter (Step 10, default OFF)
+    graph_rag_enabled: bool = False
+    graph_extraction_enabled: bool = False
+    graph_extraction_mode: Literal["deterministic"] = "deterministic"
+    graph_llm_extraction_enabled: bool = False
+    neo4j_uri: str = ""
+    neo4j_username: str = ""
+    neo4j_password: str = ""
+    graph_rag_max_hops: int = 2
+    graph_rag_max_results: int = 20
+    graph_rag_timeout_seconds: float = 3.0
 
     # CORS origins for Next.js App Router UI
     cors_origins: list[str] = ["http://localhost:3000", "http://127.0.0.1:3000"]

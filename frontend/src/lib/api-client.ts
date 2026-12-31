@@ -12,6 +12,10 @@ import type {
   MessageFeedbackRead,
   ProviderPresetsResponse,
   ProviderTestResponse,
+  PublicDocumentPreviewResponse,
+  PublicStudioDocumentItem,
+  PublicStudioOverviewResponse,
+  PublicTraceSummary,
   RateLimitQuotaStatus,
   ReadinessResponse,
   RuntimeCapabilities,
@@ -21,6 +25,7 @@ import type {
   StudioHealthResponse,
   StudioPinVerifyResponse,
   UploadDispatchResult,
+  WorkspaceDiscoveryResponse,
 } from "@/types/api";
 
 export const DEFAULT_API_BASE_URL =
@@ -414,6 +419,61 @@ export function fetchStudioHealth(
   return requestJson<StudioHealthResponse>("/api/v1/studio/health", {}, baseUrl, fetchFn);
 }
 
+export function fetchPublicStudioOverview(
+  baseUrl?: string,
+  fetchFn?: typeof fetch,
+): Promise<PublicStudioOverviewResponse> {
+  return requestJson<PublicStudioOverviewResponse>(
+    "/api/v1/studio/public/overview",
+    {},
+    baseUrl,
+    fetchFn,
+  );
+}
+
+export function fetchPublicStudioDocuments(
+  collectionId?: string,
+  baseUrl?: string,
+  fetchFn?: typeof fetch,
+): Promise<PublicStudioDocumentItem[]> {
+  const qs =
+    collectionId && collectionId !== "auto"
+      ? `?collection_id=${encodeURIComponent(collectionId)}`
+      : "";
+  return requestJson<PublicStudioDocumentItem[]>(
+    `/api/v1/studio/public/documents${qs}`,
+    {},
+    baseUrl,
+    fetchFn,
+  );
+}
+
+export function fetchPublicDocumentPreview(
+  docId: string,
+  baseUrl?: string,
+  fetchFn?: typeof fetch,
+): Promise<PublicDocumentPreviewResponse> {
+  return requestJson<PublicDocumentPreviewResponse>(
+    `/api/v1/studio/public/documents/${encodeURIComponent(docId)}/preview`,
+    {},
+    baseUrl,
+    fetchFn,
+  );
+}
+
+export function fetchPublicStudioTraces(
+  limit = 20,
+  baseUrl?: string,
+  fetchFn?: typeof fetch,
+): Promise<PublicTraceSummary[]> {
+  return requestJson<PublicTraceSummary[]>(
+    `/api/v1/studio/public/traces?limit=${limit}`,
+    {},
+    baseUrl,
+    fetchFn,
+  );
+}
+
 export async function verifyStudioPin(
   pin: string,
   baseUrl?: string,
@@ -480,6 +540,31 @@ export async function fetchRuntimeCapabilities(
     return data as RuntimeCapabilities;
   } catch {
     // Graceful fallback when running against an older backend lacking /api/v1/capabilities
+    return null;
+  }
+}
+
+export async function fetchWorkspaceDiscovery(
+  collectionId?: string,
+  baseUrl?: string,
+  fetchFn?: typeof fetch,
+): Promise<WorkspaceDiscoveryResponse | null> {
+  try {
+    const qs =
+      collectionId && collectionId !== "auto"
+        ? `?collection_id=${encodeURIComponent(collectionId)}`
+        : "";
+    const data = await requestJson<Partial<WorkspaceDiscoveryResponse>>(
+      `/api/v1/workspace/discovery${qs}`,
+      { cache: "no-store" },
+      baseUrl,
+      fetchFn,
+    );
+    if (!data || !Array.isArray(data.collections)) {
+      return null;
+    }
+    return data as WorkspaceDiscoveryResponse;
+  } catch {
     return null;
   }
 }

@@ -1,6 +1,6 @@
-# Product Requirements Document: `sovereign-agentic-rag` (`v3.3.0`)
+# Product Requirements Document: `sovereign-agentic-rag` (`v3.4.0`)
 
-> **v3.3.0** (`main` @ `0d0f860`) introduces modular EN/BM/rojak policy routing, quote-aware mixed-intent splitting, SQLite FTS5 metadata probing, untrusted-history isolation, cumulative input-aware `TokenBudgetLedger`, adaptive provider reasoning, 9 typed `ResponseSegment`s, unified `turn-outcome.ts` UI state, and nullable session/provenance migrations on top of `v3.2.3` ([PR #5](https://github.com/amirulhazym/sovereign-agentic-rag/pull/5)). Confirm live deployed behavior against `/health` and `/api/v1/capabilities`. See [benchmark limitations](Benchmark-Notes.md).
+> **v3.4.0 RC** (stacked PRs `#11`-`#14` off `main @ 6f9463b`) adds monotonic stage-span telemetry, split preflight/metered billing, provider-neutral hybrid semantic intent routing, persistent clarification continuity and OPR/contact guardrails, dynamic authorized workspace discovery, role-aware Public Read-Only Studio, fair multi-collection interleaving with honest fallback badges, `AccessContext`, durable SQLite ingestion jobs, and feature-flagged optional Redis and Neo4j adapters (both `OFF` by default). Confirm live deployed behavior against `/health` and `/api/v1/capabilities`. See [benchmark limitations](Benchmark-Notes.md).
 > Owner: [Amirulhazym](https://github.com/amirulhazym) · [Earlier prototype](https://github.com/amirulhazym/malay-qa-bot-rag)
 
 ---
