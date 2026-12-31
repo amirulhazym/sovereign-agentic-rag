@@ -454,7 +454,10 @@ async def test_r2_04_explain_previous_under_agentic_mode_uses_fast_zero_tools(
 
 # R2-05: retrieved_reference MUST NOT be labelled verified_claim
 @pytest.mark.asyncio
-async def test_r2_05_retrieved_reference_not_labelled_verified_claim(tmp_path: Path) -> None:
+@pytest.mark.parametrize("exact", [True, False])
+async def test_r2_05_retrieved_reference_not_labelled_verified_claim(
+    tmp_path: Path, exact: bool
+) -> None:
     db_path, repo, vec, emb = await _seed(tmp_path, "r205.db")
     llm = _InspectingLLM(
         responses=[
@@ -472,7 +475,8 @@ async def test_r2_05_retrieved_reference_not_labelled_verified_claim(tmp_path: P
                 "enabled",
             ),
             # No inline [S1] citation -> falls back to retrieved_reference
-            (["Staff lanyards are orange according to policy."], None, 100, 20, "enabled"),
+            (["Permanent staff wear orange lanyards." if exact else
+              "Staff lanyards are orange according to policy."], None, 100, 20, "enabled"),
         ]
     )
     app = _make_app(db_path, repo, vec, emb, llm)
@@ -487,6 +491,10 @@ async def test_r2_05_retrieved_reference_not_labelled_verified_claim(tmp_path: P
                 },
             )
             done = next(p for n, p in _parse_sse(r.text) if n == "done")
+            if not exact:
+                assert done["citation_mode"] == "none"
+                assert not done.get("citations")
+                return
             assert done["citation_mode"] == "retrieved_reference"
             assert done["telemetry"]["response_provenance"] == "retrieved_reference"
             assert done["segments"][0]["type"] == "retrieved_reference"

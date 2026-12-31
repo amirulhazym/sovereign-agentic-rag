@@ -1886,14 +1886,6 @@ class RAGAgentNodes:
                 if getattr(chunk, "truncated", False):
                     truncated = True
 
-        if truncated:
-            trunc_note = (
-                "\n\n*(Note: This response reached the configured output token limit "
-                "and may be incomplete. Ask a narrower follow-up if needed.)*"
-            )
-            emitted_parts.append(trunc_note)
-            await _emit(config, WorkflowEvent(event_type="token", delta=trunc_note))
-
         if guard is not None:
             tail = guard.flush()
             if tail:
@@ -1901,6 +1893,25 @@ class RAGAgentNodes:
                     ttft_ms = _elapsed_ms(start)
                 emitted_parts.append(tail)
                 await _emit(config, WorkflowEvent(event_type="token", delta=tail))
+
+        unsupported = (
+            guard is not None and not "".join(emitted_parts).removeprefix(social_intro).strip()
+        )
+        if unsupported:
+            refusal = build_graceful_refusal(
+                state.get("detected_language", "mixed"),
+                can_upload_documents=state.get("can_upload_documents", False),
+            )
+            emitted_parts.append(refusal)
+            await _emit(config, WorkflowEvent(event_type="token", delta=refusal))
+
+        if truncated and not unsupported:
+            trunc_note = (
+                "\n\n*(Note: This response reached the configured output token limit "
+                "and may be incomplete. Ask a narrower follow-up if needed.)*"
+            )
+            emitted_parts.append(trunc_note)
+            await _emit(config, WorkflowEvent(event_type="token", delta=trunc_note))
 
         raw_answer = "".join(emitted_parts)
         validated_answer, citations = validate_and_normalize_citations(
@@ -1913,7 +1924,7 @@ class RAGAgentNodes:
         if citations:
             citation_mode = "inline"
         elif not is_direct and relevant_scored and not _looks_like_refusal(validated_answer):
-            citations = build_retrieved_reference_citations(relevant_scored, max_items=3)
+            citations = build_retrieved_reference_citations(relevant_scored, answer=raw_answer)
             citation_mode = "retrieved_reference" if citations else "none"
 
         await _emit(
@@ -1952,7 +1963,7 @@ class RAGAgentNodes:
             "prompt_tokens": prompt_tokens,
             "completion_tokens": completion_tokens,
             "ttft_ms": ttft_ms,
-            "refusal_triggered": False,
+            "refusal_triggered": unsupported,
             "provider_call_count": int(state.get("provider_call_count", 0) or 0) + 1,
             "truncated": truncated,
         }

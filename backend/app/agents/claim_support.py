@@ -86,9 +86,9 @@ _MULTIPLIER_RE = re.compile(
     r"two\s+times|three\s+times|one\s+and\s+a\s+half\s+times))\b",
     flags=re.IGNORECASE,
 )
-_PERCENT_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(?:%|percent|per\s*cent|peratus)\b", re.IGNORECASE)
+_PERCENT_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(?:%|(?:percent|per\s*cent|peratus)\b)", re.IGNORECASE)
 _CURRENCY_RE = re.compile(
-    r"\b(RM|MYR|USD|SGD|EUR|GBP|\$)\s*(\d[\d,]*(?:\.\d+)?)",
+    r"(?<!\w)(RM|MYR|USD|SGD|EUR|GBP|\$)\s*(\d[\d,]*(?:\.\d+)?)",
     flags=re.IGNORECASE,
 )
 _DURATION_RE = re.compile(
@@ -100,7 +100,7 @@ _DURATION_RE = re.compile(
 )
 _QUARTER_HOUR_RE = re.compile(r"\b(suku\s+jam|quarter\s+(?:of\s+an\s+)?hour)\b", re.IGNORECASE)
 _TECH_UNIT_RE = re.compile(
-    r"\b(\d+(?:\.\d+)?)\s*(°?C|°?F|ms|kb|mb|gb|tb|mb/s|gb/s|ghz|mhz|kw|w|kg|km|mm|cm)\b",
+    r"\b(\d+(?:\.\d+)?)\s*(°?C|°?F|ms|kb|mb/s|gb/s|mb|gb|tb|ghz|mhz|kw|w|kg|km|mm|cm)\b",
     flags=re.IGNORECASE,
 )
 _CLAUSE_RE = re.compile(
@@ -108,6 +108,7 @@ _CLAUSE_RE = re.compile(
     flags=re.IGNORECASE,
 )
 _CODE_RE = re.compile(r"\b([A-Z]{2,}[A-Z0-9]*(?:[-_][A-Z0-9]+)+)\b")
+_DATE_RE = re.compile(r"\b(?:\d{4}[-/]\d{1,2}[-/]\d{1,2}|\d{1,2}[-/]\d{1,2}[-/]\d{4})\b")
 _TIME_RE = re.compile(
     r"\b(\d{1,2})(?::(\d{2}))?\s*(am|pm|pagi|petang|malam)\b",
     flags=re.IGNORECASE,
@@ -138,6 +139,7 @@ class ClaimSignals:
     tech_quantities: frozenset[tuple[float, str]]
     clauses: frozenset[str]
     codes: frozenset[str]
+    dates: frozenset[str]
     times: frozenset[str]
     has_le: bool
     has_ge: bool
@@ -153,6 +155,7 @@ class ClaimSignals:
             + len(self.tech_quantities)
             + len(self.clauses)
             + len(self.codes)
+            + len(self.dates)
             + len(self.times)
         )
 
@@ -254,11 +257,122 @@ def extract_claim_signals(text: str) -> ClaimSignals:
         tech_quantities=frozenset(tech_quantities),
         clauses=frozenset(clauses),
         codes=frozenset(codes),
+        dates=frozenset(_DATE_RE.findall(text)),
         times=frozenset(times),
         has_le=bool(_INEQ_LE_RE.search(text)),
         has_ge=bool(_INEQ_GE_RE.search(text)),
         has_negation=bool(_NEGATION_RE.search(text)),
     )
+
+
+_POLARITY_SPLIT = re.compile(
+    r"[;\n]|(?<=[.!?])\s+|\b(?:but|whereas|however|tetapi|namun|manakala)\b", re.I
+)
+_POLARITY_TERMS = {
+    "eligible": "eligibility", "layak": "eligibility", "ineligible": "eligibility",
+    "allowed": "permission", "permitted": "permission", "prohibited": "permission",
+    "forbidden": "permission", "disallowed": "permission", "dilarang": "permission",
+    "dibenarkan": "permission", "boleh": "permission", "can": "permission",
+    "cannot": "permission", "required": "requirement", "mandatory": "requirement",
+    "optional": "requirement", "wajib": "requirement", "pilihan": "requirement",
+}
+_POLARITY_STOP = frozenset(
+    "is are the a an to for of in be not no tidak bukan yang untuk dan and".split()
+)
+
+
+def _polarity_signature(span: str) -> tuple[set[str], bool]:
+    text = re.sub(r"\b(?:bukan eksekutif|non-executive)\b", "nonexecutive", span.lower())
+    text = re.sub(r"\b(?:not exceed|tidak melebihi)\b", "maximum", text)
+    text = re.sub(r"\bnot prohibited\b", "allowed", text)
+    negative = bool(
+        _NEGATION_RE.search(text) or re.search(r"\b(ineligible|optional|pilihan)\b", text)
+    )
+    tokens = re.findall(r"[^\W\d_]+", text)
+    return {_POLARITY_TERMS.get(w, w) for w in tokens if w not in _POLARITY_STOP}, negative
+
+
+def _polarity_conflict(claim: str, evidence: str) -> bool:
+    """Compare the most relevant local propositions, ignoring unrelated restrictions."""
+    sources = [_polarity_signature(s) for s in _POLARITY_SPLIT.split(evidence) if s.strip()]
+    for part in _POLARITY_SPLIT.split(claim):
+        words, negative = _polarity_signature(part)
+        ranked = [(len(words & terms), sign) for terms, sign in sources]
+        best = max((score for score, _ in ranked), default=0)
+        if best >= 2 and any(sign != negative for score, sign in ranked if score == best):
+            return True
+    return False
+
+
+_VALUE_FIELDS = (
+    "multipliers", "percentages", "currencies", "durations_minutes",
+    "tech_quantities", "dates", "times",
+)
+_VALUE_PATTERNS = (
+    _MULTIPLIER_RE, _PERCENT_RE, _CURRENCY_RE, _DURATION_RE, _QUARTER_HOUR_RE,
+    _TECH_UNIT_RE, _DATE_RE, _TIME_RE,
+)
+_PROPOSITION_BREAK = re.compile(
+    r"[;\n|]|(?<=[.!?,])\s+|\b(?:and|but|whereas|dan|tetapi|manakala)\b", re.I
+)
+_ATTRIBUTE_TERMS = {
+    "notifikasi": "notification", "pemberitahuan": "notification",
+    "pemulihan": "recovery", "failover": "recovery", "maksimum": "maximum",
+    "pekerja": "employee", "employees": "employee",
+    "kontraktor": "contractor", "contractors": "contractor", "simpanan": "storage",
+    "penyimpanan": "storage", "operasi": "operating", "suhu": "temperature",
+    "kapasiti": "capacity",
+}
+
+
+def _value_bindings(text: str) -> list[tuple[set[str], set[tuple[str, object]]]]:
+    bindings = []
+    for span in _PROPOSITION_BREAK.split(text):
+        signals = extract_claim_signals(span)
+        values = {(field, v) for field in _VALUE_FIELDS for v in getattr(signals, field)}
+        if not values:
+            continue
+        # Exclude values and units from attribute matching. Keep model identifiers.
+        for pattern in _VALUE_PATTERNS:
+            span = pattern.sub(" ", span)
+        words = set(re.findall(r"\b[\w-]+\b", span.lower())) - _POLARITY_STOP
+        terms = {_ATTRIBUTE_TERMS.get(w, w) for w in words}
+        bindings.append((terms, values))
+    return bindings
+
+
+def _attribute_conflict(claim: str, evidence: str) -> bool:
+    """Require the locally identified attribute to support its own values."""
+    # Scope a matrix row by its explicit identifier before splitting attributes.
+    ids = set(re.findall(r"\b[a-z]+[-_]\d+\b", claim.casefold()))
+    if ids and "\n" in evidence:
+        rows = [
+            row for row in evidence.splitlines()
+            if ids.intersection(re.findall(r"\b[a-z]+[-_]\d+\b", row.casefold()))
+        ]
+        if rows:
+            evidence = "\n".join(rows)
+            if not extract_claim_signals(claim).durations_minutes.issubset(
+                extract_claim_signals(evidence).durations_minutes
+            ):
+                return True
+    sources = _value_bindings(evidence)
+    if len(sources) < 2:
+        return False
+    common = set.intersection(*(terms for terms, _ in sources))
+    for terms, values in _value_bindings(claim):
+        # Shared terms like "temperature" cannot distinguish storage from operation.
+        anchors = (terms - common) - {"within", "must", "dalam", "mesti", "receive"}
+        # A shared subject prefix ("Tier-1") can occur only on the first
+        # attribute. Prefer the more specific local label when coverage ties.
+        ranked = [
+            ((len(anchors & labels), -len(labels - terms)), data)
+            for labels, data in sources
+        ]
+        best = max(score for score, _ in ranked)
+        if best[0] and any(not values <= data for score, data in ranked if score == best):
+            return True
+    return False
 
 
 def verify_claim_citation_support(
@@ -269,7 +383,7 @@ def verify_claim_citation_support(
 
     - Never rejects valid qualitative paraphrases when no structured claims contradict the chunk.
     - Rejects wrong-doc / wrong-page citations where structured claims (multipliers, durations,
-      currencies, units, clause IDs, codes) have ZERO support in the cited passage.
+      currencies, units, clause IDs, codes) lack complete support in the cited passage.
     - Rejects coincidental numeric matches with different units (e.g. `2.0x` vs `2.0 GB`).
     - Rejects explicit inequality direction reversals (`<=` vs `>=`) and negation reversals on
       otherwise matching structured claims.
@@ -279,42 +393,11 @@ def verify_claim_citation_support(
     ev_sig = extract_claim_signals(ev_text)
 
     total = claim_sig.structured_count
+    if _polarity_conflict(claim_text, cited_parent.content):
+        return ClaimSupportResult(
+            supported=False, reason="negation_polarity_mismatch", total_signals=total
+        )
     if total == 0:
-        # Pure qualitative claim: check only for explicit negation polarity flip when
-        # meaningful content tokens overlap strongly.
-        if claim_sig.has_negation != ev_sig.has_negation:
-            claim_words = {
-                w
-                for w in re.findall(r"[a-zA-Z]{4,}", claim_text.lower())
-                if w
-                not in {
-                    "that",
-                    "this",
-                    "with",
-                    "from",
-                    "have",
-                    "were",
-                    "your",
-                    "they",
-                    "yang",
-                    "untuk",
-                    "adalah",
-                    "dalam",
-                }
-            }
-            ev_words = set(re.findall(r"[a-zA-Z]{4,}", ev_text.lower()))
-            overlap = claim_words & ev_words
-            if len(overlap) >= 2 and claim_sig.has_negation and not ev_sig.has_negation:
-                # Guard against false-positive negation on non-executive / bukan eksekutif
-                if not re.search(
-                    r"\b(non-?executive|bukan\s+eksekutif)\b", claim_text, re.IGNORECASE
-                ):
-                    return ClaimSupportResult(
-                        supported=False,
-                        reason="negation_polarity_mismatch",
-                        matched_signals=0,
-                        total_signals=0,
-                    )
         return ClaimSupportResult(
             supported=True, reason="qualitative_ok", matched_signals=0, total_signals=0
         )
@@ -328,6 +411,7 @@ def verify_claim_citation_support(
     matched += len(claim_sig.tech_quantities & ev_sig.tech_quantities)
     matched += len(claim_sig.clauses & ev_sig.clauses)
     matched += len(claim_sig.codes & ev_sig.codes)
+    matched += len(claim_sig.dates & ev_sig.dates)
     matched += len(claim_sig.times & ev_sig.times)
 
     if matched == 0:
@@ -340,12 +424,26 @@ def verify_claim_citation_support(
 
     # Explicit clause/code mismatch: if claim names a specific Clause X.Y or Code ABC-123
     # that is absent from the cited chunk, reject even if another number coincided.
-    if claim_sig.clauses and not (claim_sig.clauses & ev_sig.clauses):
+    if claim_sig.clauses - ev_sig.clauses:
         return ClaimSupportResult(
             supported=False,
             reason="clause_mismatch",
             matched_signals=matched,
             total_signals=total,
+        )
+
+    if matched < total:
+        return ClaimSupportResult(
+            supported=False,
+            reason="partial_structured_support",
+            matched_signals=matched,
+            total_signals=total,
+        )
+
+    if _attribute_conflict(claim_text, cited_parent.content):
+        return ClaimSupportResult(
+            supported=False, reason="attribute_value_mismatch",
+            matched_signals=matched, total_signals=total,
         )
 
     # Inequality direction reversal on a matched quantitative claim (e.g., >= 15 min vs <= 15 min)
@@ -355,19 +453,6 @@ def verify_claim_citation_support(
         return ClaimSupportResult(
             supported=False,
             reason="inequality_direction_mismatch",
-            matched_signals=matched,
-            total_signals=total,
-        )
-
-    # Explicit negation reversal on a matched quantitative claim (excluding non-executive)
-    if (
-        claim_sig.has_negation
-        and not ev_sig.has_negation
-        and not re.search(r"\b(non-?executive|bukan\s+eksekutif)\b", claim_text, re.IGNORECASE)
-    ):
-        return ClaimSupportResult(
-            supported=False,
-            reason="negation_polarity_mismatch",
             matched_signals=matched,
             total_signals=total,
         )

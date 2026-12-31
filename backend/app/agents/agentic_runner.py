@@ -625,17 +625,27 @@ class AgenticToolRunner:
             refusal_triggered = True
         else:
             # Resolve [S1], [S2], and canonical [doc_id:pN] strictly via immutable turn snapshot
+            original_answer = final_text
             cleaned_text, inline_cites = validate_and_normalize_citations(
                 final_text,
                 collected_parents,
                 evidence_snapshot=turn_snapshot,
             )
             final_text = cleaned_text
-            if inline_cites:
+            if not final_text:
+                refusal_triggered = True
+                refusal_reason = "no_evidence"
+                final_text = build_graceful_refusal(
+                    detected_language, requested_scope=scope,
+                    can_upload_documents=can_upload_documents,
+                )
+            elif inline_cites:
                 citations = inline_cites
                 citation_mode = "inline"
             else:
-                citations = build_retrieved_reference_citations(collected_parents, max_items=3)
+                citations = build_retrieved_reference_citations(
+                    collected_parents, answer=original_answer
+                )
                 citation_mode = "retrieved_reference" if citations else "none"
 
         if truncated and not refusal_triggered:

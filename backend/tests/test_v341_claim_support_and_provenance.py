@@ -237,3 +237,76 @@ async def test_historical_unverified_agentic_provenance_reported_honestly(tmp_pa
         assert "disaster_recovery_failover_runbook.md" not in reply
     finally:
         await repo.close()
+
+
+@pytest.mark.parametrize(("source", "claim"), [
+    ("Holiday overtime is 2.0x. File within 7 days.",
+     "Holiday overtime is 9.0x and file within 7 days."),
+    ("Claim 5% within 7 days.", "Claim 9% within 7 days."),
+    ("Pay $25 at 3 pm.", "Pay $50 at 3 pm."),
+    ("Store 5 GB for 7 days.", "Store 5 GB/s for 7 days."),
+    ("Check at 2 hours and 3 hours.", "Check at 2 hours and 4 hours."),
+    ("Clause 4.2 permits AB-12.", "Clause 4.2 permits AB-13."),
+    ("Pay RM50 on 2027-01-01.", "Pay RM50 on 2027-01-02."),
+])
+def test_partial_numeric_overlap_cannot_verify_claim(source: str, claim: str) -> None:
+    p = _parent("policy", 2, source)
+    assert not verify_claim_citation_support(claim, p).supported
+    _, citations = validate_and_normalize_citations(claim + " [policy:p2]", [p])
+    assert not citations
+
+
+def test_complete_bilingual_numeric_match_and_separate_sources() -> None:
+    p = _parent("pay", 2, "Pay 2.0x within 72 hours.")
+    q = _parent("fee", 1, "Fee is 5%.")
+    _, citations = validate_and_normalize_citations(
+        "Bayar dua kali ganda dalam tiga hari [pay:p2]. Fi 5 peratus [fee:p1].", [p, q]
+    )
+    assert [c.doc_id for c in citations] == ["pay", "fee"]
+
+
+@pytest.mark.parametrize(("positive", "negative"), [
+    ("Staff are eligible for 2.0x overtime", "Staff are not eligible for 2.0x overtime"),
+    ("Remote access is allowed", "Remote access is prohibited"),
+    ("Approval is required", "Approval is optional"),
+    ("Staf layak menerima RM25", "Staf tidak layak menerima RM25"),
+    ("Akses jauh dibenarkan", "Akses jauh dilarang"),
+    ("Staf boleh memohon cuti", "Staf tidak boleh memohon cuti"),
+])
+def test_local_polarity_both_directions(positive: str, negative: str) -> None:
+    for correct, wrong in ((positive, negative), (negative, positive)):
+        p = _parent("rules", 1, correct + ". Visitor parking is not allowed.")
+        assert verify_claim_citation_support(correct, p).supported
+        assert not verify_claim_citation_support(wrong, p).supported
+        assert not validate_and_normalize_citations(wrong + " [rules:p1]", [p])[1]
+
+
+def test_local_polarity_separates_subjects() -> None:
+    p = _parent("rules", 1, "Staff are eligible for RM25 but visitors are not eligible for RM25.")
+    for claim in ("Staff are eligible for RM25", "Visitors are not eligible for RM25"):
+        assert verify_claim_citation_support(claim, p).supported
+    for claim in ("Staff are not eligible for RM25", "Visitors are eligible for RM25"):
+        assert not verify_claim_citation_support(claim, p).supported
+
+
+@pytest.mark.parametrize(("source", "valid", "swapped"), [
+    ("Notification within 72 hours and failover within 15 minutes.",
+     "Failover within 15 minutes", "Failover within 72 hours"),
+    ("Notification within 72 hours and failover within 15 minutes.",
+     "Notifikasi dalam tiga hari", "Notifikasi dalam suku jam"),
+    ("RPO 5 minutes, RTO 15 minutes.", "RTO 15 minit", "RTO 5 minit"),
+    ("Minimum 5 kg and maximum 10 kg.", "Maksimum 10 kg", "Maksimum 5 kg"),
+    ("Operating temperature 35°C. Storage temperature 55°C.",
+     "Storage temperature 55°C", "Storage temperature 35°C"),
+    ("Employees receive RM50 but contractors receive RM20.",
+     "Pekerja menerima RM50", "Pekerja menerima RM20"),
+    ("ZX-100: 35°C; ZX-200: 55°C.", "ZX-100: 35°C", "ZX-100: 55°C"),
+    ("Alpha 20 GB and Beta 30 GB.", "Alpha 20 GB and Beta 30 GB",
+     "Alpha 30 GB and Beta 20 GB"),
+    ("Recovery 30 minutes, capacity 30 GB.", "Capacity 30 GB", "Capacity 30 minutes"),
+])
+def test_attribute_value_binding(source: str, valid: str, swapped: str) -> None:
+    p = _parent("manual", 2, source)
+    assert verify_claim_citation_support(valid, p).supported
+    assert not verify_claim_citation_support(swapped, p).supported
+    assert not validate_and_normalize_citations(swapped + " [manual:p2]", [p])[1]

@@ -1187,6 +1187,9 @@ class ChatService:
                         )
                     )
                     cit_verified = c.get("citation_verified")
+                    if c.get("citation_mode") == "retrieved_reference":
+                        unverified_legacy_count += 1
+                        continue
                     if cit_verified is False or (
                         cit_verified is not True
                         and (target_was_agentic or "citation_verified" in c)

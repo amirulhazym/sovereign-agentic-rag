@@ -66,11 +66,8 @@ def test_alias_citations_streaming_guard_and_retrieved_reference_fallback() -> N
     streamed = "".join(guard.feed(d) for d in deltas) + guard.flush()
     assert streamed == "Bayaran 2.0x [hr_policy_my:p2] dan  serta [pdpa_compliance:p2]."
 
-    # Retrieved-sources fallback when grounded answer omits inline tags
-    fallback = build_retrieved_reference_citations(allowed, max_items=3)
-    assert len(fallback) == 2
-    assert fallback[0].citation_key == "[hr_policy_my:p2]"  # Highest score first
-    assert all(c.citation_mode == "retrieved_reference" for c in fallback)
+    # Rank alone must never create answer references.
+    assert not build_retrieved_reference_citations(allowed, max_items=3)
 
 
 async def test_onnx_reranker_prepends_breadcrumb_and_normalizes_raw_logits() -> None:
@@ -138,7 +135,7 @@ def test_auto_routing_retrieved_fallback_and_full_studio_crud_endpoints(tmp_path
         async def rerank(self, query: str, parents: list[ParentChunkRecord], top_k: int = 5):
             return [ScoredParent(parent=p, score=0.91) for p in parents[:top_k]]
 
-    # Deliberately emit a grounded answer WITHOUT inline [1] to verify retrieved_reference fallback
+    # An uncited paraphrase must not promote ranked candidates to answer sources.
     llm = FakeLLMProvider(
         stream_tokens=["Pekerja bukan eksekutif layak menuntut bayaran 2.0x gaji sejam."],
         prompt_tokens=320,
@@ -184,8 +181,8 @@ def test_auto_routing_retrieved_fallback_and_full_studio_crud_endpoints(tmp_path
             events.setdefault(ev, []).append(data)
 
         cit_payload = events["citations"][0]
-        assert cit_payload["citation_mode"] == "retrieved_reference"
-        assert len(cit_payload["sources"]) >= 1
+        assert cit_payload["citation_mode"] == "none"
+        assert cit_payload["sources"] == []
 
         done_payload = events["done"][0]
         assert done_payload["routed_collection_id"] == "malaysian_enterprise_policy"
@@ -301,3 +298,20 @@ def test_citation_item_preserves_full_parent_content_beyond_snippet_limit() -> N
     assert len(items[0].snippet) <= 280
     assert "RM280.00" not in items[0].snippet
     assert "RM280.00" in items[0].content
+
+
+def test_reference_candidates_never_establish_support_by_rank() -> None:
+    claim = "Thermal cutoff activates at 85 degrees."
+    candidates = [
+        _parent("unrelated", 1, "Transport at 85 degrees.", 0.99),
+        _parent("manual", 2, claim, 0.65),
+    ]
+    assert not build_retrieved_reference_citations(candidates)
+    refs = build_retrieved_reference_citations(candidates, answer=claim)
+    assert [r.doc_id for r in refs] == ["manual"]
+    assert refs[0].citation_verified is False
+    for bad in (claim + " [S99]", "Thermal cutoff activates at 95 degrees.", "85"):
+        assert not build_retrieved_reference_citations(candidates, answer=bad)
+    assert not build_retrieved_reference_citations(
+        [_parent("copy", 1, claim), *candidates], answer=claim
+    )

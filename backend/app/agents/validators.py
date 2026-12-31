@@ -11,7 +11,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
 
-from app.agents.claim_support import verify_claim_citation_support
+from app.agents.claim_support import extract_claim_signals, verify_claim_citation_support
 from app.agents.evidence_registry import EvidenceEntry, EvidenceRegistry, EvidenceSnapshot
 from app.providers.embeddings import ScoredParent
 from app.schemas.workspace import ParentChunkRecord
@@ -137,12 +137,14 @@ def _resolve_bracket_entries(
 
 def _extract_local_claim_clause(text: str, start: int, end: int) -> str:
     """Extract the local clause/sentence immediately preceding a citation bracket."""
+    # A trailing sentence terminator before [source] belongs to the cited claim.
+    boundary = len(text[:start].rstrip(" \t").rstrip(".!?;"))
     left_bound = max(
-        text.rfind("\n", 0, start),
-        text.rfind(". ", 0, start),
-        text.rfind("! ", 0, start),
-        text.rfind("? ", 0, start),
-        text.rfind("; ", 0, start),
+        text.rfind("\n", 0, boundary),
+        text.rfind(". ", 0, boundary),
+        text.rfind("! ", 0, boundary),
+        text.rfind("? ", 0, boundary),
+        text.rfind("; ", 0, boundary),
     )
     clause_start = left_bound + 1 if left_bound != -1 else 0
     # Also check comma-separated independent clause when another citation preceded this one
@@ -170,12 +172,64 @@ def _extract_local_claim_clause(text: str, start: int, end: int) -> str:
     return combined or left_clean
 
 
-class StreamingCitationGuard:
-    """Pre-emit streaming buffer converting bound aliases to `[doc_id:pX]` and blocking phantoms.
+# Wait for the next non-space character: a citation may follow the full stop.
+_BOUNDARY = re.compile(r"\n|(?<!\bp\.)(?<=[.!?;])[ \t]+(?=[^\s\[])")
+_MAX_UNIT = 4096
 
-    Holds short `[...]` bracket sequences until `]` arrives so phantom references never
-    flash on screen and valid bound aliases render immediately as clickable `[doc_id:pX]` pills.
-    """
+
+def _checked_unit(
+    raw: str, snapshot: EvidenceSnapshot, enforce: bool
+) -> tuple[str, list[CitationItem]]:
+    if not raw.strip():
+        return raw, []
+    if len(raw) > _MAX_UNIT or re.search(r"\[[^\]]*$", raw):
+        return "", []
+    # Keep independently cited clauses separate even inside one sentence.
+    split = re.search(r"(?<=\])([, ]+)(and|but|dan|tetapi)\s+", raw, re.I)
+    if split and not raw[split.end():].startswith("["):
+        left, first = _checked_unit(raw[:split.start()], snapshot, enforce)
+        right, second = _checked_unit(raw[split.end():], snapshot, enforce)
+        if left and right:
+            return left + split.group() + right, first + second
+        if left:
+            return left + raw[len(raw.rstrip(".!? \n\t")):], first
+        return right, second
+    clean, items = _normalize_unit(
+        raw, [], evidence_snapshot=snapshot, enforce_claim_support=enforce
+    )
+    if enforce and snapshot.entries:
+        prose = _COMBINED_BRACKET_PATTERN.sub("", raw).replace("*", "").replace("`", "")
+        signals = extract_claim_signals(prose)
+        if signals.structured_count:
+            # Check each independent span, including any uncited trailing assertion.
+            offset = 0
+            for match in _COMBINED_BRACKET_PATTERN.finditer(raw):
+                entries = _resolve_bracket_entries(match.group(), snapshot)
+                if entries is None:
+                    continue
+                part = raw[offset:match.start()].replace("*", "").replace("`", "")
+                if extract_claim_signals(part).structured_count and not any(
+                    verify_claim_citation_support(part, e.parent).supported for e in entries
+                ):
+                    return "", []
+                offset = match.end()
+            tail = raw[offset:].replace("*", "").replace("`", "")
+            if extract_claim_signals(tail).structured_count and not any(
+                verify_claim_citation_support(tail, e.parent).supported for e in snapshot.entries
+            ):
+                return "", []
+        if not items and any(
+            _resolve_bracket_entries(m.group(), snapshot) is not None
+            for m in _COMBINED_BRACKET_PATTERN.finditer(raw)
+        ):
+            return "", []
+    prefix = raw[:len(raw) - len(raw.lstrip())]
+    suffix = raw[len(raw.rstrip()):]
+    return (prefix + clean + suffix if clean else ""), items
+
+
+class StreamingCitationGuard:
+    """Release checked sentences or Markdown lines, never raw pending deltas."""
 
     def __init__(
         self,
@@ -186,98 +240,55 @@ class StreamingCitationGuard:
         enforce_claim_support: bool = True,
     ) -> None:
         self._snapshot = _resolve_snapshot(allowed_parents, evidence_snapshot)
-        self._max_bracket_len = max_bracket_len
-        self._enforce_claim_support = enforce_claim_support
+        self._enforce = enforce_claim_support
         self._buffer = ""
-        self._recent_emitted = ""
-
-    def _record_emitted(self, text: str) -> None:
-        if not text:
-            return
-        self._recent_emitted = (self._recent_emitted + text)[-400:]
+        self._discard = False
+        self._limit = max_bracket_len
 
     def feed(self, delta: str) -> str:
-        """Consume a raw stream delta and emit safe citation-validated text."""
         self._buffer += delta
-        output: list[str] = []
-
-        while self._buffer:
-            open_idx = self._buffer.find("[")
-            if open_idx == -1:
-                output.append(self._buffer)
-                self._record_emitted(self._buffer)
-                self._buffer = ""
-                break
-
-            if open_idx > 0:
-                chunk = self._buffer[:open_idx]
-                output.append(chunk)
-                self._record_emitted(chunk)
-                self._buffer = self._buffer[open_idx:]
-
-            close_idx = self._buffer.find("]")
-            newline_idx = self._buffer.find("\n")
-
-            if newline_idx != -1 and (close_idx == -1 or newline_idx < close_idx):
-                chunk = self._buffer[: newline_idx + 1]
-                output.append(chunk)
-                self._record_emitted(chunk)
-                self._buffer = self._buffer[newline_idx + 1 :]
-                continue
-
-            if close_idx == -1:
-                if len(self._buffer) > self._max_bracket_len:
-                    output.append(self._buffer)
-                    self._record_emitted(self._buffer)
-                    self._buffer = ""
-                break
-
-            candidate = self._buffer[: close_idx + 1]
-            self._buffer = self._buffer[close_idx + 1 :]
-            entries = _resolve_bracket_entries(candidate, self._snapshot)
-            if entries is None:
-                output.append(candidate)
-                self._record_emitted(candidate)
-            elif entries:
-                local_clause = _extract_local_claim_clause(
-                    self._recent_emitted + " ",
-                    len(self._recent_emitted),
-                    len(self._recent_emitted),
-                )
-                kept: list[str] = []
-                for entry in entries:
-                    if self._enforce_claim_support and local_clause:
-                        if not verify_claim_citation_support(local_clause, entry.parent).supported:
-                            continue
-                    tag = f"[{entry.doc_id}:p{entry.page_number}]"
-                    if tag not in kept:
-                        kept.append(tag)
-                if kept:
-                    joined = "".join(kept)
-                    output.append(joined)
-                    self._record_emitted(joined)
-                elif output and output[-1].endswith(" "):
-                    output[-1] = output[-1].rstrip(" ")
-            elif output and output[-1].endswith(" "):
-                # Phantom/unsupported citation suppressed cleanly; trim dangling space
-                output[-1] = output[-1].rstrip(" ")
-
+        output = []
+        while match := _BOUNDARY.search(self._buffer):
+            unit, self._buffer = self._buffer[:match.end()], self._buffer[match.end():]
+            if not self._discard:
+                output.append(self._check(unit))
+            self._discard = False
+        if len(self._buffer) > _MAX_UNIT:
+            self._discard = True
+            self._buffer = self._buffer[-2:]
         return "".join(output)
 
-    def flush(self) -> str:
-        """Flush any remaining buffered text when streaming ends."""
-        if not self._buffer:
+    def _check(self, unit: str) -> str:
+        if any(len(m[1]) > self._limit for m in re.finditer(r"\[([^\]]*)\]", unit)):
             return ""
-        tail = self._buffer
-        self._buffer = ""
-        # Never flush an unclosed phantom alias fragment if it matches a complete bracket
-        entries = _resolve_bracket_entries(tail, self._snapshot)
-        if entries is not None:
-            return "".join(f"[{e.doc_id}:p{e.page_number}]" for e in entries)
-        return tail
+        return _checked_unit(unit, self._snapshot, self._enforce)[0]
+
+    def flush(self) -> str:
+        tail, self._buffer = self._buffer, ""
+        return "" if self._discard else self._check(tail)
 
 
 def validate_and_normalize_citations(
+    text: str,
+    allowed_parents: list[ScoredParent] | list[ParentChunkRecord],
+    *,
+    evidence_snapshot: EvidenceSnapshot | None = None,
+    enforce_claim_support: bool = True,
+) -> tuple[str, list[CitationItem]]:
+    snapshot = _resolve_snapshot(allowed_parents, evidence_snapshot)
+    parts = []
+    citations = {}
+    start = 0
+    for end in [m.end() for m in _BOUNDARY.finditer(text)] + [len(text)]:
+        clean, items = _checked_unit(text[start:end], snapshot, enforce_claim_support)
+        start = end
+        parts.append(clean)
+        for item in items:
+            citations.setdefault(item.citation_key, item)
+    return "".join(parts).strip(), list(citations.values())
+
+
+def _normalize_unit(
     text: str,
     allowed_parents: list[ScoredParent] | list[ParentChunkRecord],
     *,
@@ -320,7 +331,7 @@ def validate_and_normalize_citations(
     normalized = _COMBINED_BRACKET_PATTERN.sub(_replace_bracket, text)
     # Clean spacing artifacts left behind when phantom/unsupported citations are stripped
     normalized = re.sub(r"[ \t]+([.,;:!?])", r"\1", normalized)
-    normalized = re.sub(r"[ \t]{2,}", " ", normalized).strip()
+    normalized = normalized.strip()
     return normalized, list(emitted_items.values())
 
 
@@ -329,38 +340,31 @@ def build_retrieved_reference_citations(
     max_items: int = 3,
     *,
     min_score: float = 0.25,
+    answer: str = "",
 ) -> list[CitationItem]:
-    """Fallback attaching reranker-approved sources when a grounded answer omits inline tags."""
-    scored_pairs: list[tuple[ParentChunkRecord, float]] = []
+    """Allow one unambiguous verbatim reference, never infer verification from rank."""
+    claim = " ".join(answer.split())
+    if max_items < 1 or len(claim.split()) < 4 or "[" in claim or "]" in claim:
+        return []
+    matches = {}
     for entry in allowed_parents:
-        if isinstance(entry, ScoredParent):
-            scored_pairs.append((entry.parent, float(entry.score)))
-        else:
-            scored_pairs.append((entry, 1.0))
-
-    scored_pairs.sort(key=lambda item: item[1], reverse=True)
-    seen: set[tuple[str, int]] = set()
-    items: list[CitationItem] = []
-    for parent, score in scored_pairs:
-        if score < min_score and items:
-            continue
-        if score < min_score:
-            continue
-        key = (parent.doc_id, parent.page_number)
-        if key in seen:
-            continue
-        seen.add(key)
-        items.append(
-            _make_citation_item(
-                parent,
-                score,
-                citation_mode="retrieved_reference",
-                citation_verified=True,
+        parent = entry.parent if isinstance(entry, ScoredParent) else entry
+        score = float(entry.score) if isinstance(entry, ScoredParent) else 1.0
+        sentences = re.split(r"(?<=[.!?])\s+", parent.content.strip())
+        if any(" ".join(sentence.split()) == claim for sentence in sentences):
+            matches[(parent.collection_id, parent.doc_id, parent.page_number, parent.parent_id)] = (
+                parent, score
             )
+    if len(matches) != 1:
+        return []
+    parent, score = next(iter(matches.values()))
+    if score < min_score:
+        return []
+    return [
+        _make_citation_item(
+            parent, score, citation_mode="retrieved_reference", citation_verified=False
         )
-        if len(items) >= max_items:
-            break
-    return items
+    ]
 
 
 def _join_names(names: list[str], conjunction: str) -> str:

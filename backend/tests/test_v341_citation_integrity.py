@@ -149,7 +149,8 @@ async def _seed_hr_and_dr(
                     collection_id="it_infra_sops",
                     filename="disaster_recovery_failover_runbook.md",
                     page=1,
-                    content="Tier-1 Critical workloads require RPO <= 5 minutes and RTO <= 15 minutes.",
+                    content="Tier-1 Critical workloads require "
+                    "RPO <= 5 minutes and RTO <= 15 minutes.",
                 ),
                 _make_parent(
                     parent_id="p_dr_2",
@@ -182,7 +183,8 @@ async def _seed_hr_and_dr(
                     page=2,
                     content=(
                         "Klausa 4.2: Public holiday overtime is paid at 2.0x hourly rate or "
-                        "replacement leave with written manager approval within 7 working days via HRIS."
+                        "replacement leave with written manager "
+                        "approval within 7 working days via HRIS."
                     ),
                 ),
             ],
@@ -266,7 +268,8 @@ async def _run_agentic(
 
 @pytest.mark.asyncio
 async def test_case_A_three_tool_sequence_hr_overtime_with_dr_in_pool(tmp_path: Path) -> None:
-    """Case A: Exact 3-tool sequence (list_kb_documents -> hybrid_search -> read_document_section)."""
+    """Case A: Exact 3-tool sequence (list_kb_documents -> hybrid_search ->
+    read_document_section)."""
     repo, vec, emb = await _seed_hr_and_dr(tmp_path)
     try:
         reranker = _ScriptedReranker(
@@ -383,7 +386,8 @@ async def test_case_C_post_alias_reordering_preserves_exposed_alias(tmp_path: Pa
 async def test_case_D_and_E_numeric_alias_vs_canonical_and_same_doc_multipage(
     tmp_path: Path,
 ) -> None:
-    """Cases D & E: Same document HR has p2 as [S1] and p1 as [S2]; [S1] must stay p2, not shift to p1."""
+    """Cases D & E: Same document HR has p2 as [S1] and p1 as [S2]; [S1] must stay p2, not
+    shift to p1."""
     repo, vec, emb = await _seed_hr_and_dr(tmp_path)
     try:
         reranker = _ScriptedReranker({"p_hr_2": 0.95, "p_hr_1": 0.50})
@@ -401,7 +405,8 @@ async def test_case_D_and_E_numeric_alias_vs_canonical_and_same_doc_multipage(
                     ]
                 },
                 {
-                    "answer": "OT rate is 2.0x [S1], while office hours are 9:00 AM to 6:00 PM [hr_employment_and_overtime_policy_my:p1]."
+                    "answer": "OT rate is 2.0x [S1], while "
+                    "office hours are 9:00 AM to 6:00 PM [hr_employment_and_overtime_policy_my:p1]."
                 },
             ]
         )
@@ -420,7 +425,8 @@ async def test_case_D_and_E_numeric_alias_vs_canonical_and_same_doc_multipage(
 
 @pytest.mark.asyncio
 async def test_case_F_multiple_collections_similar_terminology(tmp_path: Path) -> None:
-    """Case F: Two collections share SLA/overtime terminology; [S1] stays bound to top-ranked doc."""
+    """Case F: Two collections share SLA/overtime terminology; [S1] stays bound to top-ranked
+    doc."""
     repo = SQLiteRepository(f"sqlite+aiosqlite:///{(tmp_path / 'multi_col.db').as_posix()}")
     await repo.init_schema()
     vec = InMemoryVectorRepository()
@@ -538,7 +544,8 @@ async def test_case_G_cross_document_comparison_cites_both_correctly(tmp_path: P
 
 @pytest.mark.asyncio
 async def test_case_H_sqlite_persistence_reload_thanks_and_provenance(tmp_path: Path) -> None:
-    """Case H: Real ChatService Agentic turn persisted to SQLite -> reload -> 'Thanks Rara' -> 'Sumber jawapan tadi dari mana?'"""
+    """Case H: Real ChatService Agentic turn persisted to SQLite -> reload -> 'Thanks Rara' ->
+    'Sumber jawapan tadi dari mana?'"""
     repo, vec, emb = await _seed_hr_and_dr(tmp_path)
     try:
         reranker = _ScriptedReranker(
@@ -751,7 +758,8 @@ async def test_case_J_unfamiliar_manufacturing_document_alias_integrity(tmp_path
 
 
 def test_case_K_unknown_missing_and_malformed_aliases_fail_safely() -> None:
-    """Case K: Unknown [S99], [99], unauthorized [deleted_doc:p1], malformed [S0] must never map to first doc."""
+    """Case K: Unknown [S99], [99], unauthorized [deleted_doc:p1], malformed [S0] must never
+    map to first doc."""
     p_hr2 = _make_parent(
         parent_id="p_hr_2",
         doc_id="hr_employment_and_overtime_policy_my",
@@ -761,7 +769,8 @@ def test_case_K_unknown_missing_and_malformed_aliases_fail_safely() -> None:
         content="Klausa 4.2: Public holiday overtime is paid at 2.0x hourly rate.",
     )
     cleaned, cites = validate_and_normalize_citations(
-        "OT is 2.0x [hr_employment_and_overtime_policy_my:p2]. Bonus is 10x [S99] [99] [S0] [deleted_doc:p1].",
+        "OT is 2.0x [hr_employment_and_overtime_policy_my:p2]. "
+        "Bonus is 10x [S99] [99] [S0] [deleted_doc:p1].",
         [ScoredParent(parent=p_hr2, score=0.95)],
     )
     assert "[S99]" not in cleaned
@@ -772,7 +781,8 @@ def test_case_K_unknown_missing_and_malformed_aliases_fail_safely() -> None:
 
 
 def test_case_L_explicit_wrong_document_citation_rejected() -> None:
-    """Case L (separate): Correct HR 2.0x OT fact paired with explicit wrong authorized doc (DR p1)."""
+    """Case L (separate): Correct HR 2.0x OT fact paired with explicit wrong authorized doc
+    (DR p1)."""
     p_dr = _make_parent(
         parent_id="p_dr_1",
         doc_id="disaster_recovery_failover_runbook",
@@ -790,7 +800,8 @@ def test_case_L_explicit_wrong_document_citation_rejected() -> None:
 
 
 def test_case_M_explicit_wrong_page_citation_rejected() -> None:
-    """Case M (separate): Correct HR 2.0x OT fact paired with wrong page of same doc (HR p1 office hours)."""
+    """Case M (separate): Correct HR 2.0x OT fact paired with wrong page of same doc (HR p1
+    office hours)."""
     p_hr1 = _make_parent(
         parent_id="p_hr_1",
         doc_id="hr_employment_and_overtime_policy_my",
@@ -814,7 +825,8 @@ def test_case_M_explicit_wrong_page_citation_rejected() -> None:
 
 @pytest.mark.asyncio
 async def test_v341_f03_unsupported_query_bounded_exhausted_search(tmp_path: Path) -> None:
-    """Unsupported query on 2-collection workspace must not run redundant all-collections + double-rerank."""
+    """Unsupported query on 2-collection workspace must not run redundant all-collections +
+    double-rerank."""
     repo, vec, emb = await _seed_hr_and_dr(tmp_path)
     try:
         reranker = _ScriptedReranker(
@@ -860,7 +872,8 @@ async def test_v341_f03_unsupported_query_bounded_exhausted_search(tmp_path: Pat
 
         assert refused is True
         assert attempts <= 2 and len(reranker.calls) <= 2, (
-            f"V341-F03 amplification: {attempts} CRAG attempts, {len(reranker.calls)} reranker calls: "
+            f"V341-F03 amplification: {attempts} CRAG attempts, "
+            f"{len(reranker.calls)} reranker calls: "
             f"{[(q[:35], len(pids)) for q, pids in reranker.calls]}"
         )
     finally:
@@ -876,7 +889,8 @@ async def test_v341_f03_unsupported_query_bounded_exhausted_search(tmp_path: Pat
 async def test_v341_f04_deterministic_mid_tool_cancellation_stops_further_execution(
     tmp_path: Path,
 ) -> None:
-    """Cancellation DURING an actively executing delayed tool propagates CancelledError and halts queued tool."""
+    """Cancellation DURING an actively executing delayed tool propagates CancelledError and
+    halts queued tool."""
     repo, vec, emb = await _seed_hr_and_dr(tmp_path)
     try:
         tool_started = asyncio.Event()

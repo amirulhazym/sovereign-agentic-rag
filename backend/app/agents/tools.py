@@ -529,6 +529,11 @@ class AgenticToolBox:
             if result.group_by
             else {}
         )
+        # A currency suffix on the metric column supplies the scalar's unit.
+        unit = (result.metric_column or "").rsplit("_", 1)[-1].upper()
+        currency = ""
+        if unit in {"MYR", "USD", "SGD", "GBP", "EUR"} and result.aggregation != "count":
+            currency = unit + " "
         provenance_parent = ParentChunkRecord(
             parent_id=f"{selected.table_id}_query",
             doc_id=selected.doc_id,
@@ -540,7 +545,7 @@ class AgenticToolBox:
             content=(
                 f"Deterministic tabular query on {selected.table_name} "
                 f"(metric={result.aggregation}, column={result.metric_column}, filters={filters}): "
-                f"value={result.scalar_value}, grouped={grouped_values}, "
+                f"value={currency}{result.scalar_value}, grouped={grouped_values}, "
                 f"matched_rows={result.matched_row_count}."
             ),
             token_count=48,
