@@ -343,7 +343,9 @@ async def test_chat_stream_api_dispatches_agentic_rag_mode_and_persists_trace(
                 StreamChunk(is_final=True, prompt_tokens=90, completion_tokens=15),
             ],
             [
-                StreamChunk(delta="Production requires RPO <= 15 minutes and RTO <= 60 minutes."),
+                StreamChunk(
+                    delta="Production requires RPO <= 15 minutes and RTO <= 60 minutes [S1]."
+                ),
                 StreamChunk(is_final=True, prompt_tokens=160, completion_tokens=20),
             ],
         ]

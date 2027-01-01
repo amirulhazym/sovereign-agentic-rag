@@ -375,6 +375,45 @@ def _attribute_conflict(claim: str, evidence: str) -> bool:
     return False
 
 
+# Definition and explicit mention claims need evidence even without numbers.
+_ACRONYM_CLAIM = re.compile(
+    r"\b(?P<term>[A-Z]{2,10})\s+(?i:stands for|means|ialah|bermaksud|merujuk kepada|is)\s+"
+    r"(?P<definition>[A-Za-z]+(?:[ -][A-Za-z]+){0,8})"
+    r"|\b(?i:mentions?|menyebut|sebut|includes?|defines?)\s+(?P<mentioned>[A-Z]{2,10})\b"
+    r"|\b(?P<subject>[A-Z]{2,10})\s+(?i:is mentioned|is defined|disebut|dinyatakan)\b"
+    r"|(?P<long>[A-Z][a-z]+(?:[ -][A-Z][a-z]+){1,7})\s*\((?P<short>[A-Z]{2,10})\)"
+)
+
+
+def acronym_claims(text: str) -> set[tuple[str, str]]:
+    text = text.replace("*", "").replace("`", "")
+    claims = set(re.findall(
+        r"\b([A-Z]{2,10})\s*\(([A-Za-z]+(?: [A-Za-z]+){1,7})\)", text
+    ))
+    for match in _ACRONYM_CLAIM.finditer(text):
+        term = match["term"] or match["mentioned"] or match["short"] or match["subject"]
+        if match["mentioned"] and re.search(
+            r"(?i)\b(?:not|never|tak|tidak|doesn't)\s+$", text[:match.start()]
+        ):
+            continue
+        words = (match["definition"] or match["long"] or "").replace("-", " ").split()
+        expansion = ""
+        if len(words) >= len(term):
+            prefix = words[:len(term)]
+            if "".join(w[0] for w in prefix).upper() == term:
+                expansion = " ".join(prefix)
+        if match["definition"] and not expansion and not re.search(
+            r"(?i:stands for|means|bermaksud|merujuk kepada|ialah)", match.group()
+        ):
+            # Ordinary predicates (e.g. OT is paid) are not definitions.
+            if not all(w.istitle() for w in words[:2]) or len(words) < 2:
+                if len(term) >= 3:
+                    claims.add((term, ""))
+                continue
+        claims.add((term, expansion or " ".join(words)))
+    return claims
+
+
 def verify_claim_citation_support(
     claim_text: str,
     cited_parent: ParentChunkRecord,
@@ -393,6 +432,12 @@ def verify_claim_citation_support(
     ev_sig = extract_claim_signals(ev_text)
 
     total = claim_sig.structured_count
+    for term, expansion in acronym_claims(claim_text):
+        evidence = " ".join(ev_text.replace("-", " ").split())
+        if not re.search(rf"\b{term}\b", evidence, re.I) or (
+            expansion and not re.search(rf"\b{re.escape(expansion)}\b", evidence, re.I)
+        ):
+            return ClaimSupportResult(supported=False, reason="unsupported_acronym")
     if _polarity_conflict(claim_text, cited_parent.content):
         return ClaimSupportResult(
             supported=False, reason="negation_polarity_mismatch", total_signals=total

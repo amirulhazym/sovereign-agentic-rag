@@ -1079,3 +1079,58 @@ async def test_opr_after_dr_does_not_inherit_source(
                 assert "overnight policy rate" in msg.content.lower()
     finally:
         await repo.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answer", [
+    "Ya, OPR ialah Over Time Payment [S1].",
+    "Ya, polisi ini menyebut Overnight Policy Rate (OPR).",
+    "2.0x gaji sejam",
+])
+async def test_agentic_unsupported_or_untagged_claim(tmp_path, answer):
+    repo, vec, emb = await _seed_hr_and_dr(tmp_path)
+    try:
+        llm = _ScriptedAgentLLM([
+            {"tool_calls": [
+                {"name": "hybrid_search", "args": {"query": "overtime public holiday"}}
+            ]},
+            {"answer": answer},
+        ])
+        question = ("Polisi HR kita ada sebut OPR tak?" if "OPR" in answer
+                    else "Berapa kadar OT pada cuti umum?")
+        text, cites = await _run_agentic(
+            repo, vec, emb, _ScriptedReranker({"p_hr_2": .99}), llm, question
+        )
+        assert text.strip() and not cites
+        assert not any(s in text for s in ("Over Time Payment", "Overnight Policy Rate", "2.0x"))
+    finally:
+        await repo.close()
+
+
+@pytest.mark.parametrize(("answer", "valid"), [
+    ("OPR ialah Over Time Payment [S1].", False),
+    ("The policy mentions XYZ [S1].", False),
+    ("XYZ is mentioned [S1].", False),
+    ("OPR ialah over time payment [S1].", False),
+    ("OPR (Over Time Payment) [S1].", False),
+    ("Over Time Payment (OPR) [S1].", False),
+    ("OPR stands for Other Policy Rates [S1].", False),
+    ("Ya, polisi menyebut Overnight Policy Rate (OPR).", False),
+    ("2.0x gaji sejam", False),
+    ("Ya, polisi menyebut Overnight Policy Rate (OPR) [S1].", True),
+    ("OPR stands for Overnight Policy Rate [S1].", True),
+    ("Overtime pays 2.0x the hourly rate.", True),
+])
+def test_grounding_before_stream_and_reload(answer, valid):
+    from app.agents.validators import StreamingCitationGuard, validate_and_normalize_citations
+
+    p = _make_parent(parent_id="x", doc_id="doc", collection_id="test",
+                     filename="doc.md", page=1,
+                     content="Overnight Policy Rate (OPR). Overtime pays 2.0x the hourly rate.")
+    answer = answer.replace("[S1]", "[1]")
+    guard = StreamingCitationGuard([p])
+    streamed = "".join(guard.feed(ch) for ch in answer) + guard.flush()
+    final, items = validate_and_normalize_citations(answer, [p])
+    assert streamed == final
+    assert bool(final) == valid
+    assert bool(items) == (valid and "[1]" in answer)

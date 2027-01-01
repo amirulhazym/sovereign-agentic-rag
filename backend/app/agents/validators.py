@@ -11,7 +11,11 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
 
-from app.agents.claim_support import extract_claim_signals, verify_claim_citation_support
+from app.agents.claim_support import (
+    acronym_claims,
+    extract_claim_signals,
+    verify_claim_citation_support,
+)
 from app.agents.evidence_registry import EvidenceEntry, EvidenceRegistry, EvidenceSnapshot
 from app.providers.embeddings import ScoredParent
 from app.schemas.workspace import ParentChunkRecord
@@ -200,7 +204,7 @@ def _checked_unit(
     if enforce and snapshot.entries:
         prose = _COMBINED_BRACKET_PATTERN.sub("", raw).replace("*", "").replace("`", "")
         signals = extract_claim_signals(prose)
-        if signals.structured_count:
+        if signals.structured_count or acronym_claims(prose):
             # Check each independent span, including any uncited trailing assertion.
             offset = 0
             for match in _COMBINED_BRACKET_PATTERN.finditer(raw):
@@ -208,16 +212,20 @@ def _checked_unit(
                 if entries is None:
                     continue
                 part = raw[offset:match.start()].replace("*", "").replace("`", "")
-                if extract_claim_signals(part).structured_count and not any(
+                needs_source = extract_claim_signals(part).structured_count or acronym_claims(part)
+                if needs_source and not any(
                     verify_claim_citation_support(part, e.parent).supported for e in entries
                 ):
                     return "", []
                 offset = match.end()
             tail = raw[offset:].replace("*", "").replace("`", "")
-            if extract_claim_signals(tail).structured_count and not any(
-                verify_claim_citation_support(tail, e.parent).supported for e in snapshot.entries
-            ):
-                return "", []
+            if extract_claim_signals(tail).structured_count or acronym_claims(tail):
+                # No alias covers this span. Keep only the existing verbatim exception.
+                if offset or not build_retrieved_reference_citations(
+                    [ScoredParent(parent=e.parent, score=e.score) for e in snapshot.entries],
+                    answer=raw,
+                ):
+                    return "", []
         if not items and any(
             _resolve_bracket_entries(m.group(), snapshot) is not None
             for m in _COMBINED_BRACKET_PATTERN.finditer(raw)
