@@ -853,7 +853,7 @@ export function StudioApp() {
     return (
       <div className="studio flex min-h-screen flex-col bg-canvas text-textPrimary">
         <header className="flex flex-wrap items-center justify-between gap-3 border-b border-borderSubtle bg-surface px-4 py-3">
-          <div className="flex items-center gap-3">
+          <div className="flex min-w-0 flex-wrap items-center gap-3">
             <Link
               href="/chat"
               className="inline-flex items-center gap-1.5 rounded-lg border border-borderSubtle bg-canvas px-2.5 py-1.5 text-xs font-medium text-textSecondary transition hover:border-sovereign/50 hover:text-textPrimary"
@@ -861,10 +861,10 @@ export function StudioApp() {
               <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
               <span>Back to Chat</span>
             </Link>
-            <div>
-              <div className="flex items-center gap-2">
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
                 <Terminal className="h-4 w-4 text-sovereign" aria-hidden="true" />
-                <h1 className="text-base font-semibold">Knowledge Base &amp; Public Studio</h1>
+                <h1 className="min-w-0 text-base font-semibold [overflow-wrap:anywhere]">Knowledge Base &amp; Public Studio</h1>
                 <span className="rounded bg-sovereign/15 px-2 py-0.5 font-mono text-[10px] font-medium text-sovereign">
                   Read-only
                 </span>
@@ -899,7 +899,7 @@ export function StudioApp() {
                 value={pinInput}
                 onChange={(e) => setPinInput(e.target.value)}
                 placeholder="Enter Studio PIN"
-                className="flex-1 rounded-lg border border-borderSubtle bg-canvas px-3 py-1.5 font-mono text-xs text-textPrimary focus:border-sovereign focus:outline-none"
+                className="min-w-0 max-w-full flex-1 basis-48 rounded-lg border border-borderSubtle bg-canvas px-3 py-1.5 font-mono text-xs text-textPrimary focus:border-sovereign focus:outline-none"
               />
               <button
                 type="submit"
@@ -916,12 +916,12 @@ export function StudioApp() {
           </div>
         )}
 
-        <main className="mx-auto grid w-full max-w-6xl flex-1 gap-4 p-4 lg:grid-cols-12">
+        <main className="mx-auto grid w-full max-w-6xl flex-1 grid-cols-1 [overflow-wrap:anywhere] gap-4 p-4 lg:grid-cols-12">
           <section
             aria-label="Authorized documents"
             className="space-y-3 rounded-2xl border border-borderSubtle bg-surface p-4 lg:col-span-5"
           >
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between">
               <h2 className="text-sm font-semibold">Indexed Documents</h2>
               <span className="font-mono text-[11px] text-textSecondary">
                 {publicOverview?.ready_document_count ?? publicDocs.length} READY
@@ -948,7 +948,7 @@ export function StudioApp() {
                           : "border-borderSubtle bg-canvas hover:border-sovereign/40"
                       }`}
                     >
-                      <p className="truncate text-xs font-semibold text-textPrimary">
+                      <p className="text-xs font-semibold text-textPrimary">
                         {doc.filename}
                       </p>
                       <p className="mt-0.5 font-mono text-[10px] text-textSecondary">
@@ -986,7 +986,7 @@ export function StudioApp() {
                       key={`${pg.page_number}-${idx}`}
                       className="rounded-xl border border-borderSubtle bg-canvas p-3"
                     >
-                      <div className="flex items-center justify-between gap-2 font-mono text-[10px] text-textSecondary">
+                      <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[10px] text-textSecondary">
                         <span>{pg.section_header || pg.breadcrumb}</span>
                         <span>Page {pg.page_number}</span>
                       </div>
