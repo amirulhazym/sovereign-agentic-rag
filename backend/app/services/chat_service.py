@@ -1957,7 +1957,9 @@ class ChatService:
                             )
                         )
                     if resolved_decision.partial_oos_refusal:
-                        oos_tail = build_out_of_scope_refusal(resolved_decision.language)
+                        oos_tail = build_out_of_scope_refusal(
+                            resolved_decision.language, resolved_decision.original_text
+                        )
                         tail_block = f"\n\n{oos_tail}"
                         yield format_sse("token", TokenEventPayload(delta=tail_block))
                         final_answer_text = f"{final_answer_text}{tail_block}"

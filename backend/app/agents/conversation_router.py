@@ -1352,7 +1352,7 @@ def build_deterministic_reply(
         return _SECURITY_REFUSAL_MS if lang == "ms" else _SECURITY_REFUSAL_EN
 
     if decision.action == "out_of_scope":
-        return build_out_of_scope_refusal(lang)
+        return build_out_of_scope_refusal(lang, decision.original_text)
 
     if decision.action == "clarify":
         if decision.reason_code == "ambiguous_claim_unspecified":
