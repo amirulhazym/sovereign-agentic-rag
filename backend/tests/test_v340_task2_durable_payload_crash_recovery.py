@@ -113,6 +113,32 @@ async def test_durable_payload_store_limits_cleanup_and_delete_safety(
     await repo.close()
 
 
+def _run_probe(code: str, *, phase_seconds: float = 30) -> subprocess.CompletedProcess[str]:
+    """Measure cold imports separately and dump all threads on a stalled recovery."""
+    watchdog = f"""
+import faulthandler, sys, time
+_started = time.monotonic()
+
+def _arm(name):
+    faulthandler.dump_traceback_later({phase_seconds}, exit=True)
+    print("phase=" + name, file=sys.stderr, flush=True)
+
+def _start_worker():
+    print("import_seconds=", time.monotonic() - _started, file=sys.stderr, flush=True)
+    _arm("worker")
+
+_arm("imports")
+"""
+    # Keep an outer bound even if the child cannot initialize the watchdog.
+    return subprocess.run(
+        [sys.executable, "-u", "-c", watchdog + code],
+        cwd=Path(__file__).resolve().parents[1],
+        capture_output=True,
+        text=True,
+        timeout=2 * phase_seconds + 5,
+    )
+
+
 @pytest.mark.parametrize(
     "crash_stage",
     ["after_register", "during_parse", "during_embed", "during_vector_write", "before_ready"],
@@ -123,7 +149,6 @@ def test_real_subprocess_crash_and_restart_recovers_without_resubmitting_file(
 ) -> None:
     """Spawn a real Python subprocess that crashes mid-stage, then restart a fresh process."""
     db_path = tmp_path / f"crash_{crash_stage}.db"
-    backend_dir = Path(__file__).resolve().parents[1]
 
     # Process 1: register upload + persist payload + crash hard (os._exit(9)) at `crash_stage`
     p1_code = f"""
@@ -195,15 +220,10 @@ async def main():
         repo.update_document_status = stop_before_ready
     await ex.resume_job(job_id=job.job_id, now_epoch=101.0)
 
+_start_worker()
 asyncio.run(main())
 """
-    r1 = subprocess.run(
-        [sys.executable, "-c", p1_code],
-        cwd=str(backend_dir),
-        capture_output=True,
-        text=True,
-        timeout=30,
-    )
+    r1 = _run_probe(p1_code)
     assert r1.returncode == 9, f"Expected hard crash exit 9, got {r1.returncode}: {r1.stderr}"
 
     # Process 2: brand-new process recovers stranded leases & completes to READY without raw file!
@@ -243,7 +263,9 @@ async def main():
         written.extend(item.chunk.child_id for item in items)
         await upsert(items)
     vec.upsert_chunks = record
+    print("recover_pending", file=sys.stderr)
     processed = await ex.recover_and_process_pending(now_epoch=200.0)
+    print("verify_recovery", file=sys.stderr)
     assert processed == 1, f"Expected 1 recovered job, got {{processed}}"
     docs = await repo.list_collection_documents("ops")
     assert len(docs) == 1 and docs[0].status == DocumentStatus.READY
@@ -258,14 +280,20 @@ async def main():
     await client.close()
     print("RECOVERY_OK")
 
+_start_worker()
 asyncio.run(main())
 """
-    r2 = subprocess.run(
-        [sys.executable, "-c", p2_code],
-        cwd=str(backend_dir),
-        capture_output=True,
-        text=True,
-        timeout=30,
-    )
+    r2 = _run_probe(p2_code)
     assert r2.returncode == 0, f"Recovery process failed: {r2.stdout}\n{r2.stderr}"
     assert "RECOVERY_OK" in r2.stdout
+
+
+@pytest.mark.parametrize("phase", ["imports", "worker"])
+def test_crash_probe_reports_stalled_phase(phase: str) -> None:
+    delay = "import time; time.sleep(10)"
+    code = delay if phase == "imports" else "_start_worker()\n" + delay
+    result = _run_probe(code, phase_seconds=0.5)
+    assert result.returncode != 0
+    assert f"phase={phase}" in result.stderr
+    assert "Timeout" in result.stderr
+    assert "<string>" in result.stderr
