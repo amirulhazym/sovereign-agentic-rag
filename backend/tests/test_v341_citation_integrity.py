@@ -996,3 +996,60 @@ async def test_v341_f04_deterministic_mid_tool_cancellation_stops_further_execut
             AgenticToolBox.execute = orig_execute  # type: ignore[method-assign]
     finally:
         await repo.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("thanks", [False, True])
+async def test_opr_after_dr_does_not_inherit_source(tmp_path: Path, thanks: bool) -> None:
+    repo, vec, emb = await _seed_hr_and_dr(tmp_path)
+    try:
+        dr = "disaster_recovery_failover_runbook"
+        llm = _ScriptedAgentLLM([{"answer": f"RPO <= 5 minutes [{dr}:p1]."}])
+        svc = ChatService(
+            sqlite_repo=repo,
+            vector_repo=vec,
+            embedding_provider=emb,
+            reranker_provider=_ScriptedReranker({"p_dr_1": 0.99}),
+            llm_providers={"LOCAL_ONPREM": llm},
+            default_inference_mode="LOCAL_ONPREM",
+            semantic_routing_mode="hybrid",
+        )
+        sid = None
+        questions = [
+            "What is the Tier-1 disaster recovery RPO?",
+            "hai boleh bagitau pasal opr semasa tak?",
+            "berkenaan dengan opr. tahu kan opr?",
+            *(["Thanks Rara!"] if thanks else []),
+            "Where did you get that?",
+        ]
+        for i, question in enumerate(questions):
+            req = ChatStreamRequest(collection_id="auto", session_id=sid, question=question)
+            prep = await svc.prepare_turn(req, visitor_id="vis_opr", persist_user_message=True)
+            sid = prep.session_id
+            frames = [
+                f
+                async for f in svc.stream_events(
+                    request=req,
+                    collection=prep.collection,
+                    session_id=sid,
+                    chat_history=prep.chat_history,
+                    mode=prep.mode,
+                    prior_ctx=prep.prior_ctx,
+                    visitor_id="vis_opr",
+                    decision=prep.decision,
+                    policy=prep.policy,
+                )
+            ]
+            msg = (await repo.list_session_messages(sid, visitor_id="vis_opr"))[-1]
+            if not i:
+                assert msg.citations and msg.citations[0]["doc_id"] == dr
+                calls = llm._idx
+                continue
+            assert llm._idx == calls
+            assert dr not in "".join(frames)
+            assert not msg.citations and dr not in msg.content
+            assert msg.source_message_id is None
+            if i == 2:
+                assert "overnight policy rate" in msg.content.lower()
+    finally:
+        await repo.close()

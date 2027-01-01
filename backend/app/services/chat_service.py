@@ -432,6 +432,16 @@ class ChatService:
                 )
             )
         )
+        if last_turn_was_brief_gratitude:
+            # Gratitude can bridge social turns, never a topic change or refusal.
+            substantive = next(
+                (
+                    rec for rec in reversed(prior_records)
+                    if rec.role == "assistant" and rec.response_provenance != "social"
+                ),
+                None,
+            )
+            last_turn_was_brief_gratitude = grounded_rec is not None and substantive is grounded_rec
         last_asst_cites: list[dict[str, Any]] = list(last_asst.citations) if last_asst else []
         last_asst_src_id: str | None = (
             getattr(last_asst, "source_message_id", None) if last_asst else None
@@ -1145,6 +1155,7 @@ class ChatService:
                 if resolved_decision.action == "workspace_metadata"
                 else []
             )
+            provenance_source_id = None
             if resolved_decision.action == "provenance":
                 _grounded_provs = {
                     "workspace_grounded",
@@ -1242,6 +1253,8 @@ class ChatService:
                     valid_items.append(f"- **{fn}** (Page {pg})")
 
                 if valid_items:
+                    if prior_ctx:
+                        provenance_source_id = prior_ctx.prior_grounded_message_id
                     if target_is_last:
                         header = (
                             "Jawapan terdahulu saya diambil daripada sumber berikut:"
@@ -1426,11 +1439,7 @@ class ChatService:
                     response_provenance=(
                         det_telemetry.response_provenance or resolved_decision.action
                     ),
-                    source_message_id=(
-                        prior_ctx.prior_grounded_message_id
-                        if (prior_ctx and resolved_decision.action == "provenance")
-                        else None
-                    ),
+                    source_message_id=provenance_source_id,
                     segments=[s.model_dump() for s in det_segments],
                 )
                 # Step 4: Persist or clear bounded pending clarification state
