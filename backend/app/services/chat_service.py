@@ -432,16 +432,21 @@ class ChatService:
                 )
             )
         )
-        if last_turn_was_brief_gratitude:
-            # Gratitude can bridge social turns, never a topic change or refusal.
-            substantive = next(
-                (
-                    rec for rec in reversed(prior_records)
-                    if rec.role == "assistant" and rec.response_provenance != "social"
-                ),
-                None,
-            )
-            last_turn_was_brief_gratitude = grounded_rec is not None and substantive is grounded_rec
+        if last_turn_was_brief_gratitude and grounded_rec is not None:
+            # Bridge thanks and source confirmations only within one grounded thread.
+            # A legacy source pointer alone cannot jump over an intervening topic.
+            for rec in reversed(prior_records):
+                if rec is grounded_rec:
+                    break
+                if rec.role != "assistant" or rec.response_provenance == "social":
+                    continue
+                if (
+                    rec.response_provenance == "runtime_metadata"
+                    and rec.source_message_id == grounded_rec.message_id
+                ):
+                    continue
+                last_turn_was_brief_gratitude = False
+                break
         last_asst_cites: list[dict[str, Any]] = list(last_asst.citations) if last_asst else []
         last_asst_src_id: str | None = (
             getattr(last_asst, "source_message_id", None) if last_asst else None
@@ -1347,7 +1352,7 @@ class ChatService:
                 task_type=resolved_decision.action,
                 evidence_source=(
                     "prior_grounded"
-                    if resolved_decision.action == "provenance"
+                    if provenance_source_id is not None
                     else (
                         "runtime_metadata"
                         if resolved_decision.action == "workspace_metadata"

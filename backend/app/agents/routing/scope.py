@@ -164,8 +164,9 @@ _PROVENANCE_QUERY_RE = re.compile(
     flags=re.IGNORECASE,
 )
 
+# "Previous" and "tadi" can mean the immediate reply. Never skip a topic boundary for them.
 _EARLIER_PROVENANCE_REF_RE = re.compile(
-    r"\b(?:earlier|previous|before|older|tadi|awal|sebelum\s+ini|terdahulu)\b",
+    r"\b(?:earlier|older|awal|terdahulu)\b",
     flags=re.IGNORECASE,
 )
 

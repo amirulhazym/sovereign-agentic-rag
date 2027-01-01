@@ -1000,11 +1000,28 @@ async def test_v341_f04_deterministic_mid_tool_cancellation_stops_further_execut
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("thanks", [False, True])
-async def test_opr_after_dr_does_not_inherit_source(tmp_path: Path, thanks: bool) -> None:
+@pytest.mark.parametrize(
+    "source_query",
+    [
+        "Where did you get that?",
+        "Sumber jawapan tadi dari mana?",
+        "What is the source of the previous answer?",
+    ],
+)
+@pytest.mark.parametrize("mode", ["fast", "agentic"])
+async def test_opr_after_dr_does_not_inherit_source(
+    tmp_path: Path, thanks: bool, source_query: str, mode: str
+) -> None:
     repo, vec, emb = await _seed_hr_and_dr(tmp_path)
     try:
         dr = "disaster_recovery_failover_runbook"
-        llm = _ScriptedAgentLLM([{"answer": f"RPO <= 5 minutes [{dr}:p1]."}])
+        steps = []
+        if mode == "agentic":
+            steps.append(
+                {"tool_calls": [{"name": "hybrid_search", "args": {"query": "Tier-1 RPO"}}]}
+            )
+        steps.append({"answer": f"RPO <= 5 minutes [{dr}:p1]."})
+        llm = _ScriptedAgentLLM(steps)
         svc = ChatService(
             sqlite_repo=repo,
             vector_repo=vec,
@@ -1020,10 +1037,12 @@ async def test_opr_after_dr_does_not_inherit_source(tmp_path: Path, thanks: bool
             "hai boleh bagitau pasal opr semasa tak?",
             "berkenaan dengan opr. tahu kan opr?",
             *(["Thanks Rara!"] if thanks else []),
-            "Where did you get that?",
+            source_query,
         ]
         for i, question in enumerate(questions):
-            req = ChatStreamRequest(collection_id="auto", session_id=sid, question=question)
+            req = ChatStreamRequest(
+                collection_id="auto", session_id=sid, question=question, rag_mode=mode
+            )
             prep = await svc.prepare_turn(req, visitor_id="vis_opr", persist_user_message=True)
             sid = prep.session_id
             frames = [
@@ -1049,6 +1068,13 @@ async def test_opr_after_dr_does_not_inherit_source(tmp_path: Path, thanks: bool
             assert dr not in "".join(frames)
             assert not msg.citations and dr not in msg.content
             assert msg.source_message_id is None
+            if question == source_query:
+                done = next(
+                    json.loads(f.split("data: ", 1)[1])
+                    for f in frames
+                    if f.startswith("event: done")
+                )
+                assert done["telemetry"]["evidence_source"] == "none"
             if i == 2:
                 assert "overnight policy rate" in msg.content.lower()
     finally:
