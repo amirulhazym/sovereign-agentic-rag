@@ -91,3 +91,15 @@ def test_distinct_non_passing_outcomes_never_counted_as_pass() -> None:
     res_rej = evaluate_scenario_receipt({"http_status": 403, "answer": ""}, exp_rej)
     assert res_rej.outcome == "EXPECTED_REJECTION"
     assert res_rej.passed is True
+
+
+def test_required_inline_evidence_rejects_empty_parity():
+    receipt = {"http_status": 200, "answer": "2.0x gaji sejam", "citations": []}
+    exp = ScenarioExpectation(scenario_id="grounded", require_verified_inline=True)
+    assert evaluate_scenario_receipt(receipt, exp).outcome == "FAIL_CITATION"
+    receipt["answer"] += " [policy:p2]"
+    item = {"doc_id": "policy", "page": 2}
+    receipt["citations"] = [item]
+    assert evaluate_scenario_receipt(receipt, exp).outcome == "FAIL_CITATION"
+    item["citation_verified"] = True
+    assert evaluate_scenario_receipt(receipt, exp).passed

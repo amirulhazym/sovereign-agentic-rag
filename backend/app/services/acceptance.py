@@ -42,6 +42,7 @@ class ScenarioExpectation(BaseModel):
     required_claims: list[str] = Field(default_factory=list)
     forbidden_claims: list[str] = Field(default_factory=list)
     require_inline_structured_agreement: bool = True
+    require_verified_inline: bool = False
     forbid_unexpected_citations: bool = False
     required_tools: list[str] = Field(default_factory=list)
     expected_routes: list[str] = Field(default_factory=list)
@@ -247,6 +248,15 @@ def evaluate_scenario_receipt(
 
     # 2. Citation integrity checks (doc identity, pages, forbidden, inline/structured agreement)
     citation_reasons: list[str] = []
+    if expectation.require_verified_inline:
+        if not inline_pairs or set(inline_pairs) != set(structured_pairs):
+            citation_reasons.append("Expected nonempty matching inline and structured evidence.")
+        if any(
+            not isinstance(item, dict) or item.get("citation_verified") is not True
+            or item.get("citation_mode", "inline") != "inline"
+            for item in receipt.get("citations") or []
+        ):
+            citation_reasons.append("Unverified or reference-only citation.")
     all_cited_docs = {d for d, _ in structured_pairs} | {d for d, _ in inline_pairs}
 
     for forbid_doc in expectation.forbidden_doc_ids:
