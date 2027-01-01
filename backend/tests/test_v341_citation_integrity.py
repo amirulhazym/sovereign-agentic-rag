@@ -542,9 +542,19 @@ async def test_case_G_cross_document_comparison_cites_both_correctly(tmp_path: P
         await repo.close()
 
 
+def test_sse_receipt_rejects_wrong_wire_key() -> None:
+    from app.services.acceptance import citation_sources_from_sse
+
+    with pytest.raises(ValueError, match="sources"):
+        citation_sources_from_sse({"citations": []})
+
+
+@pytest.mark.parametrize("mode", ["agentic", "fast"])
 @pytest.mark.asyncio
-async def test_case_H_sqlite_persistence_reload_thanks_and_provenance(tmp_path: Path) -> None:
-    """Case H: Real ChatService Agentic turn persisted to SQLite -> reload -> 'Thanks Rara' ->
+async def test_case_H_sqlite_persistence_reload_thanks_and_provenance(
+    tmp_path: Path, mode: str
+) -> None:
+    """Case H: Real ChatService grounded turn persisted to SQLite -> reload -> 'Thanks Rara' ->
     'Sumber jawapan tadi dari mana?'"""
     repo, vec, emb = await _seed_hr_and_dr(tmp_path)
     try:
@@ -560,6 +570,13 @@ async def test_case_H_sqlite_persistence_reload_thanks_and_provenance(tmp_path: 
                 },
                 {"answer": "Kadar OT cuti umum ialah 2.0x gaji sejam [S1]."},
             ]
+            if mode == "agentic"
+            else [
+                {
+                    "answer": "Kadar OT cuti umum ialah 2.0x gaji sejam "
+                    "[hr_employment_and_overtime_policy_my:p2]."
+                }
+            ]
         )
         svc = ChatService(
             sqlite_repo=repo,
@@ -571,15 +588,18 @@ async def test_case_H_sqlite_persistence_reload_thanks_and_provenance(tmp_path: 
             semantic_routing_mode="deterministic",
         )
 
-        # Turn 1: Agentic grounded turn
+        from app.services.acceptance import citation_sources_from_sse
+
+        tokens = []
+        events = []
         req1 = ChatStreamRequest(
             collection_id="auto",
             question="Hai, berapa kadar OT pada cuti umum mengikut polisi?",
-            rag_mode="agentic",
+            rag_mode=mode,
             inference_mode="LOCAL_ONPREM",
         )
         prep1 = await svc.prepare_turn(req1, visitor_id="vis_h", persist_user_message=True)
-        async for _ in svc.stream_events(
+        async for frame in svc.stream_events(
             request=req1,
             collection=prep1.collection,
             session_id=prep1.session_id,
@@ -590,7 +610,21 @@ async def test_case_H_sqlite_persistence_reload_thanks_and_provenance(tmp_path: 
             decision=prep1.decision,
             policy=prep1.policy,
         ):
-            pass
+            if frame.startswith("event: token\n"):
+                tokens.append(json.loads(frame.split("data: ", 1)[1])["delta"])
+            if frame.startswith("event: citations\n"):
+                events.append(citation_sources_from_sse(json.loads(frame.split("data: ", 1)[1])))
+        assert len(events) == 1
+        sources = events[0]
+        saved = (await repo.list_session_messages(prep1.session_id, visitor_id="vis_h"))[-1]
+        assert saved.role == "assistant"
+        assert saved.content == "".join(tokens)
+        assert "[hr_employment_and_overtime_policy_my:p2]" in saved.content
+        assert "disaster_recovery_failover_runbook" not in saved.content
+        assert sources == saved.citations
+        assert [(c["doc_id"], c["page"]) for c in sources] == [
+            ("hr_employment_and_overtime_policy_my", 2)
+        ]
 
         # Turn 2: Brief gratitude interruption
         req2 = ChatStreamRequest(

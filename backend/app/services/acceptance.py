@@ -330,3 +330,11 @@ def evaluate_scenario_receipt(
         inline_citations=inline_pairs,
         structured_citations=structured_pairs,
     )
+
+
+def citation_sources_from_sse(payload: dict[str, Any]) -> list[dict[str, Any]]:
+    """Convert decoded citations event data to the receipt's citations field."""
+    from app.schemas.chat import CitationsEventPayload
+
+    event = CitationsEventPayload.model_validate(payload)
+    return [source.model_dump(mode="json") for source in event.sources]
