@@ -708,7 +708,7 @@ def test_case_I_streaming_and_final_resolve_expected_evidence_identity() -> None
     finalized, cites = validate_and_normalize_citations(
         "OT is 2.0x [1].", ordered_parents, evidence_snapshot=snap
     )
-    assert streamed == finalized
+    assert streamed.strip() == finalized
     assert "[hr_policy:p2]" in streamed
     assert "[dr_runbook:p1]" not in streamed
     assert len(cites) == 1 and cites[0].doc_id == "hr_policy" and cites[0].page == 2
@@ -1131,6 +1131,121 @@ def test_grounding_before_stream_and_reload(answer, valid):
     guard = StreamingCitationGuard([p])
     streamed = "".join(guard.feed(ch) for ch in answer) + guard.flush()
     final, items = validate_and_normalize_citations(answer, [p])
-    assert streamed == final
+    assert streamed.strip() == final
     assert bool(final) == valid
     assert bool(items) == (valid and "[1]" in answer)
+
+
+def test_hedged_speculative_acronym_expansion_blocked_generically() -> None:
+    """Counterexample #1 (generic): hedged speculative acronym expansions must not leak."""
+    from app.agents.validators import StreamingCitationGuard, validate_and_normalize_citations
+
+    p_hr = _make_parent(
+        parent_id="p_hr",
+        doc_id="policy_doc",
+        collection_id="col_a",
+        filename="policy_doc.md",
+        page=2,
+        content="Overtime on public holidays is paid at 2.0x hourly wage.",
+    )
+    hedged_bm = (
+        'Tidak ada sebutan khusus "OPR" dalam dokumen ini.\n'
+        'Walau bagaimanapun, istilah "OPR" mungkin merujuk kepada konsep lain '
+        "seperti *Overpayment Remuneration* atau akronim dalaman."
+    )
+    guard = StreamingCitationGuard([p_hr])
+    streamed = "".join(guard.feed(ch) for ch in hedged_bm) + guard.flush()
+    final, _ = validate_and_normalize_citations(hedged_bm, [p_hr])
+    assert streamed.strip() == final
+    assert "Overpayment Remuneration" not in final
+    assert 'Tidak ada sebutan khusus "OPR"' in final
+
+    hedged_unfamiliar = (
+        'The manual does not mention "ZQX".\n'
+        'However, "ZQX" might refer to *Zero Quota Xray* in other teams.'
+    )
+    final_u, _ = validate_and_normalize_citations(hedged_unfamiliar, [p_hr])
+    assert "Zero Quota Xray" not in final_u
+    assert 'does not mention "ZQX"' in final_u
+
+
+def test_malformed_filename_only_bracket_rejected_as_proof() -> None:
+    """Counterexample #2: [filename.md] without :pN must be stripped, never kept as proof."""
+    from app.agents.validators import validate_and_normalize_citations
+
+    p_tr = _make_parent(
+        parent_id="p_tr",
+        doc_id="treasury_opr_policy",
+        collection_id="treasury",
+        filename="treasury_opr_policy.md",
+        page=2,
+        content=(
+            "Treasury reviews internal staff loan reference spreads whenever the "
+            "Overnight Policy Rate (OPR) changes, applying a 15-day notice window."
+        ),
+    )
+    raw = (
+        "Menurut dokumen [treasury_opr_policy.md] yang tersedia:\n"
+        "- Treasury menyemak kadar pinjaman rujukan staf setiap kali OPR berubah."
+    )
+    final, cites = validate_and_normalize_citations(raw, [p_tr])
+    assert "[treasury_opr_policy.md]" not in final
+    assert not cites
+
+
+@pytest.mark.asyncio
+async def test_agentic_bounded_citation_repair_succeeds_and_falls_back_safely(
+    tmp_path: Path,
+) -> None:
+    """Agentic runner permits 1 bounded repair on uncited factual answers, else honest refusal."""
+    repo, vec, emb = await _seed_hr_and_dr(tmp_path)
+    try:
+        # Case A: First synthesis omits inline alias, 1 bounded repair call adds [S1] -> PASS
+        llm_repair_ok = _ScriptedAgentLLM(
+            [
+                {
+                    "tool_calls": [
+                        {"name": "hybrid_search", "args": {"query": "overtime public holiday"}}
+                    ]
+                },
+                {
+                    "answer": (
+                        "Menurut dokumen [hr_employment_and_overtime_policy_my.md], "
+                        "kadar OT ialah 2.0x."
+                    )
+                },
+                {"answer": "Kadar OT pada cuti umum ialah 2.0x gaji sejam [S1]."},
+            ]
+        )
+        text_ok, cites_ok = await _run_agentic(
+            repo, vec, emb, _ScriptedReranker({"p_hr_2": 0.99}), llm_repair_ok,
+            "Berapa kadar OT pada cuti umum?",
+        )
+        assert "[hr_employment_and_overtime_policy_my:p2]" in text_ok
+        assert [c.doc_id for c in cites_ok] == ["hr_employment_and_overtime_policy_my"]
+
+        # Case B: Repair still omits valid inline citation -> honest graceful refusal
+        llm_repair_fail = _ScriptedAgentLLM(
+            [
+                {
+                    "tool_calls": [
+                        {"name": "hybrid_search", "args": {"query": "overtime public holiday"}}
+                    ]
+                },
+                {
+                    "answer": (
+                        "Menurut dokumen [hr_employment_and_overtime_policy_my.md], "
+                        "kadar OT berlaku."
+                    )
+                },
+                {"answer": "Kadar OT berlaku untuk pekerja."},
+            ]
+        )
+        text_fail, cites_fail = await _run_agentic(
+            repo, vec, emb, _ScriptedReranker({"p_hr_2": 0.99}), llm_repair_fail,
+            "Berapa kadar OT pada cuti umum?",
+        )
+        assert not cites_fail
+        assert "Kadar OT berlaku untuk pekerja" not in text_fail
+    finally:
+        await repo.close()

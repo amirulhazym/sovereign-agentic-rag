@@ -9,6 +9,7 @@ import time
 from collections.abc import AsyncIterator
 from typing import Any, Literal
 
+from app.agents.nodes import _looks_like_refusal
 from app.agents.state import (
     AttemptTraceRecord,
     RerankerCandidateTrace,
@@ -635,21 +636,115 @@ class AgenticToolRunner:
                 evidence_snapshot=turn_snapshot,
             )
             final_text = cleaned_text
-            if not final_text:
+
+            # Bounded 1-shot citation repair when authorized evidence exists, no verified inline
+            # citation survived, no verbatim retrieved_reference matches, and the answer is not
+            # already an honest refusal/abstention.
+            retrieved_refs = (
+                []
+                if inline_cites
+                else build_retrieved_reference_citations(
+                    collected_parents, answer=original_answer
+                )
+            )
+            needs_repair = (
+                not inline_cites
+                and not retrieved_refs
+                and not budget_exhausted
+                and not truncated
+                and (not final_text or not _looks_like_refusal(final_text))
+            )
+            if needs_repair and not (require_output_cap_support and not supports_max_tokens):
+                aliases_hint = ", ".join(f"[{e.alias}]" for e in turn_snapshot.entries[:6])
+                repair_messages = list(messages) + [
+                    ChatMessage(role="assistant", content=original_answer),
+                    ChatMessage(
+                        role="user",
+                        content=(
+                            "Your previous answer lacked valid inline source aliases. "
+                            f"Rewrite it concisely using ONLY retrieved evidence ({aliases_hint}), "
+                            "placing the exact alias (e.g. [S1]) after every factual claim. "
+                            "Do not use bare filenames like [doc.md]. "
+                            "If retrieved evidence does not support the answer, state that clearly."
+                        ),
+                    ),
+                ]
+                repair_pre = ledger.preflight_and_reserve(
+                    stage="citation_repair",
+                    messages=repair_messages,
+                    tools=None,
+                    policy_output_cap=max_output_tokens,
+                )
+                if repair_pre.allowed:
+                    repair_parts: list[str] = []
+                    repair_kwargs: dict[str, Any] = {}
+                    if supports_tools:
+                        repair_kwargs["tools"] = None
+                    if supports_reasoning:
+                        repair_kwargs["reasoning_mode"] = reasoning_mode
+                        repair_kwargs["reasoning_effort"] = reasoning_effort
+                    if supports_max_tokens:
+                        repair_kwargs["max_output_tokens"] = repair_pre.output_cap
+                    provider_call_count += 1
+                    r_pt = 0
+                    r_ct = 0
+                    r_reported = False
+                    r_outcome = "interrupted"
+                    try:
+                        repair_stream = self._llm.stream_answer(repair_messages, **repair_kwargs)
+                        async for chunk in repair_stream:
+                            if chunk.delta:
+                                repair_parts.append(chunk.delta)
+                            if chunk.is_final:
+                                r_pt = chunk.prompt_tokens
+                                r_ct = chunk.completion_tokens
+                                r_reported = bool(r_pt or r_ct)
+                        r_outcome = "completed"
+                    finally:
+                        ledger.settle(
+                            repair_pre,
+                            prompt_tokens=r_pt,
+                            completion_tokens=r_ct,
+                            outcome=r_outcome,
+                            usage_reported=r_reported,
+                        )
+                        total_prompt_tokens += r_pt
+                        total_completion_tokens += r_ct
+                    repaired_raw = "".join(repair_parts).strip()
+                    if repaired_raw:
+                        repaired_clean, repaired_cites = validate_and_normalize_citations(
+                            repaired_raw,
+                            collected_parents,
+                            evidence_snapshot=turn_snapshot,
+                        )
+                        if repaired_cites:
+                            final_text = repaired_clean
+                            inline_cites = repaired_cites
+
+            if inline_cites:
+                citations = inline_cites
+                citation_mode = "inline"
+            elif retrieved_refs and final_text:
+                citations = retrieved_refs
+                citation_mode = "retrieved_reference"
+            elif truncated and final_text:
+                citations = []
+                citation_mode = "none"
+            elif final_text and _looks_like_refusal(final_text):
+                citations = []
+                citation_mode = "none"
+                refusal_triggered = True
+                refusal_reason = "no_evidence"
+            else:
                 refusal_triggered = True
                 refusal_reason = "no_evidence"
                 final_text = build_graceful_refusal(
-                    detected_language, requested_scope=scope,
+                    detected_language,
+                    requested_scope=scope,
                     can_upload_documents=can_upload_documents,
                 )
-            elif inline_cites:
-                citations = inline_cites
-                citation_mode = "inline"
-            else:
-                citations = build_retrieved_reference_citations(
-                    collected_parents, answer=original_answer
-                )
-                citation_mode = "retrieved_reference" if citations else "none"
+                citations = []
+                citation_mode = "none"
 
         if truncated and not refusal_triggered:
             note = (

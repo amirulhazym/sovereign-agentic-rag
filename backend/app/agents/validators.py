@@ -136,6 +136,13 @@ def _resolve_bracket_entries(
         entry = snapshot.resolve_doc_page(doc_id, page)
         return [entry] if entry is not None else []
 
+    # Reject malformed filename-only or bare doc_id brackets lacking a page number (e.g. [doc.md])
+    inner = bracket_text[1:-1].strip()
+    if re.fullmatch(r"[A-Za-z0-9_.\-]+\.(?:md|pdf|docx|xlsx|txt|csv)", inner, flags=re.IGNORECASE):
+        return []
+    if any(inner == e.doc_id or inner == e.parent.filename for e in snapshot.entries):
+        return []
+
     return None
 
 

@@ -385,6 +385,30 @@ _ACRONYM_CLAIM = re.compile(
 )
 
 
+_ACRONYM_STOPWORDS = frozenset(
+    {"of", "for", "and", "the", "in", "to", "on", "at", "by", "dan", "untuk"}
+)
+_CAP_PHRASE_RE = re.compile(
+    r"\b([A-Z][a-z]+(?:[ -](?:(?:of|for|and|the|in|to)\s+)?[A-Z][a-z]+){1,5})\b"
+)
+
+
+def _acronym_phrase_aligns(term: str, words: list[str]) -> bool:
+    """Return True if a capitalized phrase plausibly expands `term` by initials."""
+    content = [w for w in words if w.lower() not in _ACRONYM_STOPWORDS]
+    if len(content) < 2 or not term or content[0][0].upper() != term[0]:
+        return False
+    initials = "".join(w[0].upper() for w in content)
+    if initials == term:
+        return True
+    # Ordered subsequence match (e.g. "Overpayment Remuneration" -> "OR" inside "OPR")
+    idx = 0
+    for ch in term:
+        if idx < len(initials) and initials[idx] == ch:
+            idx += 1
+    return idx == len(initials) and len(initials) >= 2 and len(term) <= len(initials) + 2
+
+
 def acronym_claims(text: str) -> set[tuple[str, str]]:
     text = text.replace("*", "").replace("`", "")
     claims = set(re.findall(
@@ -411,6 +435,17 @@ def acronym_claims(text: str) -> set[tuple[str, str]]:
                     claims.add((term, ""))
                 continue
         claims.add((term, expansion or " ".join(words)))
+    # Generic evidence-based check: any uppercase acronym paired in the same unit with a
+    # capitalized multi-word phrase whose initials align with that acronym (catches hedged
+    # speculative expansions without hardcoding domain terms or phrasing).
+    acronyms = set(re.findall(r"\b([A-Z]{2,10})\b", text))
+    if acronyms:
+        for p_match in _CAP_PHRASE_RE.finditer(text):
+            phrase = p_match.group(1)
+            p_words = phrase.replace("-", " ").split()
+            for term in acronyms:
+                if _acronym_phrase_aligns(term, p_words):
+                    claims.add((term, " ".join(p_words)))
     return claims
 
 
