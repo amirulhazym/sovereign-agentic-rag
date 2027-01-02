@@ -1,4 +1,4 @@
-# System Architecture: `sovereign-agentic-rag` (`v3.4.0`)
+# System architecture of Sovereign Agentic RAG
 
 ## Follow one request
 
@@ -8,7 +8,14 @@ The evaluation process consumes recorded outputs or HTTP events. The returned so
 
 > **Audience:** Engineers implementing, reviewing, auditing, or debugging any layer.
 > **Vocabulary:** Canonical terms follow [GLOSSARY.md](../GLOSSARY.md). Product scope lives in [PRD.md](PRD.md).
-> **Source of Truth:** This document reflects the `v3.4.0` release candidate (stacked PRs `#11`-`#14` off `v3.3.0` `main` @ `6f9463b`). Optional Redis and Neo4j adapters are disabled by default (`REDIS_ENABLED=false`, `GRAPH_RAG_ENABLED=false`).
+> **Release scope.** The deployed baseline is `v3.4.0`. The following changes describe [v3.4.1 RC2](Release-v341.md). Redis and Neo4j are off by default.
+
+### Evidence and billing in RC2
+
+1. The turn registry binds each exposed alias to a collection, document, page and parent. Reordering candidates preserves the original binding. Both execution modes use the snapshot for citation resolution.
+2. Fast RAG holds a sentence or Markdown line before emitting it. The Agentic runner checks its assembled answer before sending it. A rejected sentence can lose valid detail if claims cannot be separated. The guard discards oversized units above 4,096 characters.
+3. Deterministic checks compare recognized values, units, local polarity and attribute associations. A unique verbatim sentence may appear as an unverified reference when an inline citation is absent. Provenance replay skips retrieved references and checks stored revisions when available.
+4. The usage ledger tracks one logical turn. A Stop before provider dispatch can release unused generation spend while retaining classifier costs. An interrupted generation without a final usage receipt keeps a conservative reservation. Visible query counters and reserved spend are separate.
 
 ---
 
@@ -113,7 +120,7 @@ flowchart LR
 
 ## 2.1 `v3.3.0` conversation and evidence flow
 
-The source version and the running container may differ. Check `/health`, `/ready` and `/api/v1/capabilities` after deployment. Historical benchmark measurements remain unchanged. Formal v3.3.0 evaluation awaits owner review.
+Check `/health`, `/ready` and `/api/v1/capabilities` to distinguish running and source versions.
 
 - Both modes resolve introductions like “hai. introduce sikit pasal kau” locally. A short introduction needs no paid request or document search. A separate policy question can still reach retrieval.
 - The displayed transcript preserves original wording. Inference uses supported clauses and removes scope refusals before history compression. Only the relevant question should reach a later tool call.
@@ -158,8 +165,8 @@ sovereign-agentic-rag/
 │   │   ├── services/             # chat_service, ingestion, chunking, seeder, parsers/
 │   │   ├── agents/               # conversation_router, retrieval_query, graph, nodes, state, validators, agentic_runner, tools
 │   │   └── api/v1/routers/       # health, capabilities, providers, collections, documents, chat, studio
-│   └── tests/                    # 335 tests (unit, contract, SSE, v3.2.2-v3.3.0 routing/budget/provenance/security)
-├── frontend/                     # Next.js 15 App Router, strict TypeScript, Vitest (40 tests)
+│   └── tests/                    # Backend unit, integration and regression tests
+├── frontend/                     # Next.js 15 App Router, strict TypeScript, Vitest (44 tests across 13 files)
 └── eval/
     ├── eval_harness/             # Standalone Python package (pyproject.toml, rag-eval CLI, zero backend imports)
     │   ├── schemas.py | target_adapter.py | metrics.py | runner.py | v322_suite.py

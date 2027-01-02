@@ -346,3 +346,37 @@ def test_t15_provenance_resolves_across_intervening_thanks_but_not_after_oos(
         assert r5.status_code == 200
         txt5 = "".join(p["delta"] for n, p in _parse_sse(r5.text) if n == "token")
         assert "hr_employment_and_overtime_policy_my.md" not in txt5
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Does our HR policy document mention OPR?",
+        "Does the HR policy mention OPR?",
+        "Does our treasury risk manual mention OPR?",
+        "Is OPR mentioned in the employee handbook?",
+        "Polisi HR kita ada sebut OPR tak?",
+        "Adakah dokumen polisi HR menyebut OPR?",
+        "Does our finance policy mention the current interest rate?",
+    ],
+)
+def test_document_lookup_over_external_topic(question: str) -> None:
+    decision = decide_conversation_action(question, scope="finance")
+    assert decision.action == "retrieve" and decision.needs_evidence
+    assert decision.scope == "finance" and decision.factual_subquery == question
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "What is the current OPR?",
+        "Berapa OPR semasa?",
+        "What is the overnight policy rate today?",
+        "What is our overnight policy rate today?",
+        "Does our HR team know the latest OPR?",
+    ],
+)
+def test_live_topic_stays_direct(question: str) -> None:
+    decision = decide_conversation_action(question)
+    assert decision.reason_code == "external_current_info_limit"
+    assert not decision.needs_evidence

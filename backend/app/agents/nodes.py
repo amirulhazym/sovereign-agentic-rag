@@ -27,6 +27,7 @@ from typing import Any, Literal
 from langchain_core.runnables import RunnableConfig
 
 from app.agents.conversation_router import decide_conversation_action
+from app.agents.evidence_registry import EvidenceRegistry
 from app.agents.retrieval_query import expand_retrieval_query
 from app.agents.routing.language import detect_language
 from app.agents.state import (
@@ -42,7 +43,6 @@ from app.agents.validators import (
     StreamingCitationGuard,
     build_graceful_refusal,
     build_retrieved_reference_citations,
-    validate_and_normalize_citations,
 )
 from app.providers.base import ChatMessage, LLMProvider
 from app.providers.embeddings import EmbeddingProvider, RerankerProvider, ScoredParent
@@ -225,9 +225,7 @@ _FOLLOWUP_STEMS = (
     "berapa had dia",
 )
 _FOLLOWUP_TRAIL_WORDS = frozenset({"pula", "pulak"})
-_ANAPHORIC_PRONOUN_RE = re.compile(
-    r"\b(it|its|that|those|these|them|their|dia|tersebut)\b"
-)
+_ANAPHORIC_PRONOUN_RE = re.compile(r"\b(it|its|that|those|these|them|their|dia|tersebut)\b")
 _DOMAIN_INDICATORS = (
     "ot",
     "rpo",
@@ -832,6 +830,7 @@ class RAGAgentNodes:
         max_retries: int = 2,
         reranker_tau_high: float = 0.65,
         reranker_tau_low: float = 0.25,
+        exhausted_score_threshold: float = 0.08,
     ) -> None:
         self._sqlite = sqlite_repo
         self._vectors = vector_repo
@@ -841,10 +840,57 @@ class RAGAgentNodes:
         self._max_retries = max_retries
         self._tau_high = reranker_tau_high
         self._tau_low = reranker_tau_low
+        self._exhausted_score_threshold = float(exhausted_score_threshold)
+        self._turn_dense_cache: dict[str, list[float]] = {}
+        self._turn_sparse_cache: dict[str, Any] = {}
+        self._turn_rerank_cache: dict[tuple[str, tuple[str, ...]], list[ScoredParent]] = {}
+        self._turn_best_score: float = 0.0
+        self._turn_identifier_hit = False
 
-    async def query_router(
-        self, state: RAGGraphState, config: RunnableConfig
-    ) -> dict[str, Any]:
+    def reset_turn_caches(self) -> None:
+        """Clear turn-scoped embedding/rerank caches at the start of a new workflow run."""
+        self._turn_dense_cache.clear()
+        self._turn_sparse_cache.clear()
+        self._turn_rerank_cache.clear()
+        self._turn_best_score = 0.0
+        self._turn_identifier_hit = False
+
+    async def _embed_queries_cached(
+        self, queries: list[str]
+    ) -> tuple[list[list[float]], list[Any]]:
+        """Embed only uncached queries within the current turn and reuse cached vectors."""
+        missing = [q for q in queries if q not in self._turn_dense_cache]
+        if missing:
+            new_dense, new_sparse = await asyncio.gather(
+                self._embedder.embed_dense(missing),
+                self._embedder.embed_sparse(missing),
+            )
+            for q, dv, sv in zip(missing, new_dense, new_sparse, strict=True):
+                self._turn_dense_cache[q] = dv
+                self._turn_sparse_cache[q] = sv
+        return (
+            [self._turn_dense_cache[q] for q in queries],
+            [self._turn_sparse_cache[q] for q in queries],
+        )
+
+    async def _rerank_cached(
+        self, query: str, candidates: list[Any], top_k: int
+    ) -> list[ScoredParent]:
+        """Deduplicate identical (query, candidate_batch) reranker calls within one turn."""
+        if not candidates:
+            return []
+        cache_key = (
+            query.strip().lower(),
+            tuple(sorted(c.parent_id for c in candidates)),
+        )
+        cached = self._turn_rerank_cache.get(cache_key)
+        if cached is not None:
+            return list(cached[:top_k])
+        scored = await self._reranker.rerank(query, candidates, top_k=len(candidates))
+        self._turn_rerank_cache[cache_key] = list(scored)
+        return list(scored[:top_k])
+
+    async def query_router(self, state: RAGGraphState, config: RunnableConfig) -> dict[str, Any]:
         """Classify multi-turn intent & EN/BM/mixed language in <5ms + Auto-Route."""
         start = time.perf_counter()
         attempt = state.get("retry_count", 0)
@@ -865,9 +911,7 @@ class RAGAgentNodes:
         prior_failed_or_refused = bool(state.get("prior_turn_failed_or_refused", False))
 
         has_prior_grounded = bool(prior_grounded_answer) or any(
-            m.role == "assistant"
-            and m.content.strip()
-            and not _looks_like_refusal(m.content)
+            m.role == "assistant" and m.content.strip() and not _looks_like_refusal(m.content)
             for m in history
         )
 
@@ -1046,9 +1090,7 @@ class RAGAgentNodes:
             "previous_queries": [effective_question],
         }
 
-    async def query_rewriter(
-        self, state: RAGGraphState, config: RunnableConfig
-    ) -> dict[str, Any]:
+    async def query_rewriter(self, state: RAGGraphState, config: RunnableConfig) -> dict[str, Any]:
         """Contextualize elliptical follow-ups or expand bilingual/acronym retries."""
         start = time.perf_counter()
         attempt = state.get("retry_count", 0)
@@ -1193,8 +1235,7 @@ class RAGAgentNodes:
             )
         )
 
-        dense_vecs = await self._embedder.embed_dense(queries)
-        sparse_vecs = await self._embedder.embed_sparse(queries)
+        dense_vecs, sparse_vecs = await self._embed_queries_cached(queries)
 
         async def _search_one_collection(col_id: str) -> list[Any]:
             col_hits: list[Any] = []
@@ -1298,13 +1339,36 @@ class RAGAgentNodes:
         )
         candidates = state.get("candidate_parents", [])
         ranking_query = state.get("effective_question") or state["question"]
-        reranked = await self._reranker.rerank(ranking_query, candidates, top_k=5)
+        reranked = await self._rerank_cached(ranking_query, candidates, top_k=5)
         top_score = round(reranked[0].score, 4) if reranked else 0.0
+        if top_score > self._turn_best_score:
+            self._turn_best_score = top_score
 
-        # If the raw query scores below tau_high, score safe acronym expansion / rewritten query
-        # and take the best score per candidate (fixes unexpanded DR/RTO/travel false refusals
-        # without adding latency when the initial query already scores high).
-        if candidates and top_score < self._tau_high:
+        # An exact equipment code can survive a language mismatch. Permit the
+        # normal bounded rewrite, without treating the identifier as evidence.
+        if candidates and top_score < self._exhausted_score_threshold:
+            tokens = re.findall(r"\b[\w-]+\b", ranking_query.casefold())
+            identifiers = {
+                t for t in tokens if any(c.isalpha() for c in t) and any(c.isdigit() for c in t)
+            }
+            if identifiers and any(
+                identifiers.intersection(re.findall(r"\b[\w-]+\b", p.content.casefold()))
+                for p in candidates
+            ):
+                self._turn_identifier_hit = True
+
+        # Always score a genuinely distinct rewrite once it has been generated.
+        rewrites = state.get("rewritten_queries") or []
+        should_expand_rerank = (
+            bool(candidates)
+            and top_score < self._tau_high
+            and (
+                top_score >= self._exhausted_score_threshold
+                or attempt == 0
+                or any(q.strip() and q.strip() != ranking_query for q in rewrites)
+            )
+        )
+        if should_expand_rerank:
             extra_queries: list[str] = []
             expanded_rank = expand_retrieval_query(ranking_query)
             if expanded_rank != ranking_query:
@@ -1319,7 +1383,7 @@ class RAGAgentNodes:
                     item.parent.parent_id: item for item in reranked
                 }
                 for sq in extra_queries:
-                    scored_batch = await self._reranker.rerank(
+                    scored_batch = await self._rerank_cached(
                         sq, candidates, top_k=len(candidates)
                     )
                     for item in scored_batch:
@@ -1327,10 +1391,10 @@ class RAGAgentNodes:
                         prev = best_by_parent.get(pid)
                         if prev is None or item.score > prev.score:
                             best_by_parent[pid] = item
-                reranked = sorted(
-                    best_by_parent.values(), key=lambda x: x.score, reverse=True
-                )[:5]
+                reranked = sorted(best_by_parent.values(), key=lambda x: x.score, reverse=True)[:5]
                 top_score = round(reranked[0].score, 4) if reranked else 0.0
+                if top_score > self._turn_best_score:
+                    self._turn_best_score = top_score
         candidate_summary = [
             {
                 "parent_id": item.parent.parent_id,
@@ -1359,9 +1423,7 @@ class RAGAgentNodes:
         )
         return {"reranked_parents": reranked}
 
-    async def _plan_auto_fallback_retry(
-        self, state: RAGGraphState
-    ) -> tuple[list[str], bool, bool]:
+    async def _plan_auto_fallback_retry(self, state: RAGGraphState) -> tuple[list[str], bool, bool]:
         """Compute next target collections for bounded CRAG retries in `auto` mode."""
         current_targets = list(state.get("active_search_collections") or [state["collection_id"]])
         fallback_applied = bool(state.get("fallback_applied", False))
@@ -1560,15 +1622,29 @@ class RAGAgentNodes:
         # Fast-Path B: Very low reranker confidence -> reject without LLM call & retry/fallback
         if top_score < self._tau_low:
             will_retry = attempt < self._max_retries
-            next_retry = attempt + 1 if will_retry else attempt
             next_cols, fb_applied, skip_rewriter = (
                 await self._plan_auto_fallback_retry(state)
                 if will_retry
                 else (attempt_collections, bool(state.get("fallback_applied", False)), False)
             )
-            reason = (
-                f"Low confidence gate reject (top_score={top_score:.3f} < {self._tau_low:.2f})"
-            )
+            # Early stop when ALL authorized collections have already been searched with
+            # demonstrably exhausted scores (< configured threshold), preventing redundant
+            # full-workspace re-retrieval on unsupported topics while preserving borderline
+            # cross-lingual / technical rewrite recovery (>= threshold).
+            if (
+                will_retry
+                and not skip_rewriter
+                and state.get("requested_scope") in {"auto", "all"}
+                and not self._turn_identifier_hit
+                and self._turn_best_score < self._exhausted_score_threshold
+            ):
+                all_cols = await self._sqlite.list_collections()
+                searched_set = set(state.get("searched_collections", []))
+                if all_cols and all(c.id in searched_set for c in all_cols):
+                    will_retry = False
+
+            next_retry = attempt + 1 if will_retry else attempt
+            reason = f"Low confidence gate reject (top_score={top_score:.3f} < {self._tau_low:.2f})"
             if will_retry and fb_applied and next_cols != attempt_collections:
                 reason += f"; fallback -> {', '.join(next_cols)}"
             record = _build_attempt_record(
@@ -1619,7 +1695,7 @@ class RAGAgentNodes:
                 content=(
                     "You are a strict relevance grader. Determine whether the candidate passages "
                     "contain sufficient factual evidence to answer the user question.\n"
-                    'Return compact JSON ONLY (keep reason <= 12 words): '
+                    "Return compact JSON ONLY (keep reason <= 12 words): "
                     '{"is_sufficient": bool, "approved_parent_ids": ["..."], "reason": "..."}.'
                 ),
             ),
@@ -1733,6 +1809,11 @@ class RAGAgentNodes:
         route = state.get("route", "single_collection")
         is_direct = route == "direct"
         is_explain_prev = route == "explain_previous"
+        turn_snapshot = (
+            EvidenceRegistry.from_allowed_parents(relevant_scored, prefix="", preserve_order=True)
+            if (not is_direct and relevant_scored)
+            else None
+        )
 
         if is_direct:
             messages = [
@@ -1759,6 +1840,7 @@ class RAGAgentNodes:
                 question=state["question"],
                 detected_language=state.get("detected_language", "mixed"),
                 inference_mode=state.get("inference_mode", "CLOUD_API"),
+                evidence_snapshot=turn_snapshot,
             )
         else:
             generation_question = state.get("effective_question") or state["question"]
@@ -1769,10 +1851,11 @@ class RAGAgentNodes:
                 parents=[item.parent for item in relevant_scored],
                 question=generation_question,
                 inference_mode=state.get("inference_mode", "CLOUD_API"),
+                evidence_snapshot=turn_snapshot,
             )
 
         guard = (
-            StreamingCitationGuard(relevant_scored)
+            StreamingCitationGuard(relevant_scored, evidence_snapshot=turn_snapshot)
             if (not is_direct and relevant_scored)
             else None
         )
@@ -1822,14 +1905,6 @@ class RAGAgentNodes:
                 if getattr(chunk, "truncated", False):
                     truncated = True
 
-        if truncated:
-            trunc_note = (
-                "\n\n*(Note: This response reached the configured output token limit "
-                "and may be incomplete. Ask a narrower follow-up if needed.)*"
-            )
-            emitted_parts.append(trunc_note)
-            await _emit(config, WorkflowEvent(event_type="token", delta=trunc_note))
-
         if guard is not None:
             tail = guard.flush()
             if tail:
@@ -1838,16 +1913,38 @@ class RAGAgentNodes:
                 emitted_parts.append(tail)
                 await _emit(config, WorkflowEvent(event_type="token", delta=tail))
 
-        raw_answer = "".join(emitted_parts)
-        validated_answer, citations = validate_and_normalize_citations(
-            raw_answer, relevant_scored
+        unsupported = (
+            guard is not None and not "".join(emitted_parts).removeprefix(social_intro).strip()
         )
+        if unsupported:
+            refusal = build_graceful_refusal(
+                state.get("detected_language", "mixed"),
+                can_upload_documents=state.get("can_upload_documents", False),
+            )
+            emitted_parts.append(refusal)
+            await _emit(config, WorkflowEvent(event_type="token", delta=refusal))
+
+        if truncated and not unsupported:
+            trunc_note = (
+                "\n\n*(Note: This response reached the configured output token limit "
+                "and may be incomplete. Ask a narrower follow-up if needed.)*"
+            )
+            emitted_parts.append(trunc_note)
+            await _emit(config, WorkflowEvent(event_type="token", delta=trunc_note))
+
+        raw_answer = "".join(emitted_parts)
+        # The guard checked the model stream before emission. Never reinterpret
+        # greetings, truncation notices or system refusals as model claims.
+        validated_answer = raw_answer.strip()
+        citations = guard.citations if guard is not None else []
 
         citation_mode: Literal["inline", "retrieved_reference", "none"] = "none"
         if citations:
             citation_mode = "inline"
         elif not is_direct and relevant_scored and not _looks_like_refusal(validated_answer):
-            citations = build_retrieved_reference_citations(relevant_scored, max_items=3)
+            citations = build_retrieved_reference_citations(
+                relevant_scored, answer=raw_answer.removeprefix(social_intro)
+            )
             citation_mode = "retrieved_reference" if citations else "none"
 
         await _emit(
@@ -1886,7 +1983,7 @@ class RAGAgentNodes:
             "prompt_tokens": prompt_tokens,
             "completion_tokens": completion_tokens,
             "ttft_ms": ttft_ms,
-            "refusal_triggered": False,
+            "refusal_triggered": unsupported,
             "provider_call_count": int(state.get("provider_call_count", 0) or 0) + 1,
             "truncated": truncated,
         }

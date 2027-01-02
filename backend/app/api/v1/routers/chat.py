@@ -307,11 +307,20 @@ async def stream_chat(
         else:
             quota = await rate_limiter.ainspect(client_ip, has_byok_key=bool(byok_key))
 
-    await chat_service.commit_user_turn(
-        prepared,
-        question=payload.question,
-        visitor_id=visitor_id,
-    )
+    try:
+        await chat_service.commit_user_turn(
+            prepared,
+            question=payload.question,
+            visitor_id=visitor_id,
+        )
+    except (asyncio.CancelledError, Exception):
+        # No generator has started yet. Release generation but retain classifier cost.
+        await asyncio.shield(
+            usage_ledger.reconcile_once(
+                rate_limiter, redis_quota_store=redis_quota_store, release_unused=True
+            )
+        )
+        raise
 
     response_headers = {
         "Cache-Control": "no-cache, no-transform",

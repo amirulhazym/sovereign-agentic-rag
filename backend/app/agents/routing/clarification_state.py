@@ -72,6 +72,18 @@ _WORKSPACE_DOC_ANCHOR_RE = re.compile(
     flags=re.IGNORECASE,
 )
 
+# Allow bounded document titles between the workspace cue and the source type.
+# "Policy rate" is a financial term, not a policy document.
+_NAMED_SOURCE_RE = re.compile(
+    r"\b(?:documents?|docs?|policy|policies|manuals?|handbooks?|sops?|runbooks?)\s+"
+    r"(?:mentions?|covers?|discuss(?:es)?|references?|includes?)\b|"
+    r"\b(?:our|in\s+(?:the|this)|according\s+to\s+the)\s+(?:[\w-]+\s+){0,4}"
+    r"(?:documents?|docs?|polic(?:y|ies)(?!\s+rates?\b)|manuals?|handbooks?|sops?|runbooks?)\b"
+    r"|\b(?:polisi|dokumen|manual|panduan|sop)\s+(?:[\w-]+\s+){0,4}"
+    r"(?:kita|kami|syarikat|menyebut|sebut|menyatakan|menerangkan)\b",
+    re.IGNORECASE,
+)
+
 _LIVE_EXTERNAL_FINANCIAL_RE = re.compile(
     r"\b(?:opr|overnight\s+policy\s+rate|bank\s+negara(?:\s+malaysia)?|bnm|"
     r"kadar\s+faedah\s+(?:semasa|terkini)|current\s+interest\s+rate|"
@@ -125,7 +137,7 @@ def has_explicit_workspace_doc_anchor(text: str) -> bool:
 
 def detect_external_current_topic(text: str) -> str | None:
     """Identify live/external current-rate topics unless user explicitly asks about docs."""
-    if has_explicit_workspace_doc_anchor(text):
+    if has_explicit_workspace_doc_anchor(text) or _NAMED_SOURCE_RE.search(text):
         return None
     match = _LIVE_EXTERNAL_FINANCIAL_RE.search(text)
     if not match:

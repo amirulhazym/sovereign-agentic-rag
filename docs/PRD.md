@@ -1,6 +1,6 @@
-# Product Requirements Document: `sovereign-agentic-rag` (`v3.4.0`)
+# Sovereign Agentic RAG product requirements
 
-> **v3.4.0 RC** (stacked PRs `#11`-`#14` off `main @ 6f9463b`) adds monotonic stage-span telemetry, split preflight/metered billing, provider-neutral hybrid semantic intent routing, persistent clarification continuity and OPR/contact guardrails, dynamic authorized workspace discovery, role-aware Public Read-Only Studio, fair multi-collection interleaving with honest fallback badges, `AccessContext`, durable SQLite ingestion jobs, and feature-flagged optional Redis and Neo4j adapters (both `OFF` by default). Confirm live deployed behavior against `/health` and `/api/v1/capabilities`. See [benchmark limitations](Benchmark-Notes.md).
+> Production baseline `v3.4.0`. [RC2 acceptance criteria](Release-v341.md) cover citation fidelity, recovery from weak retrieval scores and cancellation accounting.
 > Owner: [Amirulhazym](https://github.com/amirulhazym) · [Earlier prototype](https://github.com/amirulhazym/malay-qa-bot-rag)
 
 ---
@@ -100,7 +100,7 @@ Auditing `malay-qa-bot-rag` (`v1`/`v2`) and early `v3` prototypes surfaced five 
 | Hosted LLM spend protection | Bounded per visitor IP | Configured at 10/hour and 25/day. Verify deployed proxy behavior separately. |
 | Public demo security controls | Studio auth, visitor isolation, read-only KB, SSRF block, 413 cap | Verified (`backend/tests/test_r2_security_hardening.py`) |
 | Responsive UI/UX | Zero horizontal overflow across phone, tablet, desktop | Verified across 14 Playwright viewports (`320px` to `1920px` + landscape + `200%` zoom) |
-| Automated test coverage | Green across backend, eval, and frontend | `428/428` passing on `main @ 0d0f860` (`335` backend, `53` eval, `40` frontend; CI run `52309009324`) |
+| Automated test coverage | Backend, evaluation software and frontend checks | [Candidate evidence and limitations](Release-v341.md). Record failures and optional skips separately. |
 
 ---
 

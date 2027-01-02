@@ -126,3 +126,11 @@ A concrete implementation satisfying a `Seam`'s `Interface` (for example, `Local
 
 ### `Locality`
 Keeping related rules, state transitions, and bug fixes concentrated inside one `Module` so changes do not scatter across callers.
+
+## Citation terms in v3.4.1 RC2
+
+- **EvidenceRegistry** assigns stable source aliases within a single turn.
+- **EvidenceSnapshot** freezes the lookup used to resolve a citation even if ranking changes.
+- **Verified inline citation** means the reference resolved and passed the implemented checks. This flag alone cannot establish factual entailment.
+- **Retrieved reference** identifies an unverified fallback source. It cannot establish the provenance of a later answer.
+- **Exhausted search** describes low scores after searching the available collections. The [retrieval policy](docs/Release-v341.md) permits limited recovery.

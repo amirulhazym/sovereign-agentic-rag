@@ -9,10 +9,13 @@
   citations that `CitationValidator` maps deterministically back to `[doc_id:pX]`.
 """
 
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from app.providers.base import ChatMessage
 from app.schemas.workspace import ParentChunkRecord
+
+if TYPE_CHECKING:
+    from app.agents.evidence_registry import EvidenceSnapshot
 
 STATIC_GROUNDED_SYSTEM_PROMPT = """You are Sovereign Agentic RAG, an enterprise-grade,
 data-sovereign AI knowledge assistant operating strictly within the active tenant
@@ -168,6 +171,7 @@ def build_grounded_messages(
     parents: list[ParentChunkRecord],
     question: str,
     inference_mode: Literal["LOCAL_ONPREM", "CLOUD_API"] = "CLOUD_API",
+    evidence_snapshot: "EvidenceSnapshot | None" = None,
 ) -> list[ChatMessage]:
     """Assemble chat messages static-to-dynamic with short `[1]`, `[2]` source aliases."""
     system_prompt = (
@@ -187,21 +191,32 @@ def build_grounded_messages(
     ]
     messages.extend(history)
 
-    sorted_parents = order_parents_deterministically(parents)
-    source_blocks = [
-        (
-            f"<<<SOURCE [{idx}]>>>\n"
-            f"Document: {parent.filename} (Page {parent.page_number})\n"
-            f"Breadcrumb: {parent.breadcrumb}\n"
-            f"{parent.content}\n"
-            f"<<<END_SOURCE>>>"
-        )
-        for idx, parent in enumerate(sorted_parents, start=1)
-    ]
+    if evidence_snapshot is not None:
+        source_blocks = [
+            (
+                f"<<<SOURCE [{entry.alias}]>>>\n"
+                f"Document: {entry.filename} (Page {entry.page_number})\n"
+                f"Breadcrumb: {entry.parent.breadcrumb}\n"
+                f"{entry.parent.content}\n"
+                f"<<<END_SOURCE>>>"
+            )
+            for entry in evidence_snapshot.entries
+        ]
+    else:
+        sorted_parents = order_parents_deterministically(parents)
+        source_blocks = [
+            (
+                f"<<<SOURCE [{idx}]>>>\n"
+                f"Document: {parent.filename} (Page {parent.page_number})\n"
+                f"Breadcrumb: {parent.breadcrumb}\n"
+                f"{parent.content}\n"
+                f"<<<END_SOURCE>>>"
+            )
+            for idx, parent in enumerate(sorted_parents, start=1)
+        ]
     context_section = "\n\n".join(source_blocks) if source_blocks else "(No relevant sources found)"
     user_content = (
-        f"VERIFIED KNOWLEDGE BASE CONTEXT:\n{context_section}\n\n"
-        f"USER QUESTION:\n{question}"
+        f"VERIFIED KNOWLEDGE BASE CONTEXT:\n{context_section}\n\nUSER QUESTION:\n{question}"
     )
     messages.append(ChatMessage(role="user", content=user_content))
     return messages
@@ -255,6 +270,7 @@ def build_explain_previous_messages(
     question: str,
     detected_language: Literal["en", "ms", "mixed"] = "mixed",
     inference_mode: Literal["LOCAL_ONPREM", "CLOUD_API"] = "CLOUD_API",
+    evidence_snapshot: "EvidenceSnapshot | None" = None,
 ) -> list[ChatMessage]:
     """Assemble Two-Tier Grounding messages for `explain_previous` follow-ups."""
     system_prompt = (
@@ -262,17 +278,29 @@ def build_explain_previous_messages(
         if inference_mode == "LOCAL_ONPREM"
         else EXPLAIN_PREVIOUS_CLOUD_PROMPT
     )
-    sorted_parents = order_parents_deterministically(parents)
-    source_blocks = [
-        (
-            f"<<<SOURCE [{idx}]>>>\n"
-            f"Document: {parent.filename} (Page {parent.page_number})\n"
-            f"Breadcrumb: {parent.breadcrumb}\n"
-            f"{parent.content}\n"
-            f"<<<END_SOURCE>>>"
-        )
-        for idx, parent in enumerate(sorted_parents, start=1)
-    ]
+    if evidence_snapshot is not None:
+        source_blocks = [
+            (
+                f"<<<SOURCE [{entry.alias}]>>>\n"
+                f"Document: {entry.filename} (Page {entry.page_number})\n"
+                f"Breadcrumb: {entry.parent.breadcrumb}\n"
+                f"{entry.parent.content}\n"
+                f"<<<END_SOURCE>>>"
+            )
+            for entry in evidence_snapshot.entries
+        ]
+    else:
+        sorted_parents = order_parents_deterministically(parents)
+        source_blocks = [
+            (
+                f"<<<SOURCE [{idx}]>>>\n"
+                f"Document: {parent.filename} (Page {parent.page_number})\n"
+                f"Breadcrumb: {parent.breadcrumb}\n"
+                f"{parent.content}\n"
+                f"<<<END_SOURCE>>>"
+            )
+            for idx, parent in enumerate(sorted_parents, start=1)
+        ]
     context_section = (
         "\n\n".join(source_blocks)
         if source_blocks

@@ -11,7 +11,13 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from app.agents.routing.language import InputScriptClass, LanguageCode, normalize_unicode_text
+from app.agents.routing.language import (
+    EN_TOKENS,
+    MS_TOKENS,
+    InputScriptClass,
+    LanguageCode,
+    normalize_unicode_text,
+)
 
 # Owner-approved exact deterministic out-of-scope templates (zero LLM personalization).
 OUT_OF_SCOPE_TEMPLATE_EN = (
@@ -158,8 +164,9 @@ _PROVENANCE_QUERY_RE = re.compile(
     flags=re.IGNORECASE,
 )
 
+# "Previous" and "tadi" can mean the immediate reply. Never skip a topic boundary for them.
 _EARLIER_PROVENANCE_REF_RE = re.compile(
-    r"\b(?:earlier|previous|before|older|tadi|awal|sebelum\s+ini|terdahulu)\b",
+    r"\b(?:earlier|older|awal|terdahulu)\b",
     flags=re.IGNORECASE,
 )
 
@@ -252,8 +259,13 @@ def classify_scope(text: str) -> ScopeClassification:
     return ScopeClassification(is_out_of_scope=False)
 
 
-def build_out_of_scope_refusal(language: LanguageCode) -> str:
+def build_out_of_scope_refusal(language: LanguageCode, text: str = "") -> str:
     """Return the exact owner-approved deterministic refusal template for EN or BM."""
+    if language == "mixed":
+        # Pick the dominant language only for the fixed bilingual templates.
+        words = re.findall(r"[a-z]+", normalize_unicode_text(text).lower())
+        if sum(w in MS_TOKENS for w in words) > sum(w in EN_TOKENS for w in words):
+            return OUT_OF_SCOPE_TEMPLATE_MS
     if language == "ms":
         return OUT_OF_SCOPE_TEMPLATE_MS
     return OUT_OF_SCOPE_TEMPLATE_EN

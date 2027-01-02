@@ -72,17 +72,17 @@ Every code change follows **Red -> Verify Red -> Green -> Verify Green -> Refact
 
 ---
 
-## 5. Verification Commands (`v3.4.0` RC Baseline: `463` Tests)
+## 5. Verification commands
 
 ```bash
-# Backend unit, contract, v3.2.2-v3.4.0 routing/semantic/budget/studio/retrieval/ingestion/security tests (366 tests, run inside backend/)
+# Backend from backend/. Include tests in lint and report opt-in skips separately.
 ruff check app tests
 pytest tests -q
 
 # Standalone evaluation pipeline, OpenRouter Decisions v1, L1-L6 & 300-scenario validation tests (53 tests, run inside eval/)
 ruff check eval_harness tests
 pytest tests -q
-python -m eval_harness.runner --dataset datasets/golden_dataset.jsonl --runs 3
+# Formal dataset replay is separate and requires explicit owner approval.
 
 # Frontend typecheck, lint, Vitest (44 tests across 13 files) & production build (run inside frontend/)
 npm run typecheck

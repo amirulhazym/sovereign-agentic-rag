@@ -90,10 +90,17 @@ class _MatrixAwareFakeLLM(FakeLLMProvider):
         if tools and not has_tool_result:
             self.tool_call_rounds += 1
             query_arg = "public holiday overtime"
-            if "tier-1" in q_part or "rpo" in q_part:
-                query_arg = "Tier-1 RPO RTO"
-            elif "tier-3" in q_part:
+            if "tier-3" in q_part or (
+                "translate" in q_part
+                and any(
+                    "tier-3" in m.content.lower()
+                    for m in messages
+                    if m.role == "assistant" and m.content
+                )
+            ):
                 query_arg = "Tier-3 RPO RTO"
+            elif "tier-1" in q_part or "rpo" in q_part:
+                query_arg = "Tier-1 RPO RTO"
             yield StreamChunk(
                 delta="",
                 tool_calls=[
@@ -409,6 +416,7 @@ def test_v340_regression_matrix_t01_to_t15_both_modes(
             collection_id="it_infra_sops",
         )
         assert "7" in t14a_txt and "24" in t14a_txt
+        assert {(c["doc_id"], c["page"]) for c in t14a_done["citations"]} == {("doc_dr", 2)}
         t14b_txt, t14b_done, _ = send(
             "Translate the previous answer into Bahasa Melayu",
             session_id=t14a_done["session_id"],

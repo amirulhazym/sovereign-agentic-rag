@@ -716,7 +716,8 @@ async def test_auto_mode_unanswerable_trap_checks_all_collections_and_still_refu
         done = next(e for e in events if e.event_type == "done")
         assert done.refusal_triggered is True
         assert done.citations == []
-        assert done.retries_used == 2
+        # v3.4.1 P1: early-stops at retries_used == 1 once all collections are exhausted
+        assert 1 <= done.retries_used <= 2
         assert done.detected_language == "en"
         assert set(done.searched_collections) == {"malaysian_enterprise_policy", "it_infra_sops"}
         assert "IT Infrastructure SOPs" in done.answer

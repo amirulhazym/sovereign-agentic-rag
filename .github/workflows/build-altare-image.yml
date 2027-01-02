@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Optional immutable tag prefix (default: v3.4.0)"
+        description: "Optional immutable tag prefix (default: v3.4.1)"
         required: false
-        default: "v3.4.0"
+        default: "v3.4.1"
 
 permissions:
   contents: read
@@ -25,11 +25,11 @@ jobs:
       - name: Compute immutable SHA tags
         id: meta
         env:
-          PREFIX: ${{ inputs.release_tag || 'v3.4.0' }}
+          PREFIX: ${{ inputs.release_tag || 'v3.4.1' }}
         run: |
           SHORT_SHA="$(git rev-parse --short=7 HEAD)"
           FULL_SHA="$(git rev-parse HEAD)"
-          test "$PREFIX" = "v3.4.0"
+          test "$PREFIX" = "v3.4.1"
           IMAGE="ghcr.io/${{ github.repository_owner }}/sovereign-agentic-rag-backend"
           # Lowercase owner for OCI compliance
           IMAGE="$(echo "$IMAGE" | tr '[:upper:]' '[:lower:]')"
@@ -114,8 +114,8 @@ jobs:
           python3 -c '
           import json
           h = json.load(open("/tmp/health.json"))
-          assert h["version"] == "3.4.0", h
-          print("HEALTH_VERSION=3.4.0 OK")
+          assert h["version"] == "3.4.1", h
+          print("HEALTH_VERSION=3.4.1 OK")
           '
 
           CAP_CODE="$(curl -sS -o /tmp/caps.json -w '%{http_code}' http://127.0.0.1:18000/api/v1/capabilities)"
@@ -124,7 +124,7 @@ jobs:
           python3 -c '
           import json
           c = json.load(open("/tmp/caps.json"))
-          assert c["app_version"] == "3.4.0", c
+          assert c["app_version"] == "3.4.1", c
           assert c["public_demo_readonly_kb"] is True, c
           assert c["server_local_configured"] is False, c
           print("CAPABILITIES_OPTION_B=OK")
@@ -164,7 +164,7 @@ jobs:
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.revision=${{ steps.meta.outputs.full_sha }}
-            org.opencontainers.image.version=${{ inputs.release_tag || 'v3.4.0' }}
+            org.opencontainers.image.version=${{ inputs.release_tag || 'v3.4.1' }}
           cache-from: type=gha
 
       - name: Record image digest receipt

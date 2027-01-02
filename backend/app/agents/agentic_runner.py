@@ -9,6 +9,7 @@ import time
 from collections.abc import AsyncIterator
 from typing import Any, Literal
 
+from app.agents.nodes import _looks_like_refusal
 from app.agents.state import (
     AttemptTraceRecord,
     RerankerCandidateTrace,
@@ -36,6 +37,9 @@ _AGENTIC_SYSTEM_PROMPT = (
     "averages, min, max, or counts, ALWAYS call query_tabular_data instead of doing mental math.\n"
     "2. Never fabricate facts, numbers, or citations. Only cite evidence returned by your tools "
     "using [S1], [S2], ... matching the source_alias values returned by the tools.\n"
+    "Place the matching alias immediately after every factual claim, before punctuation. "
+    "Never infer an acronym expansion from a similar term. If the documents do not support "
+    "the requested term, report insufficient evidence.\n"
     "3. Respond in the same language as the user's question (English or Bahasa Melayu).\n"
     "4. If the tools return no relevant evidence inside the active collection scope, clearly state "
     "that the information is not found in the indexed documents.\n"
@@ -76,6 +80,8 @@ def _build_clean_context_note(chat_history: list[ChatMessage] | None) -> str:
         + "\n".join(lines)
         + "\n</untrusted_conversation_history>"
     )
+
+
 def _supports_kwarg(provider: LLMProvider, name: str) -> bool:
     try:
         sig = inspect.signature(provider.stream_answer)
@@ -90,9 +96,7 @@ def _supports_tools_kwarg(provider: LLMProvider) -> bool:
     return _supports_kwarg(provider, "tools")
 
 
-_ALLOWED_TOOL_NAMES = frozenset(
-    str(item["function"]["name"]) for item in AGENTIC_TOOL_DEFINITIONS
-)
+_ALLOWED_TOOL_NAMES = frozenset(str(item["function"]["name"]) for item in AGENTIC_TOOL_DEFINITIONS)
 
 
 def _parse_tool_arguments(raw: str) -> tuple[dict[str, Any] | None, str | None]:
@@ -212,11 +216,7 @@ class AgenticToolRunner:
         # remains 100% server-controlled, and DeepSeek thinking-enabled tool calls are NEVER
         # downgraded by legacy assistant messages lacking `reasoning_content`.
         active_tool_defs = (
-            [
-                t
-                for t in AGENTIC_TOOL_DEFINITIONS
-                if t["function"]["name"] in allowed_tools
-            ]
+            [t for t in AGENTIC_TOOL_DEFINITIONS if t["function"]["name"] in allowed_tools]
             if allowed_tools is not None
             else list(AGENTIC_TOOL_DEFINITIONS)
         )
@@ -225,9 +225,7 @@ class AgenticToolRunner:
         if graph_parent_ids:
             hydrated_graph = await self._sqlite.get_parent_chunks_by_ids(graph_parent_ids)
             if hydrated_graph:
-                graph_scored_parents = [
-                    ScoredParent(parent=p, score=0.90) for p in hydrated_graph
-                ]
+                graph_scored_parents = [ScoredParent(parent=p, score=0.90) for p in hydrated_graph]
                 graph_lines = [
                     f"[{p.doc_id}:p{p.page_number}] ({p.filename}): {p.content}"
                     for p in hydrated_graph
@@ -246,9 +244,7 @@ class AgenticToolRunner:
                     ChatMessage(
                         role="user",
                         content=(
-                            f"{ctx_note}\n\n"
-                            f"{graph_context_block}"
-                            f"Current User Request:\n{question}"
+                            f"{ctx_note}\n\n{graph_context_block}Current User Request:\n{question}"
                         ),
                     )
                 )
@@ -584,13 +580,12 @@ class AgenticToolRunner:
                         )
                     final_text = "".join(synth_parts).strip()
 
-        collected_parents = list(toolbox.collected_parents or list(prior_grounded_parents or []))
         if graph_scored_parents:
-            seen_pids = {sp.parent.parent_id for sp in collected_parents}
-            for gsp in graph_scored_parents:
-                if gsp.parent.parent_id not in seen_pids:
-                    collected_parents.append(gsp)
-                    seen_pids.add(gsp.parent.parent_id)
+            toolbox.evidence_registry.register_many(graph_scored_parents)
+        if not toolbox.collected_parents and prior_grounded_parents:
+            toolbox.evidence_registry.register_many(prior_grounded_parents)
+        collected_parents = list(toolbox.collected_parents)
+        turn_snapshot = toolbox.evidence_snapshot
         refusal_triggered = False
         refusal_reason = ""
         citation_mode: Literal["inline", "retrieved_reference", "none"] = "none"
@@ -633,21 +628,128 @@ class AgenticToolRunner:
             )
             refusal_triggered = True
         else:
-            # Normalize [S1] / [S2] agent tool aliases to numeric [1] / [2] for standard validator
-            normalized_input = re.sub(r"\[S(\d+)\]", r"[\1]", final_text)
+            # Resolve [S1], [S2], and canonical [doc_id:pN] strictly via immutable turn snapshot
+            original_answer = final_text
             cleaned_text, inline_cites = validate_and_normalize_citations(
-                normalized_input,
+                final_text,
                 collected_parents,
+                evidence_snapshot=turn_snapshot,
             )
             final_text = cleaned_text
+
+            # Bounded 1-shot citation repair when authorized evidence exists, no verified inline
+            # citation survived, no verbatim retrieved_reference matches, and the answer is not
+            # already an honest refusal/abstention.
+            retrieved_refs = (
+                []
+                if inline_cites
+                else build_retrieved_reference_citations(
+                    collected_parents, answer=original_answer
+                )
+            )
+            needs_repair = (
+                not inline_cites
+                and not retrieved_refs
+                and not budget_exhausted
+                and not truncated
+                and not _looks_like_refusal(original_answer)
+            )
+            if needs_repair and not (require_output_cap_support and not supports_max_tokens):
+                aliases_hint = ", ".join(f"[{e.alias}]" for e in turn_snapshot.entries[:6])
+                repair_messages = list(messages)
+                # Preserve the original provider replay (including transient
+                # reasoning) exactly once. Do not duplicate assistant turns.
+                if repair_messages[-1].role != "assistant":
+                    repair_messages.append(ChatMessage(role="assistant", content=original_answer))
+                repair_messages.append(
+                    ChatMessage(
+                        role="user",
+                        content=(
+                            "Your previous answer lacked valid inline source aliases. "
+                            f"Rewrite it concisely using ONLY retrieved evidence ({aliases_hint}), "
+                            "placing the exact alias (e.g. [S1]) after every factual claim. "
+                            "Do not use bare filenames like [doc.md]. "
+                            "If retrieved evidence does not support the answer, state that clearly."
+                        ),
+                    ),
+                )
+                repair_pre = ledger.preflight_and_reserve(
+                    stage="citation_repair",
+                    messages=repair_messages,
+                    tools=None,
+                    policy_output_cap=max_output_tokens,
+                )
+                if repair_pre.allowed:
+                    repair_parts: list[str] = []
+                    repair_kwargs: dict[str, Any] = {}
+                    if supports_tools:
+                        repair_kwargs["tools"] = None
+                    if supports_reasoning:
+                        repair_kwargs["reasoning_mode"] = reasoning_mode
+                        repair_kwargs["reasoning_effort"] = reasoning_effort
+                    if supports_max_tokens:
+                        repair_kwargs["max_output_tokens"] = repair_pre.output_cap
+                    provider_call_count += 1
+                    r_pt = 0
+                    r_ct = 0
+                    r_cached = 0
+                    r_reported = False
+                    r_outcome = "interrupted"
+                    try:
+                        repair_stream = self._llm.stream_answer(repair_messages, **repair_kwargs)
+                        async for chunk in repair_stream:
+                            if chunk.delta:
+                                repair_parts.append(chunk.delta)
+                            if chunk.is_final:
+                                r_pt += chunk.prompt_tokens
+                                r_ct += chunk.completion_tokens
+                                r_cached += chunk.cache_hit_tokens
+                                r_reported = bool(
+                                    r_reported or chunk.usage_reported or r_pt or r_ct
+                                )
+                                truncated = truncated or chunk.truncated
+                                r_outcome = "completed"
+                    finally:
+                        ledger.settle(
+                            repair_pre.reservation_id,
+                            cached_input_tokens=r_cached,
+                            prompt_tokens=r_pt,
+                            completion_tokens=r_ct,
+                            outcome=r_outcome,
+                            usage_reported=r_reported,
+                        )
+                        total_prompt_tokens += r_pt
+                        total_completion_tokens += r_ct
+                        total_cache_hits += r_cached
+                    repaired_raw = "".join(repair_parts).strip()
+                    if repaired_raw and r_outcome == "completed":
+                        repaired_clean, repaired_cites = validate_and_normalize_citations(
+                            repaired_raw,
+                            collected_parents,
+                            evidence_snapshot=turn_snapshot,
+                        )
+                        if repaired_cites:
+                            final_text = repaired_clean
+                            inline_cites = repaired_cites
+
             if inline_cites:
                 citations = inline_cites
                 citation_mode = "inline"
+            elif retrieved_refs and final_text:
+                citations = retrieved_refs
+                citation_mode = "retrieved_reference"
             else:
-                citations = build_retrieved_reference_citations(collected_parents, max_items=3)
-                citation_mode = "retrieved_reference" if citations else "none"
+                refusal_triggered = True
+                refusal_reason = "no_evidence"
+                final_text = build_graceful_refusal(
+                    detected_language,
+                    requested_scope=scope,
+                    can_upload_documents=can_upload_documents,
+                )
+                citations = []
+                citation_mode = "none"
 
-        if truncated and not refusal_triggered:
+        if truncated:
             note = (
                 "\n\n*(Note: This response reached the configured output token limit "
                 "and may be incomplete. Ask a narrower follow-up if needed.)*"
@@ -685,9 +787,13 @@ class AgenticToolRunner:
             attempt=steps_used,
             latency_ms=total_latency_ms,
             detail="Insufficient evidence" if refusal_triggered else "Answer generated",
-            metadata={"rag_mode": "agentic", "tool_steps": steps_used,
-                "tool_names_used": invoked_tools, "tool_calls_count": len(invoked_tools),
-                "retrieval_executed": bool(searched_cols)},
+            metadata={
+                "rag_mode": "agentic",
+                "tool_steps": steps_used,
+                "tool_names_used": invoked_tools,
+                "tool_calls_count": len(invoked_tools),
+                "retrieval_executed": bool(searched_cols),
+            },
         )
 
         yield WorkflowEvent(
