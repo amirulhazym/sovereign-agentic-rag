@@ -8,9 +8,9 @@ The evaluation process consumes recorded outputs or HTTP events. The returned so
 
 > **Audience:** Engineers implementing, reviewing, auditing, or debugging any layer.
 > **Vocabulary:** Canonical terms follow [GLOSSARY.md](../GLOSSARY.md). Product scope lives in [PRD.md](PRD.md).
-> **Release scope.** The deployed baseline is `v3.4.0`. The following changes describe [v3.4.1 RC2](Release-v341.md). Redis and Neo4j are off by default.
+> **Release scope.** The deployed production release is `v3.4.1` (`1a3c331`, tree `5c17b09a`, GHCR `sha256:c076917d...`). See [v3.4.1 verification and limitations](Release-v341.md). Optional Redis, Neo4j, and PostgreSQL adapters are disabled by default.
 
-### Evidence and billing in RC2
+### Evidence and billing in v3.4.1
 
 1. The turn registry binds each exposed alias to a collection, document, page and parent. Reordering candidates preserves the original binding. Both execution modes use the snapshot for citation resolution.
 2. Fast RAG holds a sentence or Markdown line before emitting it. The Agentic runner checks its assembled answer before sending it. A rejected sentence can lose valid detail if claims cannot be separated. The guard discards oversized units above 4,096 characters.

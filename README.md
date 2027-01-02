@@ -216,7 +216,7 @@ These public-demo quotas are owner-specific cost safeguards rather than universa
 
 ## Run locally
 
-The commands below run the checked-out source. The latest recorded deployment is `v3.4.0`. The `v3.4.1` RC2 changes are local pending release approval.
+The commands below run the checked-out source. The live production deployment is `v3.4.1` (`1a3c331`, GHCR `sha256:c076917d...`).
 
 ```bash
 git clone https://github.com/amirulhazym/sovereign-agentic-rag.git

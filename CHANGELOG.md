@@ -31,7 +31,7 @@ This project uses a Keep a Changelog-inspired structure. The standalone evaluati
 ### Known Limitations
 - Claim-to-evidence support validation is deterministic and zero-LLM; it catches quantitative, unit, clause, code, inequality, and explicit negation mismatches but is not a full semantic NLI entailment model for subtle purely qualitative misstatements.
 - On local 4B `qwen3.5:4b`, `treasury_agentic` (BM query) returned a safe abstention rather than a grounded answer (zero fabricated claims or wrong citations); hosted `deepseek-flash` answered grounded.
-- Cold-start `collection_id="auto"` Fast RAG on hosted production returned a safe abstention on the first turn before warm-up; Agentic Tools OT 2.0x HR p2, DR Tier-1/Tier-2/BM translation, live OPR boundary, coding refusal, mixed grounded+refusal, and missing-evidence queries passed with 100% inline/SSE/SQLite-reload citation parity.
+- An isolated initial `collection_id="auto"` Fast RAG abstention did not reproduce across `3/3` subsequent fresh sessions (inconclusive root cause); Agentic Tools OT 2.0x HR p2, Fast RAG OT 2.0x HR p2 (`3/3` repeat), DR Tier-1/Tier-2/BM translation, live OPR boundary, coding refusal, mixed grounded+refusal, and missing-evidence queries passed with 100% inline/SSE/SQLite-reload citation parity.
 - Optional Redis, Neo4j, and PostgreSQL adapters remain disabled by default in production (`SQLite WAL + embedded Qdrant`). Formal Phase G evaluation remains pending.
 
 ## [3.4.0] - Deployed 2026-12-31
