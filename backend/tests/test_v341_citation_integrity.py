@@ -1249,3 +1249,123 @@ async def test_agentic_bounded_citation_repair_succeeds_and_falls_back_safely(
         assert "Kadar OT berlaku untuk pekerja" not in text_fail
     finally:
         await repo.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("draft", "truncated", "keep"), [
+    ("The policy guarantees free housing.", True, False),
+    ("I cannot verify transport. The policy guarantees free housing.", False, False),
+    ("Public holiday overtime is 2.0x [S1]. The policy guarantees free housing.", False, True),
+    ('Public holiday overtime is 2.0x [S1]. Istilah "OPR" mungkin merujuk kepada '
+     '*overpayment remuneration*.', False, True),
+    ("Public holiday overtime is 2.0x [S1]. Free housing is guaranteed", True, True),
+])
+async def test_claim_boundaries_in_tool_synthesis(tmp_path, draft, truncated, keep):
+    class Model(_ScriptedAgentLLM):
+        async def stream_answer(self, messages, **kwargs):
+            async for chunk in super().stream_answer(messages, **kwargs):
+                if truncated and chunk.is_final and self._idx == 2:
+                    chunk = chunk.model_copy(update={"truncated": True})
+                yield chunk
+
+    repo, vec, emb = await _seed_hr_and_dr(tmp_path)
+    try:
+        model = Model([
+            {"tool_calls": [{"name": "hybrid_search", "args": {"query": "holiday overtime"}}]},
+            {"answer": draft},
+        ])
+        text, cites = await _run_agentic(
+            repo, vec, emb, _ScriptedReranker({"p_hr_2": .99}), model,
+            "What benefits does the policy provide?",
+        )
+        assert text and "housing" not in text and "overpayment" not in text
+        assert bool(cites) == keep == ("2.0x" in text)
+        if truncated:
+            assert model._idx == 2 and "output token limit" in text
+    finally:
+        await repo.close()
+
+
+@pytest.mark.parametrize("extra", [
+    " Free parking is guaranteed.",
+    " Semua pelawat mendapat kupon makan.",
+    " dan pengunjung boleh masuk percuma.",
+    " — the building is open on Sundays.",
+    ' Istilah "LPR" mungkin merujuk kepada *lunar pulse relay*.',
+])
+def test_stream_claim_isolation_on_unfamiliar_domain(extra):
+    from app.agents.validators import StreamingCitationGuard, validate_and_normalize_citations
+
+    p = _make_parent(parent_id="m", doc_id="marina", collection_id="fleet", filename="berth.md",
+                     page=3, content="The marina accepts bookings throughout the year.")
+    claim = "Tempahan marina dibuka sepanjang tahun [1]"
+    raw = claim + extra
+    expected = "Tempahan marina dibuka sepanjang tahun [marina:p3]"
+    guard = StreamingCitationGuard([p])
+    streamed = "".join(guard.feed(c) for c in raw) + guard.flush()
+    text, refs = validate_and_normalize_citations(raw, [p])
+    assert streamed == text
+    assert text.rstrip(". ") == expected and len(refs) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancel", [True, False])
+async def test_repair_settles_once_even_on_stop(tmp_path, cancel):
+    from app.agents.token_budget import TokenBudgetLedger
+
+    entered = asyncio.Event()
+    ledger = TokenBudgetLedger(request_budget=32000)
+
+    class RepairModel(_ScriptedAgentLLM):
+        async def stream_answer(self, messages, **kwargs):
+            if self._idx == 2:
+                entered.set()
+                if cancel:
+                    await asyncio.Event().wait()
+                yield StreamChunk(delta="OT is 2.0x [S1].", is_final=True, prompt_tokens=40,
+                                  completion_tokens=10, cache_hit_tokens=12)
+                return
+            async for chunk in super().stream_answer(messages, **kwargs):
+                yield chunk
+
+    repo, vec, emb = await _seed_hr_and_dr(tmp_path)
+    try:
+        model = RepairModel([
+            {"tool_calls": [{"name": "hybrid_search", "args": {"query": "holiday overtime"}}]},
+            {"answer": "No alias here."},
+        ])
+        runner = AgenticToolRunner(
+            sqlite_repo=repo, vector_repo=vec, embedding_provider=emb,
+            reranker_provider=_ScriptedReranker({"p_hr_2": .99}), llm_provider=model,
+        )
+
+        async def collect():
+            return [event async for event in runner.astream_run(
+                question="What is the overtime rate?", collection_id="auto",
+                requested_scope="auto", budget_ledger=ledger,
+            )]
+
+        task = asyncio.create_task(collect())
+        await asyncio.wait_for(entered.wait(), timeout=10)
+        if cancel:
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        else:
+            assert any("2.0x" in (ev.delta or "") for ev in await task if ev.event_type == "token")
+        assert ledger.unresolved_reservations == 0
+        repair, = [e for e in ledger.entries if e.stage == "citation_repair"]
+        assert repair.outcome == ("interrupted" if cancel else "completed")
+        assert repair.cached_input_tokens == (0 if cancel else 12)
+        assert repair.settled_tokens == (repair.reserved_tokens if cancel else 50)
+    finally:
+        await repo.close()
+
+
+@pytest.mark.parametrize("phrase", ["lunar pulse relay", "Lunar Pulse Relay"])
+def test_alias_does_not_license_invented_expansion(phrase):
+    p = _make_parent(parent_id="r", doc_id="marine", collection_id="instruments",
+                     filename="marine.md", page=4,
+                     content="LPR is the label printed on the receiver.")
+    claim = f'Istilah "LPR" mungkin merujuk kepada *{phrase}* [1].'
+    assert validate_and_normalize_citations(claim, [p]) == ("", [])

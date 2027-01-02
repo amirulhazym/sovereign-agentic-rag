@@ -43,7 +43,6 @@ from app.agents.validators import (
     StreamingCitationGuard,
     build_graceful_refusal,
     build_retrieved_reference_citations,
-    validate_and_normalize_citations,
 )
 from app.providers.base import ChatMessage, LLMProvider
 from app.providers.embeddings import EmbeddingProvider, RerankerProvider, ScoredParent
@@ -1934,17 +1933,18 @@ class RAGAgentNodes:
             await _emit(config, WorkflowEvent(event_type="token", delta=trunc_note))
 
         raw_answer = "".join(emitted_parts)
-        validated_answer, citations = validate_and_normalize_citations(
-            raw_answer,
-            relevant_scored,
-            evidence_snapshot=turn_snapshot,
-        )
+        # The guard checked the model stream before emission. Never reinterpret
+        # greetings, truncation notices or system refusals as model claims.
+        validated_answer = raw_answer.strip()
+        citations = guard.citations if guard is not None else []
 
         citation_mode: Literal["inline", "retrieved_reference", "none"] = "none"
         if citations:
             citation_mode = "inline"
         elif not is_direct and relevant_scored and not _looks_like_refusal(validated_answer):
-            citations = build_retrieved_reference_citations(relevant_scored, answer=raw_answer)
+            citations = build_retrieved_reference_citations(
+                relevant_scored, answer=raw_answer.removeprefix(social_intro)
+            )
             citation_mode = "retrieved_reference" if citations else "none"
 
         await _emit(

@@ -439,7 +439,26 @@ def acronym_claims(text: str) -> set[tuple[str, str]]:
     # capitalized multi-word phrase whose initials align with that acronym (catches hedged
     # speculative expansions without hardcoding domain terms or phrasing).
     acronyms = set(re.findall(r"\b([A-Z]{2,10})\b", text))
+    # Match expansions independently of capitalization or hedge wording.
+    # Use contiguous initials for plain text. Fuzzy alignment is reserved for
+    # explicit quoted terms / title phrases to avoid matching ordinary prose.
     if acronyms:
+        quoted = set(re.findall(r'["“\x27]([A-Z]{2,10})["”\x27]', text))
+        for run in re.findall(r"[A-Za-z]+(?:[ -][A-Za-z]+)+", text):
+            words = run.replace("-", " ").split()
+            initials = "".join(word[0].upper() for word in words)
+            for term in acronyms:
+                if len(term) >= 3:
+                    start = initials.find(term)
+                    if start >= 0:
+                        claims.add((term, " ".join(words[start:start + len(term)])))
+                if term in quoted:
+                    claims.add((term, ""))
+                    for left, right in zip(words, words[1:], strict=False):
+                        if (len(left) > 2 and len(right) > 2
+                                and left[:2].upper() == term[:2]
+                                and _acronym_phrase_aligns(term, [left, right])):
+                            claims.add((term, f"{left} {right}"))
         for p_match in _CAP_PHRASE_RE.finditer(text):
             phrase = p_match.group(1)
             p_words = phrase.replace("-", " ").split()

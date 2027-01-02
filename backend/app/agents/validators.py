@@ -184,7 +184,27 @@ def _extract_local_claim_clause(text: str, start: int, end: int) -> str:
 
 
 # Wait for the next non-space character: a citation may follow the full stop.
-_BOUNDARY = re.compile(r"\n|(?<!\bp\.)(?<=[.!?;])[ \t]+(?=[^\s\[])")
+_BOUNDARY = re.compile(r"\n|(?<!\b[A-Zp]\.)(?<=[.!?;])[ \t]+(?=[^\s\[])")
+# Only a complete, bounded absence statement can bypass inline citation.
+# A marker inside arbitrary provider prose never licenses another assertion.
+_ABSENCE = re.compile(
+    r'(?i:(?:the |this )?(?:manual|document|policy|report) does not mention '
+    r'|tiada (?:sebutan|rujukan) |tidak ada sebutan (?:khusus )?)'
+    r'["“\x27]?([A-Z][A-Z0-9_-]{1,30})["”\x27]?'
+    r'(?i: dalam (?:dokumen|polisi|manual) ini)?[.!]?'
+)
+
+
+def _absence_only(raw: str, snapshot: EvidenceSnapshot) -> bool:
+    match = _ABSENCE.fullmatch(raw.strip())
+    if not match:
+        return False
+    term = re.compile(rf"\b{re.escape(match[1])}\b", re.I)
+    return not any(
+        term.search(f"{e.parent.section_header}\n{e.parent.content}") for e in snapshot.entries
+    )
+
+
 _MAX_UNIT = 4096
 
 
@@ -205,6 +225,26 @@ def _checked_unit(
         if left:
             return left + raw[len(raw.rstrip(".!? \n\t")):], first
         return right, second
+    if enforce and snapshot.entries:
+        # A citation closes its claim. A second assertion to its right cannot
+        # borrow it, even when that assertion contains no numbers or entities.
+        bound = [m for m in _COMBINED_BRACKET_PATTERN.finditer(raw)
+                 if _resolve_bracket_entries(m.group(), snapshot)]
+        if not bound:
+            if _absence_only(raw, snapshot):
+                return raw, []
+            # Keep only unambiguous verbatim material as an unverified reference.
+            if not build_retrieved_reference_citations(
+                [ScoredParent(parent=e.parent, score=e.score) for e in snapshot.entries],
+                answer=raw,
+            ):
+                return "", []
+            return raw, []
+        end = bound[-1].end()
+        if any(c.isalnum() for c in raw[end:]):
+            raw = raw[:end] + raw[len(raw.rstrip(".!? \n\t")):]
+        if not any(c.isalnum() for c in _COMBINED_BRACKET_PATTERN.sub("", raw)):
+            return "", []
     clean, items = _normalize_unit(
         raw, [], evidence_snapshot=snapshot, enforce_claim_support=enforce
     )
@@ -225,18 +265,7 @@ def _checked_unit(
                 ):
                     return "", []
                 offset = match.end()
-            tail = raw[offset:].replace("*", "").replace("`", "")
-            if extract_claim_signals(tail).structured_count or acronym_claims(tail):
-                # No alias covers this span. Keep only the existing verbatim exception.
-                if offset or not build_retrieved_reference_citations(
-                    [ScoredParent(parent=e.parent, score=e.score) for e in snapshot.entries],
-                    answer=raw,
-                ):
-                    return "", []
-        if not items and any(
-            _resolve_bracket_entries(m.group(), snapshot) is not None
-            for m in _COMBINED_BRACKET_PATTERN.finditer(raw)
-        ):
+        if not items:
             return "", []
     prefix = raw[:len(raw) - len(raw.lstrip())]
     suffix = raw[len(raw.rstrip()):]
@@ -259,6 +288,12 @@ class StreamingCitationGuard:
         self._buffer = ""
         self._discard = False
         self._limit = max_bracket_len
+        self._citations: dict[str, CitationItem] = {}
+
+    @property
+    def citations(self) -> list[CitationItem]:
+        """Use the exact bindings approved at emission, including same-page chunks."""
+        return list(self._citations.values())
 
     def feed(self, delta: str) -> str:
         self._buffer += delta
@@ -276,7 +311,10 @@ class StreamingCitationGuard:
     def _check(self, unit: str) -> str:
         if any(len(m[1]) > self._limit for m in re.finditer(r"\[([^\]]*)\]", unit)):
             return ""
-        return _checked_unit(unit, self._snapshot, self._enforce)[0]
+        text, items = _checked_unit(unit, self._snapshot, self._enforce)
+        for item in items:
+            self._citations.setdefault(item.citation_key, item)
+        return text
 
     def flush(self) -> str:
         tail, self._buffer = self._buffer, ""

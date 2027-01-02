@@ -652,12 +652,16 @@ class AgenticToolRunner:
                 and not retrieved_refs
                 and not budget_exhausted
                 and not truncated
-                and (not final_text or not _looks_like_refusal(final_text))
+                and not _looks_like_refusal(original_answer)
             )
             if needs_repair and not (require_output_cap_support and not supports_max_tokens):
                 aliases_hint = ", ".join(f"[{e.alias}]" for e in turn_snapshot.entries[:6])
-                repair_messages = list(messages) + [
-                    ChatMessage(role="assistant", content=original_answer),
+                repair_messages = list(messages)
+                # Preserve the original provider replay (including transient
+                # reasoning) exactly once. Do not duplicate assistant turns.
+                if repair_messages[-1].role != "assistant":
+                    repair_messages.append(ChatMessage(role="assistant", content=original_answer))
+                repair_messages.append(
                     ChatMessage(
                         role="user",
                         content=(
@@ -668,7 +672,7 @@ class AgenticToolRunner:
                             "If retrieved evidence does not support the answer, state that clearly."
                         ),
                     ),
-                ]
+                )
                 repair_pre = ledger.preflight_and_reserve(
                     stage="citation_repair",
                     messages=repair_messages,
@@ -688,6 +692,7 @@ class AgenticToolRunner:
                     provider_call_count += 1
                     r_pt = 0
                     r_ct = 0
+                    r_cached = 0
                     r_reported = False
                     r_outcome = "interrupted"
                     try:
@@ -696,13 +701,18 @@ class AgenticToolRunner:
                             if chunk.delta:
                                 repair_parts.append(chunk.delta)
                             if chunk.is_final:
-                                r_pt = chunk.prompt_tokens
-                                r_ct = chunk.completion_tokens
-                                r_reported = bool(r_pt or r_ct)
-                        r_outcome = "completed"
+                                r_pt += chunk.prompt_tokens
+                                r_ct += chunk.completion_tokens
+                                r_cached += chunk.cache_hit_tokens
+                                r_reported = bool(
+                                    r_reported or chunk.usage_reported or r_pt or r_ct
+                                )
+                                truncated = truncated or chunk.truncated
+                                r_outcome = "completed"
                     finally:
                         ledger.settle(
-                            repair_pre,
+                            repair_pre.reservation_id,
+                            cached_input_tokens=r_cached,
                             prompt_tokens=r_pt,
                             completion_tokens=r_ct,
                             outcome=r_outcome,
@@ -710,8 +720,9 @@ class AgenticToolRunner:
                         )
                         total_prompt_tokens += r_pt
                         total_completion_tokens += r_ct
+                        total_cache_hits += r_cached
                     repaired_raw = "".join(repair_parts).strip()
-                    if repaired_raw:
+                    if repaired_raw and r_outcome == "completed":
                         repaired_clean, repaired_cites = validate_and_normalize_citations(
                             repaired_raw,
                             collected_parents,
@@ -727,14 +738,6 @@ class AgenticToolRunner:
             elif retrieved_refs and final_text:
                 citations = retrieved_refs
                 citation_mode = "retrieved_reference"
-            elif truncated and final_text:
-                citations = []
-                citation_mode = "none"
-            elif final_text and _looks_like_refusal(final_text):
-                citations = []
-                citation_mode = "none"
-                refusal_triggered = True
-                refusal_reason = "no_evidence"
             else:
                 refusal_triggered = True
                 refusal_reason = "no_evidence"
@@ -746,7 +749,7 @@ class AgenticToolRunner:
                 citations = []
                 citation_mode = "none"
 
-        if truncated and not refusal_triggered:
+        if truncated:
             note = (
                 "\n\n*(Note: This response reached the configured output token limit "
                 "and may be incomplete. Ask a narrower follow-up if needed.)*"
