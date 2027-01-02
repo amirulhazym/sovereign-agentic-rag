@@ -1,6 +1,6 @@
 # Sovereign Agentic RAG product requirements
 
-> Production baseline `v3.4.0`. [RC2 acceptance criteria](Release-v341.md) cover citation fidelity, recovery from weak retrieval scores and cancellation accounting.
+> Production release `v3.4.1` (`1a3c331`, GHCR `sha256:c076917d...`). [v3.4.1 verification and limitations](Release-v341.md) cover citation fidelity, claim-support grounding, recovery from weak retrieval scores, and cancellation accounting.
 > Owner: [Amirulhazym](https://github.com/amirulhazym) · [Earlier prototype](https://github.com/amirulhazym/malay-qa-bot-rag)
 
 ---

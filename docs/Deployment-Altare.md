@@ -111,8 +111,9 @@ Measured with real cached FastEmbed ONNX models (`BAAI/bge-m3`, `Qdrant/bm25`, `
 ### 4.1 GHCR Image Flow, Manual Backend Rollout & Rollback References
 
 - **GHCR Image & Manual Altare Rollout:** When Altare pulls a prebuilt `linux/amd64` image from GitHub Container Registry (`ghcr.io/<owner>/sovereign-agentic-rag-backend:<tag>`), build and push the `Dockerfile.altare` image explicitly via `.github/workflows/build-altare-image.yml`, record the previous working image digest for rollback, and swap the Altare image manually while preserving the persistent `/data` mount (`/data/sqlite`, `/data/qdrant`, `/data/models`). Always use collection-scoped document checks (`GET /api/v1/collections/{collection_id}/documents`); the unscoped `/api/v1/documents` path returns HTTP `404`.
-- **Recorded images as of 2026-12-31:**
-  - **Deployment baseline `v3.4.0` (source `6702b75`, GHCR run `52898574225`)** `ghcr.io/amirulhazym/sovereign-agentic-rag-backend@sha256:739ce4b7d7eb8f61855e1eed5b56aef9c02f996ab99fa8bc51d3f7369a64a9dc`
+- **Recorded images as of 2027-01-02:**
+  - **Active production `v3.4.1` (source `d5e7883` / `main` `1a3c331`, GHCR run `53255651589`):** `ghcr.io/amirulhazym/sovereign-agentic-rag-backend@sha256:c076917d615665993e8622010b95c52df1dbdbe6a01159312d9acec0d7e55803` (`:v3.4.1-d5e7883`)
+  - **Previous `v3.4.0` rollback (source `6702b75` / `main` `5cdd87c`, GHCR run `52898574225`):** `ghcr.io/amirulhazym/sovereign-agentic-rag-backend@sha256:739ce4b7d7eb8f61855e1eed5b56aef9c02f996ab99fa8bc51d3f7369a64a9dc`
   - **Previous `v3.3.0` (source `0d0f860`, GHCR run `52309097011`):** `ghcr.io/amirulhazym/sovereign-agentic-rag-backend@sha256:b9f4069253508904691c552ff1b9693d22abe0fc42e1ab7b581701aca5b0b37a`
   - **Historical `v3.2.3` (source `b573c0e`):** `ghcr.io/amirulhazym/sovereign-agentic-rag-backend@sha256:c0f433c9e651cb5a82996c3228d6ccacdc47f445ec417330da339b75a6fb758c` (`:v3.2.3-b573c0e`)
   - **Historical `v3.2.2` (source `33dcd1b`):** `ghcr.io/amirulhazym/sovereign-agentic-rag-backend@sha256:5d1661208658ae7d76aaa0381eef638b205667a2f52bcb7c0c2f9d805d1d7e74` (`:v3.2.2-33dcd1b`)
@@ -161,8 +162,6 @@ For a large corpus, index offline in an isolated environment before migrating a 
 5. Verify quota handling with distinct authorized test clients. Keep proxy trust disabled until the real hop chain and sanitized forwarded headers are confirmed.
 6. Verify the selected image version via `/health`, `/ready`, `/api/v1/capabilities`, and collection-scoped `GET /api/v1/collections/{collection_id}/documents` (note: unscoped `/api/v1/documents` returns `404`). Check conversation continuity and a citation. If readiness or schema checks fail across a migration boundary, stop writes and restore a compatible backup alongside the previous digest rather than relying on an image-only rollback.
 
-### Candidate rollout for v3.4.1
+### Production rollout record for v3.4.1 (`2027-01-02`)
 
-RC2 has no published digest in this record. After owner approval, confirm the active backend digest and frontend rollback deployment, capture a fresh consistent backup and rehearse an isolated restore. Compare SQLite integrity, foreign keys, document hashes and Qdrant point identities. Preserve the existing mount and optional-service settings.
-
-Build and smoke-test the approved revision. Pin the verified digest and run the [acceptance checks](Release-v341.md). If integrity or citation checks fail, stop promotion, isolate writes and restore the previous compatible image and frontend. Restore data only if required after accounting for intervening writes. Keep private backups and receipts outside Git.
+`v3.4.1` was built from verified candidate `d5e7883` (merged to `main` at `1a3c331`, tree `5c17b09a`) and pinned on Altare at `ghcr.io/amirulhazym/sovereign-agentic-rag-backend@sha256:c076917d615665993e8622010b95c52df1dbdbe6a01159312d9acec0d7e55803` while preserving `/data` and all existing environment variables (optional Redis, Neo4j, and PostgreSQL remain disabled). If a rollback is ever required, pin the previous `v3.4.0` digest (`sha256:739ce4b7d7eb8f61855e1eed5b56aef9c02f996ab99fa8bc51d3f7369a64a9dc`) and keep private backups and receipts outside Git.
