@@ -256,16 +256,15 @@ The checks below cover software behavior. The separate answer-quality evaluation
 
 | Check | Evidence | Result |
 | --- | --- | --- |
-| Local RC2 verification | R07, before the final retrieval adjustment | 511 backend tests across runs including disposable services, 53 evaluation software tests and 44 frontend tests across 13 files. R08 subsequently passed 23 targeted tests. |
-| Responsive & accessibility UI (`v3.4.0` RC) | Headless Chromium Playwright across 6 viewports/zooms (`320`, `390`, `768`, `1440`, `844x390`, `200%` text zoom) | `0px` horizontal overflow, `0` console errors, `0` failed network requests; verified dynamic discovery, grounded SSE, honest trace badge, and Public Read-Only Studio without Admin PIN |
-| Zero-cost local Ollama Qwen smoke (`v3.4.0` RC) | `http://localhost:11434/v1` (`Qwen3.8-4B-Distill-GGUF`, `$0.00` cloud spend) | Probe `ok=True` (`295.8 ms`), grounded streaming synthesis verified (`2.0x` + citation), strict semantic schema safely degraded on extra-key output without crashing |
-| Production baseline | [PR #16](https://github.com/amirulhazym/sovereign-agentic-rag/pull/16) · [Health](https://agentic-rag-api.go.altare.global/health) | `v3.4.0` deployed at `5cdd87c`. A production acceptance answer linked an overtime claim to a recovery runbook. Check the original page before relying on a claim. |
+| Automated software suite (`v3.4.1`) | [PR #17](https://github.com/amirulhazym/sovereign-agentic-rag/pull/17) (`1a3c331`, tree `5c17b09a`) | **675 combined tests passing**: `578` backend tests (including disposable Docker Redis 6.2, PostgreSQL 16, Neo4j 5.26), `53` evaluation software tests, and `44` frontend tests (`typecheck`, `lint`, `next build`, `0px` Studio reflow). |
+| Responsive & accessibility UI (`v3.4.0`–`v3.4.1`) | Headless Chromium Playwright across viewports/zooms (`320`–`1440`, `200%` text zoom) + live production `/chat` & `/studio` | `0px` horizontal overflow, `0` console errors; verified dynamic discovery, grounded SSE, honest trace badge, and Public Read-Only Studio without Admin PIN. |
+| Local Ollama & DeepSeek qualification (`v3.4.1`) | Local `qwen3.5:4b` + hosted `deepseek-flash` against candidate `5c17b09a` | Grounded BM/EN OT `2.0x` (`hr_employment_and_overtime_policy_my:p2`), initials fixture (`Capt. A.R. Tan` / `250-hour`), deterministic coding refusal, mixed grounded+refusal, and clean active-token SSE cancellation with exact quota settlement. |
+| Production deployment (`v3.4.1`) | [PR #17](https://github.com/amirulhazym/sovereign-agentic-rag/pull/17) · [Health](https://agentic-rag-api.go.altare.global/health) | `v3.4.1` live on Altare (`sha256:c076917d...`) + Vercel (`1a3c331`). Verified Agentic OT `2.0x` cites `hr_employment_and_overtime_policy_my:p2` (zero DR citation drift), DR Tier-1/Tier-2/BM translation, and `403` write-protection on public Studio. |
 
 **Open work and honest limitations:**
-- Linux sandbox verification used Redis 6.2.14 and Neo4j 5.26.0. These integrations remain off by default. [Graph projection](docs/Release-v340.md) supports a limited vocabulary and requires separate write access.
-- The [optional PostgreSQL profile](docs/Deployment-PostgreSQL-Plan.md) passed focused PostgreSQL 16.2 tests. SQLite WAL remains the demo default.
-- [Local retrieval probe](docs/Release-v341.md) measured retrieval with two documents and scripted model responses. Hosted latency and answer quality need separate checks.
-- Physical mobile keyboard checks and local Windows qualification of RC2 remain open. Formal evaluation requires separate approval.
+- Optional Redis, Neo4j, and PostgreSQL adapters are verified against disposable containers and remain **OFF by default** in production (`SQLite WAL + embedded Qdrant`).
+- On local 4B `qwen3.5:4b`, `treasury_agentic` (BM) returned a safe abstention rather than a grounded answer; hosted `deepseek-flash` answered grounded.
+- Physical mobile keyboard checks and formal Phase G 350-case evaluation remain pending separate owner approval.
 
 ## What's changed
 
@@ -273,7 +272,7 @@ Detailed release notes live in [CHANGELOG.md](CHANGELOG.md).
 
 | Version | Milestone | Key improvements |
 | :--- | :--- | :--- |
-| **3.4.1 RC2** | [Candidate notes](docs/Release-v341.md) | Stable page references, bounded streaming checks, cancellation accounting and a rewrite opportunity for low-scoring equipment codes. |
+| **`3.4.1`** | Citation integrity & claim-coverage grounding ([PR #17](https://github.com/amirulhazym/sovereign-agentic-rag/pull/17)) | Turn-scoped immutable `EvidenceRegistry`, uncited-claim isolation, initials-safe sentence splitting, bounded citation repair with reservation settlement, clean SSE cancellation (`675` combined automated tests). |
 | **3.4.0** | [PR #16](https://github.com/amirulhazym/sovereign-agentic-rag/pull/16) | Bilingual intent routing, conversational follow-ups, public read-only Studio, multi-collection retrieval and recoverable ingestion. |
 | **`3.3.0`** | Conversational policy, bounded budget, typed outcomes ([PR #7](https://github.com/amirulhazym/sovereign-agentic-rag/pull/7), [PR #9](https://github.com/amirulhazym/sovereign-agentic-rag/pull/9)) | Modular EN/BM/rojak routing, quote-aware mixed-intent splitting, FTS5 metadata probe, untrusted-history isolation, cumulative `TokenBudgetLedger`, adaptive reasoning, 9 typed `ResponseSegment`s, unified `turn-outcome.ts`, nullable sessions & provenance (`428` automated tests). |
 | **`3.2.3`** | Agentic Tools protocol & capability routing ([PR #5](https://github.com/amirulhazym/sovereign-agentic-rag/pull/5), [PR #6](https://github.com/amirulhazym/sovereign-agentic-rag/pull/6)) | Structured `assistant.tool_calls` / `role="tool"` replay, fragmented SSE tool delta accumulation, DeepSeek thinking scoping, bounded EN/BM capability help routing (`277` tests). |

@@ -6,9 +6,9 @@ This project uses a Keep a Changelog-inspired structure. The standalone evaluati
 
 ## [Unreleased]
 
-## [3.4.1] - RC2 (unreleased)
+## [3.4.1] - Deployed 2027-01-02
 
-Candidate based on production `5cdd87c`. See [RC2 verification and limitations](docs/Release-v341.md). The standalone evaluation package stays at `0.2.0`.
+[PR #17](https://github.com/amirulhazym/sovereign-agentic-rag/pull/17) merged into `main` at `1a3c331` (source tree `5c17b09a4a2cb804e9e84ea684cbb48cc163c7b0`). Published backend image: `ghcr.io/amirulhazym/sovereign-agentic-rag-backend@sha256:c076917d615665993e8622010b95c52df1dbdbe6a01159312d9acec0d7e55803` (`v3.4.1-d5e7883`). Verified with **675 combined automated software tests** (`578` backend including disposable Docker Redis/PostgreSQL/Neo4j, `53` eval software, `44` frontend). The standalone evaluation package stays at `0.2.0`, and formal Phase G evaluation remains pending.
 
 ### Added
 - Turn-scoped immutable `EvidenceRegistry` and `EvidenceSnapshot` (`backend/app/agents/evidence_registry.py`): binds each exposed passage to a stable alias (`S1..SN` or `1..N`) once at first exposure, deduplicates by stable `(collection_id, doc_id, page_number, parent_id)` identity, keeps ranking independent from citation identity, and rejects unauthorized, non-READY, or stale-revision documents.
@@ -30,7 +30,9 @@ Candidate based on production `5cdd87c`. See [RC2 verification and limitations](
 
 ### Known Limitations
 - Claim-to-evidence support validation is deterministic and zero-LLM; it catches quantitative, unit, clause, code, inequality, and explicit negation mismatches but is not a full semantic NLI entailment model for subtle purely qualitative misstatements.
-- Retrieval timings use local CPU inference and scripted control responses. Windows and hosted RC2 acceptance remain pending.
+- On local 4B `qwen3.5:4b`, `treasury_agentic` (BM query) returned a safe abstention rather than a grounded answer (zero fabricated claims or wrong citations); hosted `deepseek-flash` answered grounded.
+- Cold-start `collection_id="auto"` Fast RAG on hosted production returned a safe abstention on the first turn before warm-up; Agentic Tools OT 2.0x HR p2, DR Tier-1/Tier-2/BM translation, live OPR boundary, coding refusal, mixed grounded+refusal, and missing-evidence queries passed with 100% inline/SSE/SQLite-reload citation parity.
+- Optional Redis, Neo4j, and PostgreSQL adapters remain disabled by default in production (`SQLite WAL + embedded Qdrant`). Formal Phase G evaluation remains pending.
 
 ## [3.4.0] - Deployed 2026-12-31
 
